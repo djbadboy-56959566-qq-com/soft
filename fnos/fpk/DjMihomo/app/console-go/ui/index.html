@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>DjMihomo 控制台</title>
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="shortcut icon" href="favicon.ico">
@@ -19,6 +20,7 @@
       <button data-theme-btn="white" class="theme-dot" style="--dot:#e5e7eb" title="白色"></button>
       <button data-theme-btn="dark" class="theme-dot" style="--dot:#1e293b" title="暗色"></button>
       <button data-theme-btn="red" class="theme-dot" style="--dot:#dc2626" title="红色"></button>
+      <button data-theme-btn="openclash" class="theme-dot" style="--dot:#1976d2" title="OpenClash"></button>
     </div>
   </div>
 </header>
@@ -65,7 +67,7 @@
       <div id="conn-list">
         <div class="conn-row"><span class="conn-icon" style="background:#2932e1">百</span><span class="conn-name">百度</span><span class="conn-via">直连</span><span class="conn-result">—</span></div>
         <div class="conn-row"><span class="conn-icon" style="background:#ff6a00">阿</span><span class="conn-name">阿里云</span><span class="conn-via">直连</span><span class="conn-result">—</span></div>
-        <div class="conn-row"><span class="conn-icon" style="background:#4285f4">G</span><span class="conn-name">Google</span><span class="conn-via">代理</span><span class="conn-result">—</span></div>
+        <div class="conn-row"><span class="conn-icon" style="background:#f6821f">C</span><span class="conn-name">Cloudflare</span><span class="conn-via">代理</span><span class="conn-result">—</span></div>
         <div class="conn-row"><span class="conn-icon" style="background:#ff0000">Y</span><span class="conn-name">YouTube</span><span class="conn-via">代理</span><span class="conn-result">—</span></div>
         <div class="conn-row"><span class="conn-icon" style="background:#24292f">G</span><span class="conn-name">GitHub</span><span class="conn-via">代理</span><span class="conn-result">—</span></div>
       </div>
@@ -111,12 +113,14 @@
   <section id="tab-profiles" class="tab">
     <div class="card">
       <h2>配置文件</h2>
+      <div class="table-wrap">
       <table id="profile-table">
         <thead>
           <tr><th>名称</th><th>类型</th><th>更新时间</th><th>状态</th><th>操作</th></tr>
         </thead>
         <tbody></tbody>
       </table>
+      </div>
       <form id="profile-upload-form" class="row">
         <input id="profile-file" type="file" accept=".yaml,.yml">
         <button type="submit">上传 YAML 文件</button>
@@ -128,9 +132,12 @@
       <h2>订阅管理</h2>
       <form id="sub-form">
         <div class="row">
-          <input id="sub-name" placeholder="名称，例如 mia公益" required>
-          <input id="sub-url" placeholder="订阅链接 https://..." required style="flex:2">
+          <input id="sub-name" placeholder="名称，例如 我的订阅" required>
+          <input id="sub-url" placeholder="订阅链接 https://..." style="flex:2">
           <input id="sub-ua" placeholder="User-Agent（默认 clash）">
+        </div>
+        <div class="row">
+          <textarea id="sub-text" rows="3" placeholder="订阅原文（可选）：粘贴 base64 节点链接串或 YAML 配置，留空则从链接拉取" style="flex:1;max-width:720px"></textarea>
         </div>
         <div class="row">
           <label class="note" for="sub-interval">自动更新间隔（小时，0 = 不自动更新，最少 0.5 小时 = 30 分钟）</label>
@@ -144,12 +151,14 @@
         <button id="btn-update-all">更新全部</button>
         <button id="btn-refresh-subs">刷新列表</button>
       </div>
+      <div class="table-wrap">
       <table id="sub-table">
         <thead>
           <tr><th>名称</th><th>链接</th><th>User-Agent</th><th>间隔（小时）</th><th>VPN</th><th>更新时间</th><th>操作</th></tr>
         </thead>
         <tbody></tbody>
       </table>
+      </div>
       <p class="note">订阅内容为 YAML 时直接保存为配置文件；为节点链接时自动转为最小配置文件（节点 + PROXY 组 + MATCH 规则）。更新后自动重新生成运行配置并重启。</p>
     </div>
   </section>
@@ -274,7 +283,7 @@
         </div>
         <div class="field">
           <label for="mx-tun-device">TUN 设备名（device）</label>
-          <input id="mx-tun-device" type="text" placeholder="tun0">
+          <input id="mx-tun-device" type="text" placeholder="djmihomo">
         </div>
         <div class="field">
           <label for="mx-tun-stack">TUN 协议栈（stack）</label>
@@ -342,7 +351,7 @@
         <button id="btn-restore-ange">恢复 AnGe 面板</button>
       </div>
       <iframe id="live-frame" title="实时面板"></iframe>
-      <p class="note">实时面板为 AnGe-ClashBoard，由 Mihomo 自带 external-ui 提供，需核心运行中才能打开；若显示 404，重启一次服务即可自动修复面板文件。点「更新面板」可换成官方 Zashboard 备用。</p>
+      <p class="note">实时面板为 AnGe-ClashBoard，由控制台直接提供，核心没启动也能打开页面（没数据是正常的）；若显示 404，重启一次服务即可自动修复面板文件。点「更新面板」可换成官方 Zashboard 备用。</p>
     </div>
   </section>
 

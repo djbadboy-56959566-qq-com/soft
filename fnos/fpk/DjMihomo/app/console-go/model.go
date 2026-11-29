@@ -308,7 +308,7 @@ func updateSubscriptionFile(sub *Sub) (int, error) {
 		ua = "clash"
 	}
 	logf("操作：开始更新订阅「%s」（%s）", sub.Name, map[bool]string{true: "走代理", false: "直连"}[sub.UseProxy])
-	text, err := fetchURLWithUAProxy(sub.URL, ua, 30*time.Second, sub.UseProxy)
+	text, err := fetchURLWithUAProxy(sub.URL, ua, 30*time.Second, sub.UseProxy, sub.Name)
 	if err != nil {
 		logf("操作：订阅「%s」更新失败：%s。%s", sub.Name, err.Error(), fetchErrAdvice(err, sub.UseProxy))
 		return 0, err
@@ -722,6 +722,94 @@ func ensureSnifferOverride(lines []string) []string {
 	return replaceTopBlock(lines, "sniffer", snifferBlock)
 }
 
+// matchTarget returns the target of the final MATCH rule in the rules:
+// block (the catch-all proxy group, e.g. 漏网之鱼). Returns "" when there
+// is no MATCH rule. The leak-prevention rules target this same group so
+// they follow the profile's own fallback instead of a hardcoded group
+// name (GLOBAL is DIRECT on some profiles and would leak).
+func matchTarget(lines []string) string {
+	inRules := false
+	target := ""
+	for _, ln := range lines {
+		trim := strings.TrimSpace(ln)
+		if !inRules {
+			if trim == "rules:" {
+				inRules = true
+			}
+			continue
+		}
+		// A new top-level key ends the rules block.
+		if len(ln) > 0 && ln[0] != ' ' && ln[0] != '\t' && trim != "" {
+			break
+		}
+		if strings.HasPrefix(trim, "- MATCH,") {
+			rest := strings.TrimSpace(strings.TrimPrefix(trim, "- MATCH,"))
+			if i := strings.Index(rest, ","); i >= 0 {
+				rest = rest[:i]
+			}
+			target = strings.TrimSpace(rest)
+		}
+	}
+	return target
+}
+
+// ensureLeakPreventionRules prepends anti-leak rules to the top of the
+// rules: block, before the profile's own rules so they cannot be
+// shadowed by a DIRECT rule further down. Two leak vectors are covered:
+//
+//   - WebRTC/STUN: the browser asks a STUN server for the real IP over
+//     UDP. Without an explicit rule it falls through to the catch-all,
+//     which works only by accident. Force it to the catch-all proxy
+//     group explicitly (DOMAIN-KEYWORD catches stun.* hosts; DST-PORT
+//     catches STUN by its UDP ports even when the host is an IP).
+//   - DoH: the phone's DoH (Tencent dns.qq.com) resolves via HTTPS and
+//     bypasses the DNS hijack, and its domain sits in geosite-cn so it
+//     would go DIRECT, exposing the real IP (and the queried domains)
+//     to the DoH provider. Force known DoH endpoints through the proxy.
+//
+// The rules are injected on every config generation (the profile file
+// itself is untouched), so a subscription update cannot drop them.
+func ensureLeakPreventionRules(lines []string) []string {
+	target := matchTarget(lines)
+	if target == "" || target == "DIRECT" || target == "REJECT" || target == "PASS" {
+		logf("leak-prevention: no safe MATCH target, skipping rule injection")
+		return lines
+	}
+	rules := []string{
+		"  # ===== DjMihomo 防泄漏 (内置, 优先于订阅规则) =====",
+		"  # WebRTC/STUN 强制走代理, 防止真实 IP 泄漏到 STUN 服务器",
+		"  - DOMAIN-KEYWORD,stun," + target,
+		"  - DST-PORT,3478," + target,
+		"  - DST-PORT,3479," + target,
+		"  - DST-PORT,5349," + target,
+		"  - DST-PORT,19302," + target,
+		"  # DoH 强制走代理, 防止 DNS 查询泄漏真实 IP 给 DoH 服务商",
+		"  - DOMAIN-SUFFIX,dns.qq.com," + target,
+		"  - DOMAIN-SUFFIX,doh.pub," + target,
+		"  - DOMAIN-SUFFIX,dns.google," + target,
+		"  - DOMAIN-SUFFIX,cloudflare-dns.com," + target,
+		"  - DOMAIN-SUFFIX,dns.alidns.com," + target,
+		"  # 裸 IP 的 DoH/DNS 也强制走代理: 手机 DoH 可能直接连 119.29.29.29 这类裸 IP,",
+		"  # 域名规则匹配不到, 会落到 geoip-cn -> DIRECT 泄漏; IP 规则在域名规则之后兜底",
+		"  - IP-CIDR,119.29.29.29/32," + target,
+		"  - IP-CIDR,119.29.29.229/32," + target,
+		"  - IP-CIDR,223.5.5.5/32," + target,
+		"  - IP-CIDR,223.6.6.6/32," + target,
+		"  - IP-CIDR,8.8.8.8/32," + target,
+		"  - IP-CIDR,8.8.4.4/32," + target,
+	}
+	for i, ln := range lines {
+		if strings.TrimSpace(ln) == "rules:" {
+			out := append([]string{}, lines[:i+1]...)
+			out = append(out, rules...)
+			out = append(out, lines[i+1:]...)
+			logf("leak-prevention: injected %d rules -> %s", len(rules), target)
+			return out
+		}
+	}
+	return lines
+}
+
 // generateRunningConfig builds $DATA/config.yaml from the active profile +
 // mixin.yaml + mixin.json. On failure the old config.yaml is kept.
 func generateRunningConfig() error {
@@ -754,6 +842,11 @@ func generateRunningConfig() error {
 	// targets. This step keeps the override in every generated config,
 	// even after a rewrite wipes a hand-edited config.yaml.
 	merged = strings.Join(ensureSnifferOverride(splitLines(merged)), "\n") + "\n"
+	// Anti-leak rules: force WebRTC/STUN and DoH through the catch-all
+	// proxy group (see ensureLeakPreventionRules). Without them STUN
+	// relies on the fallback by accident and the phone's DoH goes
+	// DIRECT via geosite-cn, leaking the real IP to the DoH provider.
+	merged = strings.Join(ensureLeakPreventionRules(splitLines(merged)), "\n") + "\n"
 	// mixed-port 强制锁定 7890：订阅配置各自写的 mixed-port 不一样
 	// （有的 7890 有的 7893），端口一变，Docker 里 euserv 等指着
 	// 127.0.0.1:7890 的服务就断了。锁死 7890，代理地址永远不变。

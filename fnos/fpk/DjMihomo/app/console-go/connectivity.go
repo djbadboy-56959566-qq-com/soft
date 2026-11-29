@@ -22,7 +22,7 @@ type testSite struct {
 var testSites = []testSite{
 	{"百度", "https://www.baidu.com", true},
 	{"阿里云", "https://www.aliyun.com", true},
-	{"Google", "https://www.google.com", false},
+	{"Cloudflare", "https://www.cloudflare.com/cdn-cgi/trace", false},
 	{"YouTube", "https://www.youtube.com", false},
 	{"GitHub", "https://github.com", false},
 }

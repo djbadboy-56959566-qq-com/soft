@@ -12,8 +12,8 @@
     msgTimer = setTimeout(function () { el.textContent = ''; el.className = ''; }, 8000);
   }
 
-  // 主题切换：绿/白/暗/红四种自由换，存在 localStorage，刷新后还在。
-  var THEMES = ['green', 'white', 'dark', 'red'];
+  // 主题切换：绿/白/暗/红/OpenClash 五种自由换，存在 localStorage，刷新后还在。
+  var THEMES = ['green', 'white', 'dark', 'red', 'openclash'];
   function applyTheme(name) {
     var t = THEMES.indexOf(name) >= 0 ? name : 'green';
     document.documentElement.setAttribute('data-theme', t);
@@ -117,7 +117,7 @@
     }).catch(function () { $('st-proxies').textContent = '—'; });
   }
   // 连通性测试：国内直连、国外走代理，显示通不通和延迟
-  var connIcons = { '百度': ['百', '#2932e1'], '阿里云': ['阿', '#ff6a00'], 'Google': ['G', '#4285f4'], 'YouTube': ['Y', '#ff0000'], 'GitHub': ['G', '#24292f'] };
+  var connIcons = { '百度': ['百', '#2932e1'], '阿里云': ['阿', '#ff6a00'], 'Cloudflare': ['C', '#f6821f'], 'YouTube': ['Y', '#ff0000'], 'GitHub': ['G', '#24292f'] };
   var connTested = false; // 本次打开页面后是否已测过
   var connNoteTimer = null; // 提示轮换定时器
   // 列表里的不通原因只显示短码，不把 Get "url": ... 的长错误全贴出来。
@@ -238,7 +238,7 @@
     api('/api/dashboard/url').then(function (d) {
       if (d && d.url) window.open(d.url, '_blank');
     }).catch(function () {
-      window.open('http://' + window.location.hostname + ':' + ctlPort + '/ui/', '_blank');
+      window.open('/panel/?hostname=' + encodeURIComponent(window.location.hostname) + '&port=' + ctlPort, '_blank');
     });
   });
 
@@ -295,7 +295,7 @@
           '<td>' + (p.type === 'subscription' ? '订阅' : '文件') + '</td>' +
           '<td>' + esc(p.updated || '') + '</td>' +
           '<td>' + (isActive ? '<b class="ok">活动</b>' : (p.has_file ? '' : '未下载')) + '</td>' +
-          '<td>' +
+          '<td class="actions">' +
           (isActive ? '' : '<button class="mini" data-act="activate" data-ref="' + esc(ref) + '">设为活动</button>') +
           (p.type === 'file' ? '<button class="mini" data-act="del" data-name="' + esc(p.name) + '">删除</button>' : '') +
           '</td></tr>';
@@ -350,6 +350,7 @@
     $('sub-name').value = '';
     $('sub-url').value = '';
     $('sub-ua').value = '';
+    $('sub-text').value = '';
     $('sub-interval').value = '0';
     $('sub-proxy').checked = false;
     $('btn-sub-save').textContent = '添加 / 更新';
@@ -372,7 +373,7 @@
           '<td>' + interval + '</td>' +
           '<td>' + (s.use_proxy ? '是' : '否') + '</td>' +
           '<td>' + esc(s.updated || '') + '</td>' +
-          '<td><button class="mini" data-act="edit" data-name="' + esc(s.name) + '" data-url="' + esc(s.url) + '" data-ua="' + esc(s.user_agent || '') + '" data-interval="' + (s.interval_hours || 0) + '" data-proxy="' + (s.use_proxy ? '1' : '0') + '">编辑</button>' +
+          '<td class="actions"><button class="mini" data-act="edit" data-name="' + esc(s.name) + '" data-url="' + esc(s.url) + '" data-ua="' + esc(s.user_agent || '') + '" data-interval="' + (s.interval_hours || 0) + '" data-proxy="' + (s.use_proxy ? '1' : '0') + '">编辑</button>' +
           '<button class="mini" data-act="update" data-name="' + esc(s.name) + '" data-url="' + esc(s.url) + '" data-ua="' + esc(s.user_agent || '') + '" data-proxy="' + (s.use_proxy ? '1' : '0') + '">更新</button>' +
           '<button class="mini" data-act="del" data-name="' + esc(s.name) + '">删除</button></td></tr>';
       }).join('');
@@ -386,6 +387,7 @@
             $('sub-name').disabled = true;
             $('sub-url').value = b.getAttribute('data-url');
             $('sub-ua').value = b.getAttribute('data-ua');
+            $('sub-text').value = '';
             $('sub-interval').value = b.getAttribute('data-interval') || '0';
             $('sub-proxy').checked = b.getAttribute('data-proxy') === '1';
             $('btn-sub-save').textContent = '保存修改';
@@ -418,13 +420,14 @@
     var name = $('sub-name').value.trim();
     var url = $('sub-url').value.trim();
     var ua = $('sub-ua').value.trim();
+    var text = $('sub-text').value.trim();
     var interval = parseFloat($('sub-interval').value) || 0;
     if (interval < 0) interval = 0;
     if (interval > 0 && interval < 0.5) interval = 0.5;
     var useProxy = $('sub-proxy').checked;
-    if (!name || !url) { showMsg('请先填写名称和订阅链接', true); return; }
-    showMsg(editingName ? '正在保存修改……' : '正在拉取订阅……');
-    api('/api/subscriptions', 'POST', { name: name, url: url, user_agent: ua, interval_hours: interval, use_proxy: useProxy }).then(function (r) {
+    if (!name || (!url && !text)) { showMsg('请先填写名称，并填写订阅链接或粘贴订阅原文', true); return; }
+    showMsg(editingName ? '正在保存修改……' : (text ? '正在从原文生成订阅……' : '正在拉取订阅……'));
+    api('/api/subscriptions', 'POST', { name: name, url: url, user_agent: ua, interval_hours: interval, use_proxy: useProxy, text: text }).then(function (r) {
       var msg = r.ok ? (editingName ? '已保存修改' : '已添加/更新') + (r.count ? '：' + r.count + ' 个节点' : '') : '失败：' + (r.error || '未知错误');
       if (r.ok && r.warning) msg += '（设置已保存，但订阅内容拉取失败：' + r.warning + '）';
       showMsg(msg, !r.ok);
@@ -474,7 +477,7 @@
     api_listen: '0.0.0.0:9090',
     dns_enabled: true, dns_listen: '[::]:1053', dns_mode: 'fake-ip',
     fake_ip_range: '198.18.0.1/16', nameserver: ['223.5.5.5', '223.6.6.6'], default_nameserver: ['223.5.5.5'],
-    tun_enabled: true, tun_device: 'nikki', tun_stack: 'mixed'
+    tun_enabled: true, tun_device: 'djmihomo', tun_stack: 'mixed'
   };
   function loadMixin() {
     api('/api/mixin').then(function (m) {
@@ -680,7 +683,9 @@
     // 带上版本号做缓存戳：升级后地址变了，浏览器就不会再用缓存的旧面板 JS
     // （Ctrl+F5 在飞牛桌面里会跳回应用页，所以这里必须自己防缓存）。
     var stamp = appVersion || Date.now();
-    var url = 'http://' + window.location.hostname + ':' + ctlPort + '/ui/?v=' + encodeURIComponent(stamp);
+    // 面板由控制台自己提供（/panel/），不再走 :9090/ui/：核心停了
+    // 页面也能打开。面板默认连同主机名、控制端口取数。
+    var url = '/panel/?hostname=' + encodeURIComponent(window.location.hostname) + '&port=' + ctlPort + '&v=' + encodeURIComponent(stamp);
     if (frame.getAttribute('src') !== url) {
       frame.setAttribute('src', url);
     } else {

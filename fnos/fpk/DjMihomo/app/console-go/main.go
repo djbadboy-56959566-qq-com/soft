@@ -2,7 +2,8 @@
 //
 // Nikki-style config console for the FnOS DjMihomo app: profiles + mixin
 // merge into the running config.yaml, subscription management, service
-// control, logs, and the embedded Zashboard (served by Mihomo itself).
+// control, logs, and the live panel (served by the console itself on
+// /panel/, so it opens even when the core is stopped).
 //
 // Environment:
 //   DJMIHOMO_CONSOLE_PORT  listen port (default 9091)
@@ -21,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
@@ -29,7 +31,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.2.60"
+const appVersion = "1.2.61"
 
 const (
 	defaultPort     = 9091
@@ -752,11 +754,27 @@ func handleSubsAdd(w http.ResponseWriter, r *http.Request) {
 	name, _ := body["name"].(string)
 	url, _ := body["url"].(string)
 	ua, _ := body["user_agent"].(string)
+	rawText, _ := body["text"].(string)
 	name = strings.TrimSpace(name)
 	url = strings.TrimSpace(url)
-	if name == "" || url == "" {
+	hasText := strings.TrimSpace(rawText) != ""
+	// 链接只在没贴原文时必填：贴了原文就能直接生成，链接可空；
+	// 填了链接的照常保存，以后更新/自动更新用它拉。
+	if name == "" || (url == "" && !hasText) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "name and url are required"})
 		return
+	}
+	// 贴了原文时先校验再写任何东西：裸链接、0 节点一律报错，
+	// 不写 profile、不覆盖已有配置（导入保护，见 handleSubsImport）。
+	var profileText string
+	var textCount int
+	if hasText {
+		var err error
+		profileText, textCount, err = validateImportText(rawText)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
 	}
 	if ua == "" {
 		ua = "clash"
@@ -811,6 +829,29 @@ func handleSubsAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	if hasText {
+		// 订阅原文直接生成 profile，不走网络拉取；链接（如果填了）
+		// 已随设置保存，以后更新/自动更新用它拉。
+		if err := os.MkdirAll(profilesDir, 0755); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if err := os.WriteFile(profileFilePath(name), []byte(profileText), 0644); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		entry.Updated = time.Now().Format("2006-01-02 15:04:05")
+		_ = saveSubscriptions(subs)
+		logf("操作：订阅「%s」已从原文生成，共 %d 个节点", name, textCount)
+		if readActiveProfileRef() == "subscription:"+sanitizeProfileName(name) {
+			if err := restartAfterChange(); err != nil {
+				writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "count": textCount, "total": len(subs)})
+		return
+	}
 	count, err := updateSubscriptionFile(entry)
 	if err != nil {
 		// Settings are saved; only the content pull failed.
@@ -829,6 +870,56 @@ func handleSubsAdd(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "count": count, "total": len(subs)})
+}
+
+// handleSubsImport 导入订阅内容：订阅链接拉不到时（比如刚装好、
+// 一个节点都没有，没法开代理去拉），把订阅原文直接贴进来生成节点。
+// body: {name, text}，text 是订阅原文（base64 的节点链接串或 YAML）。
+// 用现成的 subscriptionToProfile 转成 profile，写到 profilesDir 下；
+// name 在订阅列表里就更新它的 Updated 时间，不在也不报错，
+// 只写 profile 文件。如果这就是当前活动配置，重新生成并重启，
+// 让刚导入的节点立刻生效。
+func handleSubsImport(w http.ResponseWriter, r *http.Request) {
+	body := readJSONBody(r)
+	name, _ := body["name"].(string)
+	text, _ := body["text"].(string)
+	name = strings.TrimSpace(name)
+	if name == "" || strings.TrimSpace(text) == "" {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": "name and text are required"})
+		return
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// 先校验再写文件：裸链接、乱码一律报错，绝不覆盖已有配置。
+	profileText, count, err := validateImportText(text)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+		return
+	}
+	if err := os.MkdirAll(profilesDir, 0755); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if err := os.WriteFile(profileFilePath(name), []byte(profileText), 0644); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	subs := loadSubscriptions()
+	for i := range subs {
+		if subs[i].Name == name {
+			subs[i].Updated = time.Now().Format("2006-01-02 15:04:05")
+			break
+		}
+	}
+	_ = saveSubscriptions(subs)
+	logf("操作：订阅「%s」已导入内容，共 %d 个节点", name, count)
+	if readActiveProfileRef() == "subscription:"+sanitizeProfileName(name) {
+		if err := restartAfterChange(); err != nil {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "count": count})
 }
 
 func handleSubsUpdateAll(w http.ResponseWriter, r *http.Request) {
@@ -1314,6 +1405,16 @@ func handleDashboardURL(w http.ResponseWriter, r *http.Request) {
 	if i := strings.LastIndex(host, ":"); i >= 0 {
 		host = host[:i]
 	}
+	port := controllerPort()
+	// 面板由控制台自己提供（/panel/），不再走 :9090/ui/：核心停了也能
+	// 打开。面板默认连同主机名、这里的控制端口取数。
+	u := fmt.Sprintf("http://%s/panel/?hostname=%s&port=%d&v=%s", r.Host, url.QueryEscape(host), port, url.QueryEscape(appVersion))
+	writeJSON(w, http.StatusOK, map[string]interface{}{"url": u})
+}
+
+// controllerPort reads the Mihomo external-controller port from the
+// running config (default 9090).
+func controllerPort() int {
 	port := 9090
 	if text, err := readConfigTextE(); err == nil {
 		if cfg := getTopValues(splitLines(text), settingKeys); cfg != nil {
@@ -1328,7 +1429,103 @@ func handleDashboardURL(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"url": fmt.Sprintf("http://%s:%d/ui/", host, port)})
+	return port
+}
+
+// injectPanelBackendSeed seeds the AnGe panel's backend in localStorage
+// (setup/api-list + setup/active-uuid) when none is saved yet, so the
+// panel auto-connects to this host's controller instead of stopping at
+// the Setup page. It only seeds when the list is empty; a
+// user-configured backend is never touched. The script runs before the
+// panel's own JS (injected before </head>).
+func injectPanelBackendSeed(html []byte, port int) []byte {
+	seed := `<script>;!function(){try{var l=JSON.parse(localStorage.getItem("setup/api-list")||"[]");if(!l||!l.length){var u="djmihomo-"+Date.now().toString(36)+Math.random().toString(36).slice(2,8);localStorage.setItem("setup/api-list",JSON.stringify([{uuid:u,protocol:"http",host:window.location.hostname||"127.0.0.1",port:"` + strconv.Itoa(port) + `",secondaryPath:"",password:"",label:"",disableUpgradeCore:false,ruleSourcePlugin:"auto",ruleSourceSshPort:"22",ruleSourceSshUsername:"root",ruleSourceSshPassword:""}]));localStorage.setItem("setup/active-uuid",JSON.stringify(u))}}catch(e){}}();</script>`
+	if i := bytes.Index(html, []byte("</head>")); i >= 0 {
+		out := make([]byte, 0, len(html)+len(seed))
+		out = append(out, html[:i]...)
+		out = append(out, seed...)
+		out = append(out, html[i:]...)
+		return out
+	}
+	return html
+}
+
+// panelContentTypes maps file extensions to Content-Type for the live
+// panel files served from $DATA/ui/ange.
+var panelContentTypes = map[string]string{
+	".html": "text/html; charset=utf-8",
+	".js":   "text/javascript; charset=utf-8",
+	".css":  "text/css; charset=utf-8",
+	".json": "application/json",
+	".svg":  "image/svg+xml",
+	".png":  "image/png",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".webp": "image/webp",
+	".woff": "font/woff",
+	".woff2": "font/woff2",
+	".ttf":  "font/ttf",
+	".webmanifest": "application/manifest+json",
+	".ico":  "image/x-icon",
+	".map":  "application/json",
+	".txt":  "text/plain; charset=utf-8",
+}
+
+// handlePanel serves the live panel (AnGe-ClashBoard, or Zashboard after
+// 更新面板) from $DATA/ui/ange, on the console's own port. The panel used
+// to come from Mihomo's external-ui on :9090, so it died with the core;
+// served here, the page opens even when the core is stopped (it just
+// shows no data). The panel itself still talks to the core's controller
+// directly: its default backend is {page hostname, port 9090}, and
+// Mihomo's API answers Access-Control-Allow-Origin: *, so the
+// cross-port calls work.
+func handlePanel(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/panel" {
+		// No trailing slash breaks the panel's relative ./assets/ paths.
+		http.Redirect(w, r, "/panel/", http.StatusFound)
+		return
+	}
+	rel := strings.TrimPrefix(r.URL.Path, "/panel")
+	if rel == "" || rel == "/" {
+		rel = "/index.html"
+	}
+	// Clean and confine to the panel dir (no .. escapes).
+	clean := path.Clean("/" + strings.TrimPrefix(rel, "/"))
+	base, err := filepath.Abs(filepath.Join(dataDir, "ui", "ange"))
+	if err != nil {
+		http.Error(w, "Not found", http.StatusNotFound)
+		return
+	}
+	abs, err := filepath.Abs(filepath.Join(dataDir, "ui", "ange", filepath.FromSlash(clean)))
+	if err != nil || (abs != base && !strings.HasPrefix(abs, base+string(os.PathSeparator))) {
+		http.Error(w, "Not found", http.StatusNotFound)
+		return
+	}
+	b, err := os.ReadFile(abs)
+	if err != nil {
+		http.Error(w, "Not found", http.StatusNotFound)
+		return
+	}
+	ctype := panelContentTypes[strings.ToLower(filepath.Ext(abs))]
+	if ctype == "" {
+		ctype = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ctype)
+	if strings.HasSuffix(abs, "index.html") {
+		// Never cache the entry page: after 更新面板/恢复 AnGe the
+		// files change, and a stale index.html would keep loading the
+		// old panel JS.
+		w.Header().Set("Cache-Control", "no-store")
+		// AnGe 面板：没存过后端时预置一个（本机主机名 + 控制端口），
+		// 让它自动连上核心而不是停在 Setup 页；Zashboard 不注
+		// （它的存储格式不同，URL 参数就是它的配置方式）。
+		if bytes.Contains(b, []byte("<title>AnGe-ClashBoard</title>")) {
+			b = injectPanelBackendSeed(b, controllerPort())
+		}
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(b)
 }
 
 // ---------------------------------------------------------------- static
@@ -1445,6 +1642,7 @@ func main() {
 	mux.HandleFunc("GET /api/subscriptions", recoverWrap(handleSubsGet))
 	mux.HandleFunc("POST /api/subscriptions", recoverWrap(handleSubsAdd))
 	mux.HandleFunc("POST /api/subscriptions/update", recoverWrap(handleSubsUpdateAll))
+	mux.HandleFunc("POST /api/subscriptions/import", recoverWrap(handleSubsImport))
 	mux.HandleFunc("DELETE /api/subscriptions", recoverWrap(handleSubsDelete))
 	mux.HandleFunc("GET /api/logs", recoverWrap(handleLogs))
 	mux.HandleFunc("POST /api/logs/clear", recoverWrap(handleLogsClear))
@@ -1457,6 +1655,8 @@ func main() {
 	mux.HandleFunc("POST /api/dashboard/update", recoverWrap(handleDashboardUpdate))
 	mux.HandleFunc("POST /api/dashboard/restore-ange", recoverWrap(handleDashboardRestoreAnge))
 	mux.HandleFunc("GET /api/dashboard/url", recoverWrap(handleDashboardURL))
+	mux.HandleFunc("/panel/", recoverWrap(handlePanel))
+	mux.HandleFunc("/panel", recoverWrap(handlePanel))
 	mux.HandleFunc("/", recoverWrap(handleStatic))
 
 	logf("DjMihomo console %s listening on 0.0.0.0:%d data=%s bin=%s", appVersion, port, dataDir, mihomoBin)

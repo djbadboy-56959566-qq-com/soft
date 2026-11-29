@@ -10,10 +10,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -98,6 +100,57 @@ func subscriptionToProfile(text string) (string, int) {
 	return text, 0
 }
 
+// yamlProfileKeys are Mihomo top-level config keys. A pasted raw YAML
+// config is a valid profile even though it parses to 0 nodes.
+var yamlProfileKeys = map[string]bool{
+	"proxies": true, "proxy-groups": true, "rules": true,
+	"mixed-port": true, "port": true, "socks-port": true,
+	"redir-port": true, "tproxy-port": true, "log-level": true,
+	"mode": true, "ipv6": true, "allow-lan": true,
+	"external-controller": true, "external-ui": true, "secret": true,
+	"dns": true, "tun": true, "sniffer": true, "hosts": true,
+	"authentication": true, "listeners": true, "profile": true,
+	"geodata-mode": true, "geo-auto-update": true, "global-ua": true,
+}
+
+// looksLikeYAMLProfile reports whether text looks like a Mihomo YAML
+// config: at least one top-level "key:" line whose key is a known Mihomo
+// config key. A bare subscription URL or random text has none.
+func looksLikeYAMLProfile(text string) bool {
+	for _, ln := range strings.Split(text, "\n") {
+		s := strings.TrimRight(ln, " \t\r")
+		if s == "" || s[0] == ' ' || s[0] == '\t' || s[0] == '#' {
+			continue
+		}
+		if i := strings.Index(s, ":"); i > 0 {
+			if yamlProfileKeys[s[:i]] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// validateImportText checks pasted import content before anything is
+// written. A bare subscription URL is rejected with a hint (the import
+// box takes content, not a link — the 2026-11-28 accident wrote a bare
+// URL into profiles/links.yaml and the bad YAML killed the core). Text
+// that yields no nodes and is not a YAML config is rejected too, so a
+// failed import can never overwrite a good profile. Returns the profile
+// text and node count.
+func validateImportText(text string) (string, int, error) {
+	trimmed := strings.TrimSpace(text)
+	low := strings.ToLower(trimmed)
+	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+		return "", 0, fmt.Errorf("导入框贴的是订阅内容（节点链接串或 YAML），不是订阅链接；订阅链接请用订阅行的“更新”拉取")
+	}
+	profileText, count := subscriptionToProfile(text)
+	if count == 0 && !looksLikeYAMLProfile(text) {
+		return "", 0, fmt.Errorf("没有解析出任何节点，也不是有效的 YAML 配置，未写入；请贴订阅内容（节点链接串或 YAML），订阅链接请用订阅行的“更新”拉取")
+	}
+	return profileText, count, nil
+}
+
 // ---------------------------------------------------------------- fetch
 
 func fetchURL(rawurl string, timeout time.Duration) (string, error) {
@@ -105,7 +158,7 @@ func fetchURL(rawurl string, timeout time.Duration) (string, error) {
 }
 
 func fetchURLWithUA(rawurl, ua string, timeout time.Duration) (string, error) {
-	return fetchURLWithUAProxy(rawurl, ua, timeout, false)
+	return fetchURLWithUAProxy(rawurl, ua, timeout, false, "")
 }
 
 // mixedProxyAddr returns the local Mihomo mixed proxy (127.0.0.1:port),
@@ -131,7 +184,12 @@ func mixedProxyAddr() string {
 // when the URL is reachable without the proxy. A non-200 status or an
 // empty body is an error, so a dead subscription link is reported instead
 // of silently saving an empty profile.
-func fetchURLWithUAProxy(rawurl, ua string, timeout time.Duration, useProxy bool) (string, error) {
+// 走代理失败时先自动换几个节点再试（订阅站常按出口 IP 拉黑，换节点就是
+// 换出口 IP；403 这种正常回包不会触发故障转移，所以这里手动轮换），
+// 都不行再改直连。换节点期间临时切 GLOBAL，成功或失败都会恢复原选择，
+// 不打扰用户正在用的代理。subName 是要更新的订阅名（连通性测试等
+// 场景传 ""）：回落换节点时先试这个订阅自己的节点。
+func fetchURLWithUAProxy(rawurl, ua string, timeout time.Duration, useProxy bool, subName string) (string, error) {
 	if strings.HasPrefix(rawurl, "file://") {
 		p := strings.TrimPrefix(rawurl, "file://")
 		if u, err := url.PathUnescape(p); err == nil {
@@ -206,10 +264,14 @@ func fetchURLWithUAProxy(rawurl, ua string, timeout time.Duration, useProxy bool
 	if !useProxy {
 		return tryFetch(client)
 	}
-	// 走代理先试一次；不通就自动改直连再试一次。代理不通多半是当前选的
-	// 节点不对（出口 IP 被订阅站拉黑、节点不通），直连往往能通。
+	// 走代理先试一次；不通就先换几个节点再试（订阅站常按出口 IP 拉黑，
+	// 换节点就是换出口 IP），都通不了再自动改直连。换节点期间临时切
+	// GLOBAL，成功或失败都会恢复原选择。
 	body, err := tryFetch(client)
 	if err == nil {
+		return body, nil
+	}
+	if body, ok := trySubNodeFallback(func() (string, error) { return tryFetch(client) }, subName); ok {
 		return body, nil
 	}
 	logf("经代理拉取订阅失败（%v），自动改直连再试一次", err)
@@ -220,6 +282,362 @@ func fetchURLWithUAProxy(rawurl, ua string, timeout time.Duration, useProxy bool
 		return body, nil
 	}
 	return "", fmt.Errorf("经代理拉取失败（%v），直连拉取也失败：%v", err, derr)
+}
+
+// subFallbackExcluded 不是叶子节点的名字：内置动作 + 已知的策略组名。
+// 再加上 /proxies 里所有组名（任何本身就是组的名字都不是叶子节点）。
+var subFallbackExcluded = map[string]bool{
+	"DIRECT": true, "REJECT": true,
+	"节点选择": true, "最低延迟": true, "负载均衡": true, "故障转移": true,
+	"AI 助手": true, "全球直连": true, "广告拦截": true, "漏网之鱼": true,
+	"直连": true, "拦截": true,
+}
+
+// filterSubFallbackCandidates 从一个组的 all 列表里挑出最多 3 个叶子节点，
+// 供订阅拉取失败时轮换：排除内置动作、已知策略组名、任何本身就是组的
+// 名字，以及组当前正在用的节点（它刚失败过）。保持 all 原来的顺序。
+func filterSubFallbackCandidates(all []string, groups map[string]bool, current string) []string {
+	return filterSubFallbackCandidatesLimit(all, groups, current, 3)
+}
+
+// filterSubFallbackCandidatesLimit 同上，但上限由调用方指定：
+// 回落前测连通要先多取几个候选再排序（前 6 个），排好序最后再取 3 个。
+func filterSubFallbackCandidatesLimit(all []string, groups map[string]bool, current string, limit int) []string {
+	var out []string
+	for _, name := range all {
+		if len(out) >= limit {
+			break
+		}
+		if name == current {
+			continue
+		}
+		if subFallbackExcluded[name] {
+			continue
+		}
+		if groups[name] {
+			continue
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+// globalNodeCandidates 从核心 /proxies 取 GLOBAL 的 all 列表和当前选择，
+// 返回最多 3 个可轮换的叶子节点 + 当前选择。核心没跑、没有 GLOBAL 组、
+// 或解析失败时返回错误，调用方直接走直连，不要因此让订阅更新失败。
+// subFallbackGroupTypes 是 Mihomo 的策略组类型：只有这些是组，
+// 其他类型（Vless/Shadowsocks/Trojan/VMess/Hysteria 等）都是叶子节点。
+// 之前 globalNodeCandidates 把 /proxies 里的所有名字都当成组，
+// 结果叶子节点也被排除，候选列表永远是空的，回落一次都没跑过。
+var subFallbackGroupTypes = map[string]bool{
+	"Selector": true, "URLTest": true, "Fallback": true,
+	"LoadBalance": true, "Relay": true,
+}
+
+// globalProxyState 从核心 /proxies 取 GLOBAL 的 all 列表、当前选择和
+// 全部组名。核心没跑、没有 GLOBAL 组或解析失败时返回错误，调用方
+// 直接走直连，不要因此让订阅更新失败。
+func globalProxyState() (all []string, groups map[string]bool, current string, err error) {
+	b, code, err := mihomoAPI("GET", "/proxies", nil)
+	if err != nil || code != 200 {
+		if err == nil {
+			err = fmt.Errorf("核心接口返回 HTTP %d", code)
+		}
+		return nil, nil, "", err
+	}
+	var resp struct {
+		Proxies map[string]struct {
+			All  []string `json:"all"`
+			Now  string   `json:"now"`
+			Type string   `json:"type"`
+		} `json:"proxies"`
+	}
+	if err := json.Unmarshal(b, &resp); err != nil {
+		return nil, nil, "", err
+	}
+	g, ok := resp.Proxies["GLOBAL"]
+	if !ok {
+		return nil, nil, "", fmt.Errorf("没有 GLOBAL 组")
+	}
+	// 只把策略组类型（Selector/URLTest/Fallback/LoadBalance/Relay）记为组；
+	// 叶子节点（Vless 等）也有名字但不是组，不能排除。
+	groups = make(map[string]bool, len(resp.Proxies))
+	for name, p := range resp.Proxies {
+		if subFallbackGroupTypes[p.Type] {
+			groups[name] = true
+		}
+	}
+	return g.All, groups, g.Now, nil
+}
+
+// proxyNameRe 匹配 proxies 块里的一条 name 字段。name 前面只能是行首、
+// 空白、{ 或逗号（不能是 servername 这种把 name 含在里面的词）。
+// 值可以是双引号、单引号或裸值；裸值在 flow 写法里到逗号或 } 为止。
+var proxyNameRe = regexp.MustCompile(`(?:^|[\s{,])name:\s*("[^"]*"|'[^']*'|[^,}\n]+)`)
+
+// unquoteProxyName 把一条 name 字段的值还原成节点名：去掉引号，
+// 裸值去掉行尾注释。一定返回字符串（不用 parseScalar，避免
+// "123" 这类名字被当成数字）。
+func unquoteProxyName(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+		var s string
+		if err := json.Unmarshal([]byte(v), &s); err == nil {
+			return s
+		}
+		return v[1 : len(v)-1]
+	}
+	if len(v) >= 2 && v[0] == '\'' && v[len(v)-1] == '\'' {
+		return strings.ReplaceAll(v[1:len(v)-1], "''", "'")
+	}
+	if idx := strings.Index(v, " #"); idx >= 0 {
+		v = strings.TrimSpace(v[:idx])
+	}
+	return v
+}
+
+// extractProfileProxyNames 从一份 profile YAML 文本里读出顶层 proxies 块
+// 下所有节点的 name。三种写法都认：
+//   - name: "xxx"      （block 式，name 在 - 行上）
+//     name: xxx        （block 式，name 在 - type: 行下面）
+//   - {name: xxx, ...} （flow 式）
+// 只认 proxies 块里的 name，proxy-groups 里的组名不算。
+func extractProfileProxyNames(text string) []string {
+	lines := splitLines(text)
+	inProxies := false
+	var out []string
+	for _, ln := range lines {
+		if isTopKeyLine(ln) {
+			if m := topKeyRe.FindStringSubmatch(ln); m != nil {
+				inProxies = m[1] == "proxies"
+				continue
+			}
+			// 顶格但不是 key 的行（比如转换后 profile 里顶格的
+			// "- type: vless" 列表项），不改变状态，继续往下认 name。
+		}
+		if !inProxies {
+			continue
+		}
+		if strings.HasPrefix(strings.TrimSpace(ln), "#") {
+			continue
+		}
+		m := proxyNameRe.FindStringSubmatch(ln)
+		if m == nil {
+			continue
+		}
+		if name := unquoteProxyName(m[1]); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// profileProxyNames 读 profilesDir 下所有 .yaml 文件，返回每个 profile
+// （文件名去掉 .yaml）里顶层 proxies 块下的节点名。读不到或没有节点
+// 的文件跳过。用于订阅更新回落：不要只看当前 GLOBAL 的 all 列表，
+// 其他订阅的节点也可能拉到。
+func profileProxyNames() map[string][]string {
+	entries, err := os.ReadDir(profilesDir)
+	if err != nil {
+		return nil
+	}
+	out := map[string][]string{}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(profilesDir, e.Name()))
+		if err != nil {
+			continue
+		}
+		names := extractProfileProxyNames(string(b))
+		if len(names) > 0 {
+			out[strings.TrimSuffix(e.Name(), ".yaml")] = names
+		}
+	}
+	return out
+}
+
+// subFallbackCandidates 为一次订阅更新拼轮换候选池：
+//  1. 要更新的订阅自己的 profile 里的节点（如果它已有 profile），
+//  2. 其他 profile 里的节点（按 profile 名排序，保证顺序稳定），
+//  3. 当前运行配置里 GLOBAL 的 all 列表（兜底：配置文件里没有、
+//     但核心正在跑的节点）。
+// 合并去重，排除当前节点、内置动作和组名；再并行测候选池里前 6 个
+// 节点到 GitHub 的连通，通过的排在前面（原优先级顺序不变），
+// 最后取 3 个。核心接口读不到时返回错误，调用方直接走直连。
+func subFallbackCandidates(subName string) (candidates []string, current string, err error) {
+	all, groups, current, err := globalProxyState()
+	if err != nil {
+		return nil, "", err
+	}
+	pool := mergeFallbackPool(subName, profileProxyNames(), all)
+	testPool := filterSubFallbackCandidatesLimit(pool, groups, current, fallbackProbeLimit)
+	passed := probeFallbackNodes(testPool)
+	if len(testPool) > 0 {
+		logf("订阅回落候选：%d 个节点通过 GitHub 连通测试", len(passed))
+	}
+	ordered := reorderFallbackByConnectivity(testPool, passed)
+	if len(ordered) > 3 {
+		ordered = ordered[:3]
+	}
+	return ordered, current, nil
+}
+
+// mergeFallbackPool 按优先级合并候选池：目标订阅自己的 profile 节点、
+// 其他 profile 的节点（按 profile 名排序，保证顺序稳定）、GLOBAL 的
+// all 列表。去重保序。
+func mergeFallbackPool(subName string, byProfile map[string][]string, globalAll []string) []string {
+	var pool []string
+	seen := map[string]bool{}
+	add := func(names []string) {
+		for _, n := range names {
+			if !seen[n] {
+				seen[n] = true
+				pool = append(pool, n)
+			}
+		}
+	}
+	target := sanitizeProfileName(subName)
+	if subName != "" {
+		add(byProfile[target])
+	}
+	var others []string
+	for name := range byProfile {
+		if subName != "" && name == target {
+			continue
+		}
+		others = append(others, name)
+	}
+	sort.Strings(others)
+	for _, name := range others {
+		add(byProfile[name])
+	}
+	add(globalAll)
+	return pool
+}
+
+// githubTestURL 是连通性优先回落用来测节点能不能通国外的地址：
+// 能通 GitHub 的节点，大概率也能通 YouTube/Google 和订阅站。
+const githubTestURL = "https://github.com"
+
+// fallbackProbeLimit 是回落前测连通的候选节点数上限：只测候选池里
+// 前 6 个，避免拖慢更新。
+const fallbackProbeLimit = 6
+
+// fallbackProbeTimeoutMs 是单个节点到 GitHub 的连通测试超时（毫秒）。
+const fallbackProbeTimeoutMs = 5000
+
+// nodeGitHubDelay 测一个节点到 GitHub 的延迟（核心 delay 接口）：
+// 返回 delay>0 即为通；任何失败（超时、节点不通、接口报错、
+// delay 为 0）都返回 0。
+func nodeGitHubDelay(name string) int {
+	path := "/proxies/" + url.PathEscape(name) + "/delay?timeout=" + strconv.Itoa(fallbackProbeTimeoutMs) + "&url=" + url.QueryEscape(githubTestURL)
+	b, code, err := mihomoAPI("GET", path, nil)
+	if err != nil || code != 200 {
+		return 0
+	}
+	var resp struct {
+		Delay int `json:"delay"`
+	}
+	if err := json.Unmarshal(b, &resp); err != nil {
+		return 0
+	}
+	return resp.Delay
+}
+
+// probeNodeDelay 测一个节点到 GitHub 的延迟（毫秒）；包级变量，
+// 默认走核心 delay 接口，测试可替换成桩。
+var probeNodeDelay = nodeGitHubDelay
+
+// probeFallbackNodes 并行测一批候选节点到 GitHub 的连通，返回通过的
+// 节点集合。单个节点最慢 5 秒（delay 接口超时），并行测所以整体
+// 最慢也就 5 秒多，不会拖慢更新。全部失败时返回空集合，调用方
+// 回退到原顺序继续试。
+func probeFallbackNodes(names []string) map[string]bool {
+	passed := make(map[string]bool, len(names))
+	if len(names) == 0 {
+		return passed
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, name := range names {
+		wg.Add(1)
+		go func(n string) {
+			defer wg.Done()
+			if probeNodeDelay(n) > 0 {
+				mu.Lock()
+				passed[n] = true
+				mu.Unlock()
+			}
+		}(name)
+	}
+	wg.Wait()
+	return passed
+}
+
+// reorderFallbackByConnectivity 把候选按连通性重排：通过 GitHub 测试的
+// 在前（保持原优先级顺序），没通过或没测到的在后。测试全部失败时
+// 返回原顺序，等于没测过。
+func reorderFallbackByConnectivity(pool []string, passed map[string]bool) []string {
+	var ok, rest []string
+	for _, n := range pool {
+		if passed[n] {
+			ok = append(ok, n)
+		} else {
+			rest = append(rest, n)
+		}
+	}
+	return append(ok, rest...)
+}
+
+// switchGlobalNode 把 GLOBAL 切到指定节点，成功返回 true。
+func switchGlobalNode(name string) bool {
+	payload, _ := json.Marshal(map[string]string{"name": name})
+	_, code, err := mihomoAPI("PUT", "/proxies/"+url.PathEscape("GLOBAL"), payload)
+	return err == nil && code < 300
+}
+
+// restoreGlobalNode 把 GLOBAL 恢复到原选择（尽力而为，失败只记日志，
+// 不影响已经拉到的订阅内容）。
+func restoreGlobalNode(name string) {
+	if name == "" {
+		return
+	}
+	if !switchGlobalNode(name) {
+		logf("恢复 GLOBAL 到「%s」失败，请手动切回", name)
+	}
+}
+
+// trySubNodeFallback 订阅走代理拉取失败后，自动换几个节点再试。
+// 订阅站常按出口 IP 拉黑（403），换节点就是换出口 IP；故障转移只在
+// 连接失败时才换节点，403 这种正常回包不会触发，所以这里手动轮换。
+// 候选池是跨订阅的：先试要更新的订阅自己的节点，再试其他订阅的
+// 节点，最后是当前运行配置里 GLOBAL 的节点；轮换前先并行测候选
+// 节点到 GitHub 的连通，通过的优先试（能通 GitHub 的节点大概率
+// 也能通订阅站），测不到或全失败时按原顺序试。
+// 成功时恢复 GLOBAL 原选择并返回内容；全部失败返回 ("", false)，
+// 调用方再走直连。读不到节点列表或切不动节点时直接返回 false。
+func trySubNodeFallback(fetch func() (string, error), subName string) (string, bool) {
+	candidates, current, err := subFallbackCandidates(subName)
+	if err != nil || len(candidates) == 0 {
+		return "", false
+	}
+	for i, node := range candidates {
+		if !switchGlobalNode(node) {
+			continue
+		}
+		logf("订阅拉取换节点「%s」重试（第 %d 次）", node, i+1)
+		body, err := fetch()
+		if err == nil {
+			logf("订阅拉取经节点「%s」成功，已恢复 GLOBAL 原选择「%s」", node, current)
+			restoreGlobalNode(current)
+			return body, true
+		}
+		logf("订阅拉取经节点「%s」失败（%v）", node, err)
+	}
+	restoreGlobalNode(current)
+	return "", false
 }
 
 // fetchErrAdvice 把一次订阅拉取失败翻成中文原因 + 接下来该怎么做，写进
@@ -296,7 +714,7 @@ func fetchErrAdvice(err error, useProxy bool) string {
 		}
 		return "原因：连不上订阅地址（connection refused）。建议：检查订阅链接对不对，或等一会儿再试。"
 	case strings.Contains(msg, "HTTP 403"):
-		return "原因：订阅站拒绝了请求（403），代理和直连两种方式都被拒了。建议：先" + directSwitchAdvice() + "，换个出口 IP 再点更新；如果还是 403，链接可能已过期，去频道拿一条新链接替换掉。"
+		return "原因：订阅站拒绝了请求（403），已自动换过几个节点和直连都被拒了。建议：先" + directSwitchAdvice() + "，换个出口 IP 再点更新；如果还是 403，链接可能已过期，去频道拿一条新链接替换掉。"
 	case strings.Contains(msg, "HTTP 404"):
 		return "原因：订阅地址返回 404，链接已失效。建议：去频道拿一条新链接，把旧的替换掉再更新。"
 	case strings.Contains(msg, "HTTP 503") || strings.Contains(msg, "HTTP 502") || strings.Contains(msg, "HTTP 504"):
