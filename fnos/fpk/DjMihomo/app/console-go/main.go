@@ -31,7 +31,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.2.62"
+const appVersion = "1.2.63"
 
 const (
 	defaultPort     = 9091
