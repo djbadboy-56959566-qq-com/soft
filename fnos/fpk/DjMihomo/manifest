@@ -1,5 +1,5 @@
 appname                    = DjMihomo
-version                    = 1.2.61
+version                    = 1.2.62
 display_name               = DjMihomo
 desc                       = <p>Mihomo 内核 v1.19.34，搭配 AnGe-ClashBoard 面板。</p>
 platform                   = arm
