@@ -11,7 +11,10 @@
 <body>
 <div class="wrap">
   <header>
-    <h1>DjSingBox</h1>
+    <div>
+      <h1>DjSingBox</h1>
+      <p class="proxy-line">代理 <span id="proxyHost">192.168.2.90</span>，端口 17890</p>
+    </div>
     <button class="theme-btn" id="themeBtn" type="button">切换深色</button>
   </header>
 
@@ -50,6 +53,13 @@
       <button class="btn" id="subBtn" type="button">更新</button>
     </div>
     <p class="hint">一个框就够了，格式自动认，不用选导入方式。</p>
+    <div class="switch-row sub-accel">
+      <div>
+        <div class="label">订阅加速</div>
+        <div class="hint">打开走加速地址拉取，关掉直接拉取</div>
+      </div>
+      <button class="switch on" id="subAccelBtn" type="button" aria-label="订阅加速"></button>
+    </div>
     <details class="paste-box" id="pasteBox">
       <summary>链接拉不到？点这里粘贴订阅内容导入</summary>
       <textarea id="subContent" rows="6" placeholder="在手机或电脑上打开订阅链接，复制里面的全部内容，粘贴到这里"></textarea>

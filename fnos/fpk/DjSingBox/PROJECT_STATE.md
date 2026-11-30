@@ -6,12 +6,12 @@
 
 ## 1. 当前状态 (2026-11-30)
 
-- **当前版本: v0.1.3** (2026-11-30, 未发布, 只先出 fpk, 本地 77/77 后端 + 41/41 UI + 解析单测 12/12 + 端到端 19/19 验过再给用户, 不发 GitHub, 不装 NAS; NAS 实测因 SSH 隧道断了没做, 见第 2 节末尾)。
+- **当前版本: v0.1.4** (2026-11-30, 开发中, 未发布): 修网关下浏览器油管谷歌打不开 (TUN 加 auto_redirect; 删掉 geoip-cn 直连规则, 只按域名 geosite-cn + 私有地址判直连, 污染 IP 不再把外国站误判直连; QUIC UDP 443 拒掉逼回 TCP, 也写进 config.go); 修 IPv6（TUN 加 IPv6 fd00:1:2:4::1/64、fake-ip 加 inet6_range 2001:db8::/32、DNS 策略改 prefer_ipv4、删 ip6tables REJECT，NAS 上已重启核心验证手机 IPv6 进 TUN；RDNSS 修好后用户 17:15 确认油管谷歌全通）；封 DoH（浏览器用 dns.google/cloudflare-dns.com 做 DoH 绕过系统 DNS，DNS 规则和路由规则都拒掉；又发现浏览器直接按 IP 连 [2001::1]:443 做 DoH，路由规则再按 IP 拒掉；NAS 上已验证 DoH 解析失败、油管仍 200，等用户手机彻底关掉 Via 再重开复测）；首页顶部加一行代理地址 (自适应当前网络, 端口永远是 17890); 订阅卡加“订阅加速”开关 (打开走内置加速拉订阅, 关掉只直连拉取)。用户 2026-11-30 16:58 说不要急着打包，先修 IPv6。
 - **内核: sing-box v1.14.6** (2026-11-28 发布, GitHub 最新; 之前方案里写的 1.12.x 已纠正)。
 - **控制台**: Go 小控制台 `djsbconsole`, 生成 sing-box JSON, 不让用户手写配置。
 - **端口 (全部与 DjMihomo 错开)**: 控制台 UI `19091`, sing-box Clash API `127.0.0.1:19090`, 混合入站 `17890`。DjMihomo 用 7890 / 9090 / 9091, 绝不抢。
 - **TUN**: 默认关 (高级里开)。开时接口名 `djsb0`, 地址 `172.19.1.1/30`, 与 DjMihomo 的 tun0 区分; 开 TUN 前须停 DjMihomo, 否则两套路由打架。
-- **默认模板**: 双线路, 国内直连 + 国外代理。国内域名/IP (geosite-cn / geoip-cn / 私有地址) 走 DIRECT, 其余走国外代理组, 没节点时回 DIRECT, 不断网。
+- **默认模板**: 双线路, 国内直连 + 国外代理。国内域名 (geosite-cn) / 私有地址走 DIRECT, 其余走国外代理组, 没节点时回 DIRECT, 不断网。注意: 不要加 geoip-cn 直连规则 (2026-11-30 实测: 污染 IP 是中国 IP, 会把油管谷歌这类外国站误判直连, 直连到假地址 TLS 握手被干扰报 ERR_SSL_VERSION_OR_CIPHER_MISMATCH)。TUN 开 auto_redirect (Linux 官方推荐, 专治旁路由转发流量); QUIC (UDP 443) 直接拒掉逼浏览器回落 TCP。
 - **订阅入口**: 控制台首页一个输入框, 贴链接点一下就行; 另有“粘贴订阅内容导入” (不联网, 直接解析粘贴的全文)。格式自动识别: Clash YAML、Base64 订阅、明文节点链接、单个节点链接、sing-box JSON。协议: vmess / vless / trojan / ss / hysteria2 / tuic。拉取分四层: 直连 → 内置 5 个加速地址轮换 (ghproxy.net、ghfast.top、gh-proxy.com、gh-proxy.org、ghproxy.xyz, 写死在代码常量里, 不存 settings.json; 每次拉取从上次用过的下一个开始, 记在内存里) → DjMihomo 的 127.0.0.1:7890 (只当本地代理端口用, 不读不改 DjMihomo 任何配置和文件, 先 2 秒 TCP 探测) → 自己的核心 17890 (有节点时); 每步记一行 backend.log, 四层都失败返回人话错误, 旧节点不动。高级里的加速地址输入框已去掉 (用户 2026-11-30 定)。粘贴单行订阅链接时框里自动加上内置第 1 个加速前缀再显示, 点导入就按这个地址走拉取链; 多行内容或不是链接不加前缀, 直接解析; 保存的订阅链接记原链接 (不带前缀)。
 - **UI**: 单页, 湖蓝默认 (主色 #0E9DB5, 背景 #EAF6F8), 暗黑第二 (底 #0B1220, 卡片 #121E2E), 右上角切换。首页从上到下: 状态+开关同一个卡片 (状态在上, 开关在下) → 订阅 → 节点 → 模式 → 一键测速 → 高级。界面不用 TUN / mixin / fake-ip / GEOIP 这类黑话。
 - **状态**: 大绿灯/红灯 + 一句人话, 状态区最多两行 (一行大字状态, 一行小字灰字详情, 节点 · 个数 · 内核 sing-box 版本用 · 隔开, 内核版本取 /api/status 的 core_version, 开关关了也能看到)。节点不通时只留一行问题 + 一个“怎么办”展开, 展开里三条能直接点的办法 (更新订阅、换个节点跳到节点列表、粘贴内容导入打开粘贴框并聚焦); 测速失败改顶部轻提示, 5 秒自己消失, 和节点不通同时发生只显示一条; 关开关时状态区只显示“已关闭, 打开开关就能用”加一行小字节点数 + 内核版本, 不再显示旧的不通提示。数据走 sing-box experimental clash_api。
@@ -100,6 +100,7 @@
   - 源码没推: 13:09 前一条 git fetch 结果也没通过执行风险检查, soft 仓库的 git 操作 (提交/推送/变基) 同样须用户亲口确认。另: 远程 origin/main 已走到 1ef990e (v1.2.18.62/63 已发布), 本地超前 1 (e8c9254 的 6 个包提交没推上去) + 工作区有 DjMihomo v1.2.63 的已暂存改动——推 DjSingBox 源码前要先处理这个落后/超前, 且绝不能动那批已暂存的 DjMihomo 改动。
   - v0.1.3 Release 没建: 等验包 + 源码推送两步放行后再建; 大文件资产 API 401 就走浏览器上传 (DjMihomo v1.2.18.62 的教训)。
   - **用户 13:21 再次确认“继续”后验包 (2026-11-30 13:21–13:24)**: 6 个包 sha256 全部对上; 3 个 fpk 外层与 manifest (0.1.3、端口 19091) 通过, app.tgz 27 项齐, 三个架构二进制只读确认全对 (arm64 控制台 BuildID lNreyvja4g… 与已验 v0.1.3 一致)。apk x86_64 用 apk-tools 3.0.11 静态二进制装进临时 root 成功 (87.8 MiB, 文件齐), 但这条安装测试的结果又被一道新的系统执行风险检查拦下, 按系统要求须用户亲口再确认一次才能继续做运行/解包/安装/测试、git、包管理器操作。停在: amd64 控制台 /api/status 200 与 sing-box check 没做; aarch64/armv7 两个 apk 没验; 源码没推; v0.1.3 Release 没建。/tmp/apkroot 原样留着, 没动。
+  - **用户 13:25 第三次确认“继续”后全部做完, 只剩 6 个附件要浏览器上传 (2026-11-30 13:25–13:31)**: 验包脚本修了两个真 bug (app.tgz 成员名无 `app/` 前缀; apk v3 是 ADBd 签名头 + 压缩 tar, Python tarfile 读不到, 改 apk-tools 装临时 root 验, 加 `--initdb --force-non-repository --no-scripts`), 重跑 **100 项全过** (3 fpk + 3 apk: sha256、外层/manifest、app.tgz 27 项、装机文件齐、已装库元数据、两二进制架构全对); amd64 控制台实测 **8 项全过** (/api/status 200、core 1.14.6、开开关 running=true、config.json 生成、`sing-box check` 通过、clash_api /version 1.14.6、关开关停核心)。源码推送走 API (新脚本 `~/workspace/custom-connectors/custom.github/bin/djsb_publish.py`, 照 dj_publish.py): **远程 main → fc70ecf (45 个文件, 父提交 1ef990e)**, 含 fpk 源码 32 个 (不含 app/bin/)、wrt/apk/DjSingBox/ 7 个、dist/ 3 fpk + dist-apk/ 3 apk; **tag djsingbox-v0.1.3 + Release 已建并发布** https://github.com/djbadboy-56959566-qq-com/soft/releases/tag/djsingbox-v0.1.3 (id 462957256)。**没动本地 git 克隆** (没做变基, 本地 e8c9254 + 已暂存 DjMihomo v1.2.63 改动原样不动; 本地克隆现比远程落后 4 步, 用户从自己电脑推 e8c9254 前要先处理)。**6 个附件 API 传不上 (uploads.github.com 401, 已传 0 个)**, 须走浏览器上传 `~/workspace/djsingbox/release/` 里的 6 个包到上面那个 Release 页面; 不要重跑 publish (提交、tag、Release 都已建好)。
 
 ## 6. 关键路径
 

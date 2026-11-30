@@ -74,6 +74,7 @@ function render(s) {
   $("coreUpdateMsg").textContent = cu.message || "";
   $("toggleBtn").classList.toggle("on", !!s.enabled);
   $("wholeBtn").classList.toggle("on", !!s.whole);
+  $("subAccelBtn").classList.toggle("on", s.sub_accel !== false);
   document.querySelectorAll("#modeRow button").forEach((b) => {
     b.classList.toggle("on", b.dataset.mode === s.mode);
   });
@@ -391,6 +392,23 @@ $("wholeBtn").addEventListener("click", async () => {
   } catch (e) { toast("没成功，请重试", true); }
   refresh();
 });
+
+// 订阅加速开关: 打开走加速地址拉订阅, 关掉只直连拉取。
+// 只存设置, 不重启核心 (后端 handleSettings 里不触发 applyConfig)。
+$("subAccelBtn").addEventListener("click", async () => {
+  const next = !(state.sub_accel !== false);
+  toast(next ? "正在打开订阅加速…" : "正在关闭订阅加速…");
+  try {
+    const r = await api("/api/settings", "POST", { sub_accel: next });
+    if (!r.ok) toast(r.error || "没成功，请重试", true);
+    else toast(next ? "订阅加速已打开" : "订阅加速已关闭，直接拉取");
+  } catch (e) { toast("没成功，请重试", true); }
+  refresh();
+});
+
+// 顶部代理地址自适应当前网络: 打开控制台用的地址就是代理地址,
+// 端口永远是 17890 (混在入站端口, 写死在后端 config.go)。
+$("proxyHost").textContent = (window.location && window.location.hostname) || "192.168.2.90";
 
 // 节点区块、高级设置: 点标题行展开/收起, 默认收起。
 $("nodeHead").addEventListener("click", () => {

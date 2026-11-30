@@ -43,10 +43,24 @@ type Settings struct {
 	// 再自动换节点, 只有用户点别的节点 (或一键测速……不, 测速也不动它)
 	// 才会换; 固定节点挂了由后台巡检按同地区优先转移。
 	PinnedNode string `json:"pinned_node,omitempty"`
+	// SubAccel 订阅加速开关: 开 (默认) 拉订阅走直连→内置加速→
+	// DjMihomo→自己核心四层; 关只直连拉取 (国内三网直接能到的订阅
+	// 不用加速)。用 *bool: 旧 settings.json 里没这个键时 nil, 读成
+	// 默认开, 不会把老用户默认成关。
+	SubAccel *bool `json:"sub_accel,omitempty"`
 }
 
 func defaultSettings() *Settings {
-	return &Settings{Enabled: false, Mode: "auto", TUN: false, Theme: "lake"}
+	accel := true
+	return &Settings{Enabled: false, Mode: "auto", TUN: false, Theme: "lake", SubAccel: &accel}
+}
+
+// subAccelOn 订阅加速开没开: 没设置 (nil, 旧配置文件) 默认开。
+func (a *App) subAccelOn() bool {
+	if a.settings.SubAccel == nil {
+		return true
+	}
+	return *a.settings.SubAccel
 }
 
 func modeLabel(mode string) string {
@@ -127,6 +141,10 @@ func (a *App) loadSettings() {
 		}
 		if s.Theme != "dark" && s.Theme != "lake" {
 			s.Theme = "lake"
+		}
+		if s.SubAccel == nil {
+			accel := true
+			s.SubAccel = &accel
 		}
 		a.settings = &s
 	}
@@ -495,6 +513,7 @@ func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"subscription_url": a.settings.SubscriptionURL, "updated_at": a.settings.UpdatedAt,
 		"accelerator": a.settings.Accelerator,
 		"accelerator_effective": a.effectiveAcceleratorLocked(),
+		"sub_accel": a.subAccelOn(),
 		"pinned_node": a.settings.PinnedNode, "notice": notice,
 		// node_down 固定节点不通且暂时没有能用的替补, 状态区要给“怎么办”。
 		"node_down": nodeDown,
@@ -1059,6 +1078,10 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if v, ok := req["mode"].(string); ok && (v == "auto" || v == "direct-first" || v == "proxy") && v != a.settings.Mode {
 		a.settings.Mode = v
 		changed = true
+	}
+	// 订阅加速开关: 只存设置, 不改核心配置, 不触发 applyConfig。
+	if v, ok := req["sub_accel"].(bool); ok {
+		a.settings.SubAccel = &v
 	}
 	// 注意: settings 里的 accelerator 旧值不再读, 这里也不再接受新值。
 	a.saveSettings()

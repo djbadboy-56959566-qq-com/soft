@@ -115,7 +115,27 @@ const (
 	clashAPI   = "127.0.0.1:19090"
 	tunIface   = "djsb0"
 	tunAddress = "172.19.1.1/30"
+	// TUN 的 IPv6 地址: 用跟局域网 ULA (fd00:1:2:3::/64) 不同的 /64,
+	// 避免两个接口同前缀冲突。手机开 IPv6 后走网关, IPv6 流量要进 TUN
+	// 才走代理, 没这个地址 TUN 只有 IPv4, 手机的 IPv6 直接走路由器
+	// 被墙拦 (2026-11-30 实测: 开 IPv6 后油管谷歌打不开)。
+	tunAddress6 = "fd00:1:2:4::1/64"
+	// fake-ip 的 IPv6 段: 用文档段 2001:db8::/32, 不是私有地址,
+	// 这样 ip_is_private 规则不会把它误判直连 (ULA fd00::/8 是私有,
+	// 用了会被直连)。跟 TUN 地址、局域网 ULA 都不冲突。
+	fakeIP6Range = "2001:db8::/32"
 )
+
+// 常见 DoH (DNS over HTTPS) 服务域名: 浏览器会绕过系统 DNS
+// 直接用它们解析, 拿到真 IP 后直连行为时好时坏。DNS 规则和路由
+// 规则都拒掉, 逼浏览器走系统 DNS (sing-box fake-ip)。
+// 注意: 必须是 var 不能是 const, Go 里 []string 字面量不是常量表达式。
+var dohDomains = []string{
+	"dns.google", "cloudflare-dns.com", "dns.cloudflare.com",
+	"one.one.one.one", "doh.opendns.com", "doh.dns.sb",
+	"dns.quad9.net", "doh.ffmuc.net", "dns.adguard-dns.com",
+	"dns.adguard.com", "doh.libredns.gr", "dns.nextdns.io",
+}
 
 // buildConfig 按双线路模板生成配置。
 // mode: auto=国内直连+国外自动选最快; direct-first=国内直连+国外手动选;
@@ -182,18 +202,40 @@ func buildConfig(s *Settings, nodes []map[string]any, dataDir string, dns dnsCho
 	if s.TUN {
 		inbounds = append(inbounds, map[string]any{
 			"type": "tun", "tag": "tun-in", "interface_name": tunIface,
-			"address": []string{tunAddress}, "auto_route": true, "strict_route": true,
+			// 双栈: IPv4 + IPv6 都进 TUN。只给 IPv4 时手机开 IPv6
+			// 后 IPv6 流量不进 TUN, 直接走路由器被墙拦。
+			"address": []string{tunAddress, tunAddress6}, "auto_route": true, "strict_route": true,
+			// auto_redirect: Linux 上官方推荐, 专治旁路由转发流量
+			// (2026-11-30 NAS 实测: 没开时网关下浏览器拿的是污染 IP)。
+			"auto_redirect": true,
 		})
 	}
 
 	rules := []map[string]any{
 		{"action": "sniff"},
 		{"protocol": "dns", "action": "hijack-dns"},
+		// QUIC (UDP 443) 直接拒掉, 逼浏览器回落 TCP: 网关下浏览器
+		// 用 QUIC 连油管谷歌会失败, TCP 才通 (2026-11-30 NAS 实测)。
+		{"port": []int{443}, "network": "udp", "action": "reject"},
+		// 封 DoH: 浏览器 (Via/WebView) 会用 dns.google / cloudflare-dns.com
+		// 做 DoH 解析, 绕过 sing-box 的 DNS, 拿到真 IP 后直连行为时好时坏
+		// (2026-11-30 17:18 实测: 油管谷歌一次没进 sing-box DNS, 全是 DoH
+		// 查询, 用户重开就又不通)。拒掉 DoH 域名, 浏览器只能走系统 DNS
+		// (NAS 的 RDNSS = sing-box fake-ip), 解析和分流才受控。
+		{"domain_suffix": dohDomains, "action": "reject"},
+		// 封硬编码 DoH IP: 浏览器不用域名、直接连 [2001::1]:443 做 DoH
+		// (2026-11-30 17:20-17:23 实测: 手机 35 次连 [2001::1]:443, 经代
+		// 理无 TLS 证书返回, 且油管谷歌一次没进 sing-box DNS)。域名规则拦
+		// 不住按 IP 直连的 DoH, 只能按 IP 拒掉, 逼它回落到系统 DNS。
+		{"ip_cidr": []string{"2001::1/128"}, "action": "reject"},
 	}
 	if s.Mode != "proxy" {
 		rules = append(rules,
 			map[string]any{"rule_set": "geosite-cn", "outbound": "direct"},
-			map[string]any{"rule_set": "geoip-cn", "outbound": "direct"},
+			// 注意: 不要加 geoip-cn! 污染 IP 是中国 IP, 会把油管谷歌
+			// (SNI 是外国域名) 误判直连, 直连到假地址 TLS 握手被干扰
+			// 就报 ERR_SSL_VERSION_OR_CIPHER_MISMATCH (2026-11-30 实测)。
+			// 只按域名 (geosite-cn) + 私有地址判直连。
 			map[string]any{"ip_is_private": true, "outbound": "direct"},
 		)
 	}
@@ -211,14 +253,19 @@ func buildConfig(s *Settings, nodes []map[string]any, dataDir string, dns dnsCho
 				dnsServer("tcp", "dns-direct2", dnsCNBackup()),
 				dnsServer("tls", "dns-proxy", dnsGlobalPrimary(), "proxy-auto"),
 				dnsServer("tls", "dns-proxy2", dnsGlobalBackup(), "proxy-auto"),
-				{"type": "fakeip", "tag": "fakeip", "inet4_range": "198.18.0.0/15"},
+				{"type": "fakeip", "tag": "fakeip", "inet4_range": "198.18.0.0/15", "inet6_range": fakeIP6Range},
 			},
 			"rules": []map[string]any{
+				// 先拒 DoH 域名解析, 再走正常规则 (见路由里的同名规则)。
+				{"domain_suffix": dohDomains, "action": "reject"},
 				{"rule_set": "geosite-cn", "action": "route", "server": dns.cnTag},
 				{"query_type": []string{"A", "AAAA"}, "action": "route", "server": "fakeip"},
 				{"action": "route", "server": dns.globalTag},
 			},
-			"strategy": "ipv4_only",
+			// prefer_ipv4: A 和 AAAA 都回, 优先 IPv4。之前 ipv4_only
+			// 时手机开 IPv6 后浏览器的 IPv6 流量不进 TUN 直接走路由器
+			// 被墙拦; 现在 TUN 有 IPv6 了, AAAA 也能走代理。
+			"strategy": "prefer_ipv4",
 		},
 		"inbounds":  inbounds,
 		"outbounds": outbounds,

@@ -13,7 +13,7 @@
 set -e
 cd "$(dirname "$0")"
 
-VERSION="0.1.3"
+VERSION="0.1.4"
 PKGREL="r0"
 APK_VER="3.0.11-r0"
 APK_URL="https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/apk-tools-static-${APK_VER}.apk"

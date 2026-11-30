@@ -1,5 +1,5 @@
 appname                    = DjSingBox
-version                    = 0.1.3
+version                    = 0.1.4
 display_name               = DjSingBox
 desc                       = <p>sing-box 内核 v1.14.6，简单上手：一个订阅框就能用，国内直连、国外代理。</p>
 platform                   = arm
@@ -14,4 +14,4 @@ desktop_applaunchname      = DjSingBox.Application
 service_port               = 19091
 checkport                  = false
 disable_authorization_path = false
-changelog                  = 0.1.3：修 ss 节点带 v2ray-plugin (WebSocket+TLS) 时解析丢插件、生成裸 SS 出站导致握手失败（plugin 映射成 sing-box 内置 v2ray-plugin 的 plugin/plugin_opts，host/path/tls/mux/cert 逐项映射，非法值丢弃；普通 SS 不变）；修 stopCore/watchCore 对同一进程各调一次 Wait 造成日志误报；高级里“更新规则文件”和“更新内核”两个按钮统一尺寸；浏览器标签页图标换成反色版 favicon；首页状态小字里加一句“内核 sing-box 1.14.6”，开关关了也能看到。
+changelog                  = 0.1.4：修网关下浏览器油管谷歌打不开（两处：TUN 加 auto_redirect；删掉 geoip-cn 直连规则，只按域名 geosite-cn + 私有地址判直连，污染 IP 不再把外国站误判直连）；首页顶部加一行代理地址（自适应当前网络，端口永远是 17890）；订阅卡加“订阅加速”开关（打开走内置加速拉订阅，关掉只直连拉取）。
