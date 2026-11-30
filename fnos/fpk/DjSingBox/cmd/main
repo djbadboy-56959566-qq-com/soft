@@ -1,0 +1,115 @@
+#!/bin/bash
+# DjSingBox 启动/停止/状态脚本。控制台 djsbconsole 是主服务, sing-box 核心
+# 由控制台自己管理 (开关、订阅、模式变化时控制台负责拉起/停止核心)。
+# 这里只管控制台, 不直接启动 sing-box, 避免两处同时管核心打架。
+
+DATA_DIR="${TRIM_DATA_SHARE_PATHS%%:*}"
+LOG_FILE="${DATA_DIR}/info.log"
+BACKEND_PID_FILE="${DATA_DIR}/backend.pid"
+BACKEND_LOG="${DATA_DIR}/backend.log"
+BACKEND_BIN="${TRIM_APPDEST}/bin/djsbconsole"
+CORE_PID_FILE="${DATA_DIR}/singbox.pid"
+
+log_msg() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"
+}
+
+check_process() {
+    local pid=$1
+    if kill -0 "${pid}" 2>/dev/null; then
+        return 0
+    else
+        return 1
+    fi
+}
+
+start_backend() {
+    if [ -r "${BACKEND_PID_FILE}" ]; then
+        bpid=$(head -n 1 "${BACKEND_PID_FILE}" | tr -d '[:space:]')
+        if check_process "${bpid}"; then
+            return 0
+        fi
+        rm -f "${BACKEND_PID_FILE}"
+    fi
+
+    if [ ! -x "${BACKEND_BIN}" ]; then
+        log_msg "djsbconsole not found, skip"
+        return 0
+    fi
+
+    log_msg "Starting console backend ..."
+    DJSINGBOX_DATA="${DATA_DIR}" DJSINGBOX_BIN="${TRIM_APPDEST}/bin/sing-box" DJSINGBOX_PORT=19091 nohup "${BACKEND_BIN}" >> "${BACKEND_LOG}" 2>&1 &
+    printf "%s" "$!" > "${BACKEND_PID_FILE}"
+    log_msg "backend pid = $!"
+    return 0
+}
+
+stop_pid_file() {
+    local pid_file=$1
+    local name=$2
+    if [ ! -r "${pid_file}" ]; then
+        return 0
+    fi
+    pid=$(head -n 1 "${pid_file}" | tr -d '[:space:]')
+    if ! check_process "${pid}"; then
+        rm -f "${pid_file}"
+        return 0
+    fi
+    log_msg "send TERM signal to ${name} PID:${pid}..."
+    kill -TERM "${pid}" >> "${LOG_FILE}" 2>&1
+    local count=0
+    while check_process "${pid}" && [ $count -lt 5 ]; do
+        sleep 1
+        count=$((count + 1))
+    done
+    if check_process "${pid}"; then
+        log_msg "send KILL signal to ${name} PID:${pid}..."
+        kill -KILL "${pid}"
+        sleep 1
+    fi
+    rm -f "${pid_file}"
+    return 0
+}
+
+start_process() {
+    start_backend
+    return 0
+}
+
+stop_process() {
+    log_msg "Stopping DjSingBox ..."
+    stop_pid_file "${BACKEND_PID_FILE}" "backend"
+    stop_pid_file "${CORE_PID_FILE}" "sing-box"
+    return 0
+}
+
+status() {
+    if [ -f "${BACKEND_PID_FILE}" ]; then
+        bpid=$(head -n 1 "${BACKEND_PID_FILE}" | tr -d '[:space:]')
+        if check_process "${bpid}"; then
+            return 0
+        else
+            rm -f "${BACKEND_PID_FILE}"
+        fi
+    fi
+    return 1
+}
+
+case $1 in
+start)
+    start_process
+    ;;
+stop)
+    stop_process
+    ;;
+status)
+    if status; then
+        exit 0
+    else
+        exit 3
+    fi
+    ;;
+*)
+    exit 1
+    ;;
+esac

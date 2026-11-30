@@ -1,0 +1,48 @@
+#!/bin/bash
+# DjSingBox install_init: 只做数据目录准备与残留进程清理, 不从 TRIM_APPDEST
+# 拷文件 (升级时 app.tgz 的文件还没就位, 无条件 cp 会导致安装失败)。
+DATA_DIR="${TRIM_DATA_SHARE_PATHS%%:*}"
+
+# 按精确路径停掉同路径的旧控制台/核心残留进程: 只匹配 /proc 里
+# cmdline 第一个参数恰好等于包内二进制路径的进程, 不用宽泛的 pkill -f。
+kill_by_bin() {
+    local bin="$1"
+    for proc in /proc/[0-9]*; do
+        pid="${proc#/proc/}"
+        [ -r "${proc}/cmdline" ] || continue
+        first=$(tr '\0' '\n' < "${proc}/cmdline" | head -n 1)
+        if [ "${first}" = "${bin}" ]; then
+            kill -TERM "${pid}" 2>/dev/null || true
+        fi
+    done
+    sleep 2
+    for proc in /proc/[0-9]*; do
+        pid="${proc#/proc/}"
+        [ -r "${proc}/cmdline" ] || continue
+        first=$(tr '\0' '\n' < "${proc}/cmdline" | head -n 1)
+        if [ "${first}" = "${bin}" ]; then
+            kill -KILL "${pid}" 2>/dev/null || true
+        fi
+    done
+}
+
+if [ -n "${TRIM_APPDEST:-}" ]; then
+    kill_by_bin "${TRIM_APPDEST}/bin/djsbconsole"
+    kill_by_bin "${TRIM_APPDEST}/bin/sing-box"
+fi
+
+mkdir -p "${DATA_DIR}"
+
+# 以包用户运行: 安装脚本若以 root 执行, 把数据目录归还给应用用户。
+if [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME:-}" ]; then
+    chown -R "${TRIM_USERNAME}:${TRIM_USERNAME}" "${DATA_DIR}" 2>/dev/null || true
+fi
+
+# 全新安装默认关闭: 只有已有 enabled 设置时才不写 disabled 标记,
+# 避免重装后把用户已开启的服务悄悄关掉。
+if grep -q '"enabled"[[:space:]]*:[[:space:]]*true' "${DATA_DIR}/settings.json" 2>/dev/null; then
+    rm -f "${DATA_DIR}/disabled"
+elif [ ! -f "${DATA_DIR}/disabled" ]; then
+    printf "disabled by default install\n" > "${DATA_DIR}/disabled"
+fi
+exit 0

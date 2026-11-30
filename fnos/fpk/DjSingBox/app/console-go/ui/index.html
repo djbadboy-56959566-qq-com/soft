@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="lake">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>DjSingBox</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>DjSingBox</h1>
+    <button class="theme-btn" id="themeBtn" type="button">切换深色</button>
+  </header>
+
+  <div class="card">
+    <div class="status">
+      <div class="light" id="light"></div>
+      <div>
+        <p class="msg" id="statusMsg">正在查看状态…</p>
+        <p class="sub" id="statusSub"></p>
+        <p class="notice" id="noticeLine" hidden></p>
+        <p class="problem" id="problemLine" hidden></p>
+        <details class="help-box" id="helpBox" hidden>
+          <summary>怎么办</summary>
+          <div class="help-actions">
+            <button class="btn ghost small" id="helpUpdateBtn" type="button">更新订阅</button>
+            <button class="btn ghost small" id="helpNodeBtn" type="button">换个节点</button>
+            <button class="btn ghost small" id="helpPasteBtn" type="button">粘贴内容导入</button>
+          </div>
+        </details>
+      </div>
+    </div>
+    <div class="switch-row top-switch">
+      <div>
+        <div class="label">代理开关</div>
+        <div class="hint">打开后按下面选的模式走</div>
+      </div>
+      <button class="switch" id="toggleBtn" type="button" aria-label="代理开关"></button>
+    </div>
+    <p class="toast" id="toast"></p>
+  </div>
+
+  <div class="card" id="subCard">
+    <h2>订阅</h2>
+    <div class="sub-row">
+      <input id="subUrl" type="url" placeholder="粘贴订阅链接，点更新就行" autocomplete="off">
+      <button class="btn" id="subBtn" type="button">更新</button>
+    </div>
+    <p class="hint">一个框就够了，格式自动认，不用选导入方式。</p>
+    <details class="paste-box" id="pasteBox">
+      <summary>链接拉不到？点这里粘贴订阅内容导入</summary>
+      <textarea id="subContent" rows="6" placeholder="在手机或电脑上打开订阅链接，复制里面的全部内容，粘贴到这里"></textarea>
+      <button class="btn block" id="pasteBtn" type="button">导入粘贴的内容</button>
+      <p class="hint">粘贴订阅链接或全部内容，链接会自动加上加速地址再拉取。</p>
+    </details>
+  </div>
+
+  <div class="card" id="nodeCard">
+    <button class="card-head" id="nodeHead" type="button">
+      <span id="nodeTitle">节点 · 共 0 个节点</span><span class="chev" id="nodeChev">⌄</span>
+    </button>
+    <div id="nodeBody" hidden>
+      <p class="hint">点一下固定到这个节点，固定后不会自己换地区；再点一下取消固定。</p>
+      <div id="nodeList"></div>
+      <p class="hint" id="nodeEmpty" hidden>还没有节点，先贴订阅链接。</p>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>模式</h2>
+    <div class="mode-row" id="modeRow">
+      <button type="button" data-mode="auto"><span class="mode-name">自动</span><span class="mode-desc">国内直连 · 国外最快</span></button>
+      <button type="button" data-mode="direct-first"><span class="mode-name">国内直连优先</span><span class="mode-desc">国内直连 · 国外固定节点</span></button>
+      <button type="button" data-mode="proxy"><span class="mode-name">国外代理</span><span class="mode-desc">全部都走代理</span></button>
+    </div>
+  </div>
+
+  <div class="card">
+    <button class="btn block" id="speedBtn" type="button">一键测速换最快</button>
+    <p class="hint">测全部节点，没固定时自动换成最快的那个；固定了节点只测速，不换。</p>
+  </div>
+
+  <div class="card advanced" id="advDetails">
+    <button class="card-head" id="advHead" type="button">
+      <span>高级设置</span><span class="chev" id="advChev">⌄</span>
+    </button>
+    <div id="advBody" hidden>
+    <div class="row">
+      <div>
+        <div class="label">全屋代理</div>
+        <div class="desc">打开后，家里所有设备的流量都走代理。开之前请先停掉其他代理软件。</div>
+      </div>
+      <button class="switch" id="wholeBtn" type="button" aria-label="全屋代理"></button>
+    </div>
+    <div class="row">
+      <div>
+        <div class="label">更新规则文件</div>
+        <div class="desc">国内规则一般一周更新一次，点一下就重新下载。</div>
+      </div>
+      <button class="btn adv-btn" id="rulesBtn" type="button">更新</button>
+    </div>
+    <div class="row">
+      <div>
+        <div class="label">内核版本</div>
+        <div class="desc" id="coreVerLine">sing-box —</div>
+      </div>
+      <button class="btn adv-btn" id="coreUpdateBtn" type="button">更新内核</button>
+    </div>
+    <div class="kv" id="coreUpdateMsg" hidden></div>
+    <div class="kv" id="dnsLine">解析地址：国内 223.5.5.5、119.29.29.29；国外 1.1.1.1、8.8.8.8</div>
+    <div class="kv" id="infoLine"></div>
+    </div>
+  </div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

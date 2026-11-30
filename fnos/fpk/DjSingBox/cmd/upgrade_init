@@ -1,0 +1,42 @@
+#!/bin/bash
+# DjSingBox upgrade_init: 与 install_init 同样的残留清理与目录归属,
+# 但不新建 disabled 标记 (升级不应改变用户已有的开关状态)。
+DATA_DIR="${TRIM_DATA_SHARE_PATHS%%:*}"
+
+kill_by_bin() {
+    local bin="$1"
+    for proc in /proc/[0-9]*; do
+        pid="${proc#/proc/}"
+        [ -r "${proc}/cmdline" ] || continue
+        first=$(tr '\0' '\n' < "${proc}/cmdline" | head -n 1)
+        if [ "${first}" = "${bin}" ]; then
+            kill -TERM "${pid}" 2>/dev/null || true
+        fi
+    done
+    sleep 2
+    for proc in /proc/[0-9]*; do
+        pid="${proc#/proc/}"
+        [ -r "${proc}/cmdline" ] || continue
+        first=$(tr '\0' '\n' < "${proc}/cmdline" | head -n 1)
+        if [ "${first}" = "${bin}" ]; then
+            kill -KILL "${pid}" 2>/dev/null || true
+        fi
+    done
+}
+
+if [ -n "${TRIM_APPDEST:-}" ]; then
+    kill_by_bin "${TRIM_APPDEST}/bin/djsbconsole"
+    kill_by_bin "${TRIM_APPDEST}/bin/sing-box"
+fi
+
+mkdir -p "${DATA_DIR}"
+
+if [ "$(id -u)" = "0" ] && [ -n "${TRIM_USERNAME:-}" ]; then
+    chown -R "${TRIM_USERNAME}:${TRIM_USERNAME}" "${DATA_DIR}" 2>/dev/null || true
+fi
+
+# 状态不一致时修好: 设置里已开启, 但 disabled 标记还在, 就去掉标记。
+if grep -q '"enabled"[[:space:]]*:[[:space:]]*true' "${DATA_DIR}/settings.json" 2>/dev/null; then
+    rm -f "${DATA_DIR}/disabled"
+fi
+exit 0

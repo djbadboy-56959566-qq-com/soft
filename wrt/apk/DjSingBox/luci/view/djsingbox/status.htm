@@ -1,0 +1,65 @@
+<%+header%>
+<%
+-- DjSingBox 状态页 (Lua 模板, 兼容所有 LuCI 版本)
+-- 照 DjMihomo 的 luci/view/djmihomo/status.htm 的办法抄的。
+-- 状态取自控制台 API: http://127.0.0.1:19091/api/status (服务端调, 无 CORS 问题)
+-- JSON 用 Lua 模式匹配解析, 不依赖 luci.jsonc 等任何额外库。
+-- 下面嵌控制台 (iframe 到 19091 端口, 和控制台同一台机器, 不用跳新标签页也能用)。
+local sys = require "luci.sys"
+local http = require "luci.http"
+local disp = require "luci.dispatcher"
+
+local body = sys.httpget("http://127.0.0.1:19091/api/status") or ""
+local running = body:find('"running"%s*:%s*true') ~= nil
+local enabled = body:find('"enabled"%s*:%s*true') ~= nil
+local coreVersion = body:match('"core_version"%s*:%s*"([^"]+)"') or "-"
+local node = body:match('"current_node"%s*:%s*"([^"]+)"') or "-"
+local delay = body:match('"delay_ms"%s*:%s*(%d+)') or "0"
+local modeLabel = body:match('"mode_label"%s*:%s*"([^"]+)"') or "-"
+local nodeCount = body:match('"node_count"%s*:%s*(%d+)') or "0"
+local message = body:match('"message"%s*:%s*"([^"]+)"') or ""
+
+-- 控制台地址: 用访问 LuCI 的主机名/IP, 端口 19091
+local host = http.getenv("HTTP_HOST") or ""
+host = host:match("^[^:]+") or host
+if host == "" then host = sys.hostname() or "192.168.1.1" end
+local console_url = "http://" .. host .. ":19091/"
+
+local base = disp.build_url("admin", "services", "djsingbox")
+%>
+<h2 name="content">DjSingBox</h2>
+<p>sing-box 内核，简单上手：一个订阅框就能用，国内直连、国外代理。订阅、节点、规则都在下面的控制台里管。</p>
+
+<div class="cbi-section">
+	<h3>服务状态</h3>
+	<table class="table">
+		<tr><td style="width:30%">状态</td><td><% if running then %><strong style="color:green">运行中</strong><% elseif enabled then %><strong style="color:orange">已开启，核心没起来</strong><% else %><strong style="color:red">已关闭</strong><% end %></td></tr>
+		<tr><td>当前节点</td><td><%=node%><% if delay ~= "0" then %>（<%=delay%>ms）<% end %></td></tr>
+		<tr><td>节点数</td><td><%=nodeCount%></td></tr>
+		<tr><td>模式</td><td><%=modeLabel%></td></tr>
+		<tr><td>内核版本</td><td>sing-box <%=coreVersion%></td></tr>
+		<tr><td>控制台端口</td><td>19091</td></tr>
+		<% if message ~= "" then %><tr><td>状态</td><td><%=message%></td></tr><% end %>
+	</table>
+</div>
+
+<div class="cbi-section">
+	<h3>操作</h3>
+	<div class="cbi-section-node">
+		<a class="btn cbi-button cbi-button-action" href="<%=console_url%>" target="_blank" rel="noopener">在新标签页打开控制台</a>
+		<a class="btn cbi-button cbi-button-apply" href="<%=base%>/start">启动</a>
+		<a class="btn cbi-button cbi-button-reset" href="<%=base%>/stop">停止</a>
+		<a class="btn cbi-button cbi-button-reload" href="<%=base%>/restart-core">重启核心</a>
+		<a class="btn cbi-button" href="<%=base%>">刷新状态</a>
+	</div>
+	<p style="margin-top:8px">“重启核心”只重启 sing-box 核心（先关再开，重新生成配置），控制台本身不重启。整个服务重启请用路由器服务里的重启，或执行 /etc/init.d/djsingbox restart。</p>
+</div>
+
+<div class="cbi-section">
+	<h3>控制台</h3>
+	<div class="cbi-section-node">
+		<iframe src="<%=console_url%>" style="width:100%;height:720px;border:1px solid #ccc;border-radius:4px" title="DjSingBox 控制台"></iframe>
+		<p style="margin-top:8px">如果上面是空白，说明浏览器不让 http 页面嵌进来（比如 LuCI 走了 https），请点“在新标签页打开控制台”。</p>
+	</div>
+</div>
+<%+footer%>

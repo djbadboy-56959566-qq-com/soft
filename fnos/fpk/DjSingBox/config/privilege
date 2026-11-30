@@ -1,0 +1,7 @@
+{
+  "username": "DjSingBox",
+  "groupname": "DjSingBox",
+  "defaults": {
+    "run-as": "package"
+  }
+}

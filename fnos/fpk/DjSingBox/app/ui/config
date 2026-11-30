@@ -1,0 +1,13 @@
+{
+    ".url": {
+        "DjSingBox.Application": {
+            "title": "DjSingBox",
+            "icon": "images/icon-{0}.png",
+            "type": "url",
+            "protocol": "http",
+            "port": "19091",
+            "url": "/",
+            "allUsers": true
+        }
+    }
+}

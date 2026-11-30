@@ -1,0 +1,17 @@
+appname                    = DjSingBox
+version                    = 0.1.3
+display_name               = DjSingBox
+desc                       = <p>sing-box 内核 v1.14.6，简单上手：一个订阅框就能用，国内直连、国外代理。</p>
+platform                   = arm
+source                     = thirdparty
+maintainer                 = djkyc
+maintainer_url             = https://github.com/djbadboy-56959566-qq-com/soft
+distributor                = djkyc
+distributor_url            = https://github.com/djbadboy-56959566-qq-com/soft
+ctl_stop                   = true
+desktop_uidir              = ui
+desktop_applaunchname      = DjSingBox.Application
+service_port               = 19091
+checkport                  = false
+disable_authorization_path = false
+changelog                  = 0.1.3：修 ss 节点带 v2ray-plugin (WebSocket+TLS) 时解析丢插件、生成裸 SS 出站导致握手失败（plugin 映射成 sing-box 内置 v2ray-plugin 的 plugin/plugin_opts，host/path/tls/mux/cert 逐项映射，非法值丢弃；普通 SS 不变）；修 stopCore/watchCore 对同一进程各调一次 Wait 造成日志误报；高级里“更新规则文件”和“更新内核”两个按钮统一尺寸；浏览器标签页图标换成反色版 favicon；首页状态小字里加一句“内核 sing-box 1.14.6”，开关关了也能看到。
