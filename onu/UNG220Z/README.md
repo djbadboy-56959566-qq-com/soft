@@ -11,11 +11,17 @@
 
 走 Telnet 通道直接读设备配置库（`sidbg 1 DB decry`），拿到**当下有效**的全部凭据：
 
+- **逻辑ID（Loid，宽带注册号）** 及 Loid 密码
 - Web 超管 / Web 普通用户
 - Telnet / root shell 口令（`TS_UPwd`）
 - PPPoE 宽带账号密码
 - Linux root（`/etc/shadow` 比对常见出厂口令）
 - 各 SSID 的 WiFi 密码
+
+Loid 的取法是全库匹配 `loid` 字段：先剔除 `LoidEnable` / `LoidMode` /
+`LoidStatus` / `LoidType` 这类开关项，优先取字段名正好是 `Loid` / `LogicID` 的值，
+命不中再退回 `Loid` / `LOID` / `LogicID` / `RegAccount` 单值键。少数固件不存明文
+逻辑ID，此时只会打印一行 `未从配置库中读到 Loid`。
 
 光猫 Web 登录口令由 TR-069 定期轮换（约 15 分钟），本工具不依赖 Web 会话，
 取不到就重跑一遍。
@@ -54,7 +60,12 @@ UNG220Z.exe -i 192.168.1.1 -u user -p "你的密码" --no-browser
 | `--no-release` | 不尝试释放残留 Web 会话 |
 | `--unlock` | Web 被单会话锁占住时重启 httpd 解锁 |
 
-运行后在 exe 同目录生成 `ung220z_<日期>_<时间>.log`。
+运行后在 exe 同目录生成两个文件：
+
+```
+ung220z.txt                 本次提取结果清单（纯文本，方便复制粘贴）
+ung220z_<日期>_<时间>.log   完整运行日志
+```
 
 ## 相比上游的改动
 
@@ -70,6 +81,7 @@ UNG220Z.exe -i 192.168.1.1 -u user -p "你的密码" --no-browser
 5. **日志写到 exe 同目录**，双击运行时不会因工作目录变化找不到日志。
 6. **退出前停留等待回车**，双击运行不会一闪而过；异常统一捕获后提示。
 7. **Authenticode 数字签名 + RFC3161 时间戳**。
+8. **新增逻辑ID（Loid / 注册宽带号）提取**，并把整份结果另存为同目录 `ung220z.txt`。
 
 ## 签名
 

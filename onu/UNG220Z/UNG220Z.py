@@ -10,6 +10,7 @@ UNG220Z.py —— UNG220Z / Unionman 中国移动网关 凭据提取工具（Win
   * 控制台编码兜底，不会因框线/中文符号触发 UnicodeEncodeError
   * 退出时停留，双击 exe 不会一闪而过
   * 日志写到 exe 所在目录，而不是随当前工作目录乱跑
+  * 新增逻辑ID（Loid / 注册宽带号）提取，并把结果另存为同目录 ung220z.txt
 
 ⚠️ 仅用于你自己的设备：找回自己忘记的管理密码、迁移宽带配置或安全自查。
 """
@@ -301,6 +302,67 @@ def grab_scalar(tn, key):
     return m.group(1) if m else None
 
 
+# 这些字段名里带 loid 但取的是开关/枚举，不是逻辑ID 本身
+LOID_NOISE = ("enable", "switch", "mode", "status", "type", "vlan", "version",
+              "flag", "time", "count", "num", "index", "last", "state")
+
+REPORT_LABELS = [("loid", "逻辑ID(Loid)"), ("loid_pwd", "Loid 密码"),
+                 ("telnet", "Telnet"), ("web_admin", "Web 超管"),
+                 ("web_user", "Web 普通用户"), ("pppoe", "PPPoE 宽带"),
+                 ("root", "Linux root")]
+
+
+def parse_loid(text):
+    """从 grep 出来的 <DM name=.. val=..> 里挑出逻辑ID（宽带注册号）。"""
+    cands = []
+    for name, val in re.findall(r'<DM name="([A-Za-z_0-9]+)" val="([^"]*)"', text):
+        low = name.lower()
+        if "loid" not in low:
+            continue
+        if any(n in low for n in LOID_NOISE):
+            continue
+        v = val.strip()
+        if not v or v in ("0", "1", "2"):
+            continue
+        cands.append((name, v))
+    for name, v in cands:            # 名字正好是 Loid / LogicID 的先取
+        if name.lower() in ("loid", "logicid", "logicalid"):
+            return name, v
+    return cands[0] if cands else (None, None)
+
+
+def find_loid(tn):
+    """全库扫 loid 关键字，命中不到再按常见单值键兜底。"""
+    name, val = parse_loid(tn.run('grep -i "loid" %s | head -40' % CFG_DEC))
+    if val:
+        return name, val
+    for key in ("Loid", "LOID", "LogicID", "RegAccount"):
+        v = grab_scalar(tn, key)
+        if v and v.strip():
+            return key, v.strip()
+    return None, None
+
+
+def write_report(path, ip, user, creds, wifi, log_path):
+    """把本次提取结果另存一份明文清单（默认与 exe 同目录）。"""
+    lines = ["UNG220Z 提取结果",
+             "时间: %s" % time.strftime("%Y-%m-%d %H:%M:%S"),
+             "目标: %s" % ip,
+             "登录账户: %s" % user,
+             ""]
+    for key, lab in REPORT_LABELS:
+        if key in creds:
+            u, p = creds[key]
+            lines.append("%s: %s" % (lab, ("%s / %s" % (u, p)) if u else p))
+    for ssid, psk in wifi:
+        note = "  (出厂占位)" if psk == PLACEHOLDER_PSK else ""
+        lines.append("WiFi %s: %s%s" % (ssid, psk, note))
+    lines += ["", "日志: %s" % log_path]
+    with open(path, "w", encoding="utf-8", newline="\r\n") as f:
+        f.write("\n".join(lines) + "\n")
+    return path
+
+
 # ── 纯 Python 实现的 SHA-256 / SHA-512 crypt（Drepper 规范）──
 _CRYPT_B64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
@@ -508,6 +570,17 @@ def main():
         log("DATA", "TS_UPwd      %s / %s（实际 Telnet 口令）" % (TELNET_USER, ts_pw))
         creds["telnet"] = (TELNET_USER, ts_pw)
 
+    loid_key, loid = find_loid(tn)
+    if loid:
+        log("DATA", "Loid         %s（字段 %s，宽带注册号）" % (loid, loid_key))
+        creds["loid"] = ("", loid)
+        loid_pwd = grab_scalar(tn, "LoidPwd") or grab_scalar(tn, "LoidPass")
+        if loid_pwd and loid_pwd.strip() and loid_pwd.strip() != loid:
+            log("DATA", "LoidPwd      %s（逻辑ID 口令）" % loid_pwd.strip())
+            creds["loid_pwd"] = ("", loid_pwd.strip())
+    else:
+        log("WARN", "未从配置库中读到 Loid（该固件可能未存明文逻辑ID）")
+
     for r in parse_rows(grab_table(tn, "WANCPPP")):
         if r.get("UserName"):
             log("DATA", "WANCPPP      %s / %s" % (r["UserName"], r.get("Password")))
@@ -544,16 +617,26 @@ def main():
     print("\n" + "═" * 66)
     print(" 凭据汇总    %s" % ip)
     print("═" * 66)
-    labels = [("telnet", "Telnet / root shell"), ("web_admin", "Web 超管"),
-              ("web_user", "Web 普通用户"), ("pppoe", "PPPoE 宽带"), ("root", "Linux root")]
-    for key, lab in labels:
+    for key, lab in REPORT_LABELS:
         if key in creds:
             u, p = creds[key]
-            print("  %s %s %s" % (pad(lab, 22), pad(u, 14), p))
+            if u:
+                print("  %s %s %s" % (pad(lab, 22), pad(u, 14), p))
+            else:
+                print("  %s %s" % (pad(lab, 22), p))
     for ssid, psk in wifi:
         note = "  (出厂占位)" if psk == PLACEHOLDER_PSK else ""
         print("  %s %s %s%s" % (pad("WiFi " + ssid, 22), pad("", 14), psk, note))
     print("═" * 66)
+
+    report = os.path.join(APP_DIR, "ung220z.txt")
+    try:
+        write_report(report, ip, user, creds, wifi, os.path.abspath(logfile))
+        print(" 结果已另存 %s" % report)
+        log("INFO", "结果已另存 → %s" % report)
+    except Exception as e:
+        log("WARN", "写入 ung220z.txt 失败: %s" % e)
+
     log("INFO", "完成。口令每 15 分钟轮换，重跑本程序即可取新值")
     if _logfh:
         _logfh.close()
