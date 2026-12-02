@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mihomo 裸核+web 管理脚本 v1.2.4
+# mihomo 裸核+web 管理脚本 v1.2.7
 # 快捷键: sudo mh
 # 目标: Linux 服务器 (Debian/Ubuntu/CentOS 等, systemd)
 # 用法: sudo bash mihomo.sh
@@ -13,7 +13,7 @@
 #       服务 mihomo.service, 订阅地址 /etc/mihomo/subscription.url
 #       加速前缀 /etc/mihomo/.mirror, 自签证书 /etc/mihomo/cert.pem
 set -u
-VERSION="1.2.4"
+VERSION="1.2.7"
 BIN="/usr/local/bin/mihomo"
 CONFIG_DIR="/etc/mihomo"
 CONFIG="$CONFIG_DIR/config.yaml"
@@ -153,7 +153,7 @@ listeners:
     rules:
       - IP-CIDR,192.168.2.0/24,DIRECT,no-resolve
       - GEOIP,private,DIRECT,no-resolve
-      - MATCH,DIRECT
+      - MATCH,默认代理
 EOF
     fi
 }
@@ -223,12 +223,11 @@ listeners:
       user1: __HY2_PASS__
     certificate: /etc/mihomo/server.crt
     private-key: /etc/mihomo/server.key
-    # 外面连进来走家里宽带直出; 想走订阅节点把下面这行改成 PROXY/默认代理
-    # 注意: 模板的策略组名是中文 (默认代理/直连), 这里用 DIRECT 对应直连
+    # 外面连进来默认走订阅节点 (默认代理组, Google 能开); 想纯家里宽带直出把 MATCH 改成 DIRECT
     rules:
       - IP-CIDR,192.168.2.0/24,DIRECT,no-resolve
       - GEOIP,private,DIRECT,no-resolve
-      - MATCH,DIRECT
+      - MATCH,默认代理
 authentication:
 - "user:passwd"
 skip-auth-prefixes:
@@ -486,6 +485,7 @@ do_config() {
         echo "3. 手动编辑配置"
         echo "4. 备份当前配置"
         echo "5. 恢复为 qichiyuhub 默认模板 (备份旧配置)"
+        echo "6. 加直连订阅 (不走代理更新, 每小时一次)"
         echo "0. 返回"
         read -rp "请选择: " c
         case "$c" in
@@ -511,6 +511,7 @@ do_config() {
                 cp -f "$CONFIG" "$CONFIG.bak.$(date +%Y%m%d%H%M%S)"
                 rm -f "$CONFIG"; write_default_config; check_config && echo "已恢复为默认模板"
                 ;;
+            6) do_direct_provider ;;
             0) return ;;
             *) echo "无效选择" ;;
         esac
@@ -846,6 +847,29 @@ EOF
     if ! check_config; then echo "配置校验失败, 请检查"; pause; return; fi
     restart_mihomo
     echo -e "\033[1;36m后台: $(backend_url)\033[0m"
+    pause
+}
+do_direct_provider() {
+    # 菜单 14: 加一个不走代理更新的订阅 (如 MIA): 直连拉取, 每 1 小时更新一次
+    need_root || { pause; return; }
+    grep -q "^proxy-providers:" "$CONFIG" 2>/dev/null || { echo "当前不是 qichiyuhub 模板, 先用菜单 2 -> 5 恢复模板"; pause; return; }
+    grep -q "proxy: 直连" "$CONFIG" 2>/dev/null || echo "注意: 模板里没有 proxy: 直连, 拉订阅可能走代理"
+    local name url
+    read -rp "提供商名字 [MIA]: " name; name="${name:-MIA}"
+    read -rp "订阅地址: " url; [ -n "$url" ] || { echo "地址为空, 已取消"; pause; return; }
+    cp -f "$CONFIG" "$CONFIG.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+    if grep -q "^  $name:" "$CONFIG"; then
+        sed -i "/^  $name:/s|url: \"[^\"]*\"|url: \"$url\"|" "$CONFIG"
+        sed -i "/^  $name:/s|interval: [0-9]*|interval: 3600|" "$CONFIG"
+        grep -q "^  $name:.*interval:" "$CONFIG" || sed -i "/^  $name:/s|}|, interval: 3600}|" "$CONFIG"
+        echo "已更新 $name 的订阅地址, 每小时直连更新一次"
+    else
+        sed -i "/^  HH:/a\\  $name: {<<: *P, url: \"$url\", interval: 3600}" "$CONFIG"
+        echo "已加上 $name, 直连拉取, 每 1 小时更新一次"
+    fi
+    grep -m1 "^  $name:" "$CONFIG"
+    check_config && restart_mihomo
+    echo "面板 -> 代理提供商里能看到 $name, 说明拉到了"
     pause
 }
 show_menu() {
