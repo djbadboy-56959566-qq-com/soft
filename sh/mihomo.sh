@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# mihomo 管理脚本 v1.1.9
+# mihomo 裸核+web 管理脚本 v1.2.3
+# 快捷键: sudo mh
 # 目标: Linux 服务器 (Debian/Ubuntu/CentOS 等, systemd)
 # 用法: sudo bash mihomo.sh
 #       sudo bash mihomo.sh --auto-update   # 供 cron 定时调用, 不进菜单
@@ -12,7 +13,7 @@
 #       服务 mihomo.service, 订阅地址 /etc/mihomo/subscription.url
 #       加速前缀 /etc/mihomo/.mirror, 自签证书 /etc/mihomo/cert.pem
 set -u
-VERSION="1.1.9"
+VERSION="1.2.3"
 BIN="/usr/local/bin/mihomo"
 CONFIG_DIR="/etc/mihomo"
 CONFIG="$CONFIG_DIR/config.yaml"
@@ -108,18 +109,325 @@ EOF
     systemctl daemon-reload
     systemctl enable mihomo >/dev/null 2>&1
 }
+# 拉 qichiyuhub 最新模板, 仓库文件不在了返回 1, 调用方用内嵌模板/官方默认
+fetch_qichiyuhub_template() {
+    local out="$1" mirror url
+    mirror="$(get_mirror)"
+    for url in "${mirror}https://raw.githubusercontent.com/qichiyuhub/rule/main/config/mihomo/config/mihomo.yaml" "https://raw.githubusercontent.com/qichiyuhub/rule/main/config/mihomo/config/mihomo.yaml"; do
+        [ -n "${url}" ] || continue
+        curl -fsSL --http1.1 --retry 1 -m 20 -o "$out" "$url" 2>/dev/null || continue
+        grep -q "^proxy-groups:" "$out" && grep -q "rule-anchor:" "$out" && return 0
+    done
+    return 1
+}
+# 把模板改成家里能用的: 订阅 / IPv6 / geoip.metadb / HY2 监听
+apply_template_merges() {
+    local f="$1" sub="$2" hy2pass="$3" sub_esc
+    sub_esc="${sub//&/\\&}"
+    sed -i "/^  HH:/s|url: \"[^\"]*\"|url: \"$sub_esc\"|" "$f"
+    sed -i "s/ipv6: false/ipv6: true/g" "$f"
+    sed -i "s|country.mmdb|geoip.metadb|" "$f"
+    grep -q "^  geosite:" "$f" || sed -i "/geoip.metadb/a\  geosite: \"https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat\"" "$f"
+    if ! grep -q "hysteria2-in" "$f"; then
+        # 仓库文件末尾可能没换行, 先补一个, 否则 listeners 会粘到上一行
+        [ -n "$(tail -c 1 "$f")" ] && printf '\n' >> "$f"
+        cat >> "$f" <<EOF
+listeners:
+  - name: hysteria2-in
+    type: hysteria2
+    listen: "::"
+    port: 19888
+    users:
+      user1: $hy2pass
+    certificate: /etc/mihomo/server.crt
+    private-key: /etc/mihomo/server.key
+    rules:
+      - IP-CIDR,192.168.2.0/24,DIRECT,no-resolve
+      - GEOIP,private,DIRECT,no-resolve
+      - MATCH,DIRECT
+EOF
+    fi
+}
 write_default_config() {
+    # 默认模板 = qichiyuhub 模板 (已合并家里 HY2 监听 + zashboard + 0.0.0.0:9090)
     mkdir -p "$CONFIG_DIR"
     [ -f "$CONFIG" ] && return 0
-    cat > "$CONFIG" <<'EOF'
+    local sub_url hy2pass tmp
+    sub_url="$([ -f "$SUB_FILE" ] && cat "$SUB_FILE" || echo "订阅URL")"
+    hy2pass="$(openssl rand -hex 12 2>/dev/null || echo "change-me")"
+    tmp="$(mktemp)"
+    if fetch_qichiyuhub_template "$tmp"; then
+        apply_template_merges "$tmp" "$sub_url" "$hy2pass"
+        mv -f "$tmp" "$CONFIG"
+        echo "已生成默认配置 $CONFIG (qichiyuhub 最新模板, HY2 用户 user1, 密码见菜单 12)"
+        return 0
+    fi
+    rm -f "$tmp"
+    echo "qichiyuhub 仓库模板拉不到, 用脚本内嵌的模板 (仓库恢复后菜单 2 -> 5 可重新拉取)"
+    cat > "$CONFIG" <<'TEMPLATE_EOF'
+# 必读！！！
+# mihomo当前版本理论上较完美的分流准确同时防泄露专业版本（nikki，openclash等官方内核的都可以跑），如果用不明白，建议使用config.yaml
+# 因为DNS流程较多，尽可能用本地搭建DNS开启乐观缓存。
+# 因为配置里开启了绕过大陆，google商店会无法更新，可以尝试把 "+.googleapis.cn"  "+.xn--ngstr-lra8j.com" 两个域名后缀指定走国外DNS，同时rules里添加走代理，理论上可以解决，或者关闭绕过大陆。
+rule-anchor:
+  P: &P {type: http, interval: 0, health-check: {enable: true, url: 'https://www.gstatic.com/generate_204', interval: 300}, exclude-filter: "官网|剩余|流量|套餐|订阅|直连|到期时间|Expire Date|Traffic|ExpireDate", proxy: 直连}
+  # 节点选择
+  G1: &G1 {type: select, proxies: [默认代理, 香港故转, 日本故转, 台湾故转, 狮城故转, 美国故转, 香港手动, 日本手动, 台湾手动, 狮城手动, 美国手动, 香港自动, 日本自动, 台湾自动, 狮城自动, 美国自动, 全部自动, 全部手动, 直连]}
+  S1: &S1 {type: select, proxies: [香港故转, 日本故转, 台湾故转, 狮城故转, 美国故转, 香港手动, 日本手动, 台湾手动, 狮城手动, 美国手动, 香港自动, 日本自动, 台湾自动, 狮城自动, 美国自动, 全部自动, 全部手动, 直连]}
+  S2: &S2 {type: select, proxies: [日本故转, 香港故转, 台湾故转, 狮城故转, 美国故转, 香港手动, 日本手动, 台湾手动, 狮城手动, 美国手动, 香港自动, 日本自动, 台湾自动, 狮城自动, 美国自动, 全部自动, 全部手动, 直连]}
+  S3: &S3 {type: select, proxies: [美国故转, 香港故转, 日本故转, 台湾故转, 狮城故转, 香港手动, 日本手动, 台湾手动, 狮城手动, 美国手动, 香港自动, 日本自动, 台湾自动, 狮城自动, 美国自动, 全部自动, 全部手动, 直连]}
+  S5: &S5 {type: url-test, proxies: [直连, DIRECT], interval: 3600, lazy: true, url: "http://connect.rom.miui.com/generate_204"}
+  # 节点筛选
+  HK: &HK "(?=.*(港|HK|(?i)Hong))^((?!(台|日|韩|新|深|美)).)*$"
+  JP: &JP "(?=.*(日|JP|(?i)Japan))^((?!(港|台|韩|新|美)).)*$"
+  TW: &TW "(?=.*(台|TW|(?i)Taiwan))^((?!(港|韩|新|美)).)*$"
+  SG: &SG "(?=.*(新加坡|坡|狮城|SG|Singapore))^((?!(港|台|日|韩|ZJ)).)*$"
+  US: &US "(?=.*(美|US|(?i)States|America))^((?!(港|台|日|韩|新)).)*$"
+  Exclude: &Exclude "^((?!(官网|剩余|流量|套餐|订阅|到期时间|直连|GB|Expire Date|Traffic|ExpireDate)).)*$"
+  # 策略组
+  SD: &SD {type: select, include-all: true}
+  FB: &FB {type: fallback, include-all: true, interval: 300, lazy: true, url: 'https://www.gstatic.com/generate_204'}
+  URL: &URL {type: url-test, include-all: true, tolerance: 50, interval: 300, lazy: true, url: 'https://www.gstatic.com/generate_204'}
+  # ICON
+  Failover: &Failover "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/failover.png"
+  Auto: &Auto "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/auto.png"
+  All: &All "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/all.png"
+  # 规则集
+  ip: &ip {type: http, interval: 86400, behavior: ipcidr, format: mrs}
+  domain: &domain {type: http, interval: 86400, behavior: domain, format: mrs}
+  domain_text: &domain_text {type: http, interval: 86400, behavior: domain, format: text}
+
+proxy-providers:
+  HH: {<<: *P, url: "__SUB_URL__"}
+
+proxies:
+  - {name: 直连, type: direct, udp: true}
+
+mixed-port: 7890
+
+listeners:
+  - name: hysteria2-in
+    type: hysteria2
+    listen: "::"
+    port: 19888
+    users:
+      user1: __HY2_PASS__
+    certificate: /etc/mihomo/server.crt
+    private-key: /etc/mihomo/server.key
+    # 外面连进来走家里宽带直出; 想走订阅节点把下面这行改成 PROXY/默认代理
+    # 注意: 模板的策略组名是中文 (默认代理/直连), 这里用 DIRECT 对应直连
+    rules:
+      - IP-CIDR,192.168.2.0/24,DIRECT,no-resolve
+      - GEOIP,private,DIRECT,no-resolve
+      - MATCH,DIRECT
+authentication:
+- "user:passwd"
+skip-auth-prefixes:
+- 127.0.0.0/8
+- 192.168.0.0/16
+allow-lan: true
+bind-address: "*"
+ipv6: true
+unified-delay: true
+tcp-concurrent: true
+log-level: info
+keep-alive-idle: 600
+keep-alive-interval: 15
+profile:
+  store-selected: true
+  store-fake-ip: true
+
+external-controller: 0.0.0.0:9090
+secret: ""
+external-ui: ui
+external-ui-name: zashboard
+external-ui-url: "https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages.zip"
+
+geox-url:
+  mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb"
+  geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
+
+ntp:
+  enable: true
+  write-to-system: true
+
+tun:
+  enable: true
+  stack: mixed   ##如果内核版本大于v1.19.31，此处可以改为自研协议栈 mips ，理论上性能更好。
+  dns-hijack: ["any:53", "tcp://any:53"]
+  auto-route: true
+  auto-redirect: true
+  auto-detect-interface: true
+  route-exclude-address-set:
+    - cn_ip
+
+sniffer:
+  enable: true
+  override-destination: false
+  force-dns-mapping: false
+  parse-pure-ip: true
+  sniff:
+    HTTP:
+      ports: [80, 8080-8880]
+    TLS:
+      ports: [443, 8443]
+    QUIC:
+      ports: [443, 8443]
+  skip-domain:
+    - "Mijia Cloud"
+    - "+.push.apple.com"
+
+dns:
+  enable: true
+  cache-algorithm: arc
+  ipv6: true
+  enhanced-mode: fake-ip
+  fake-ip-ttl: 1
+  fake-ip-range: 198.18.0.0/16
+  fake-ip-filter-mode: blacklist
+  default-nameserver:
+    - https://223.5.5.5/dns-query
+  proxy-server-nameserver:
+    - https://dns.alidns.com/dns-query
+    - https://doh.pub/dns-query
+  direct-nameserver:
+    - https://dns.alidns.com/dns-query
+    - https://doh.pub/dns-query
+  nameserver-policy:
+    "rule-set:cn_domain,private_domain,fakeipfilter_cn,steamcn_domain,microsoftcn_domain,applecn_domain":
+    - https://dns.alidns.com/dns-query#disable-qtype-65=true
+    - https://doh.pub/dns-query#disable-qtype-65=true
+    "rule-set:fakeipfilter_!cn":
+    - https://8.8.8.8/dns-query#默认代理&disable-qtype-65=true
+  nameserver:
+    - https://8.8.8.8/dns-query#默认代理&ecs=223.5.5.0/24
+  fallback:
+    - https://8.8.8.8/dns-query#默认代理
+  fallback-filter:
+    geoip: true
+    geoip-code: CN
+  fake-ip-filter:
+    - rule-set:fakeipfilter_cn
+    - rule-set:fakeipfilter_!cn
+    - rule-set:private_domain
+    - rule-set:cn_domain
+    - rule-set:microsoftcn_domain
+    - rule-set:applecn_domain
+    - rule-set:steamcn_domain
+
+
+proxy-groups:
+  - {name: 默认代理, <<: *S1, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/select.png"}
+  - {name: AI, <<: *S3, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/ai.png"}
+  - {name: YouTube, <<: *S1, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/youtube.png"}
+  - {name: Google, <<: *S1, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/google.png"}
+  - {name: GitHub, <<: *S2, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/github.png"}
+  - {name: Telegram, <<: *S1, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/telegram.png"}
+  - {name: TikTok, <<: *S3, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/douyin.png"}
+  - {name: NETFLIX, <<: *S3, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/netflix.png"}
+  - {name: Wallet, <<: *S3, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/wallet.png"}
+  - {name: Steam, <<: *S1, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/steam.png"}
+  - {name: Microsoft, <<: *S2, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/microsoft.png"}
+  - {name: OneDrive, <<: *S2, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/onedrive.png"}
+  - {name: Apple, <<: *S1, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/apple.png"}
+  - {name: 漏网之鱼, <<: *G1, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/final.png"}
+  - {name: 香港手动, <<: *SD, filter: *HK, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/flag/corner/hongkong.png"}
+  - {name: 日本手动, <<: *SD, filter: *JP, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/flag/corner/japan.png"}
+  - {name: 台湾手动, <<: *SD, filter: *TW, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/flag/corner/taiwan.png"}
+  - {name: 狮城手动, <<: *SD, filter: *SG, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/flag/corner/singapore.png"}
+  - {name: 美国手动, <<: *SD, filter: *US, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/flag/corner/usa.png"}
+  - {name: 香港故转, <<: *FB, filter: *HK, icon: *Failover}
+  - {name: 日本故转, <<: *FB, filter: *JP, icon: *Failover}
+  - {name: 台湾故转, <<: *FB, filter: *TW, icon: *Failover}
+  - {name: 狮城故转, <<: *FB, filter: *SG, icon: *Failover}
+  - {name: 美国故转, <<: *FB, filter: *US, icon: *Failover}
+  - {name: 香港自动, <<: *URL, filter: *HK, icon: *Auto}
+  - {name: 日本自动, <<: *URL, filter: *JP, icon: *Auto}
+  - {name: 台湾自动, <<: *URL, filter: *TW, icon: *Auto}
+  - {name: 狮城自动, <<: *URL, filter: *SG, icon: *Auto}
+  - {name: 美国自动, <<: *URL, filter: *US, icon: *Auto}
+  - {name: 全部手动, <<: *SD, filter: *Exclude, icon: *All}
+  - {name: 全部自动, <<: *URL, filter: *Exclude, icon: *Auto}
+  - {name: 延迟辅助, <<: *S5, icon: *Auto}
+  - {name: GLOBAL, <<: *G1, icon: "https://raw.githubusercontent.com/s0lnce/mofish-icon/refs/heads/main/mihomo/pure/corner/all.png"}
+
+rules:
+  - AND,((RULE-SET,cn!_domain),(DST-PORT,443),(NETWORK,UDP)),REJECT
+  - RULE-SET,private_ip,直连,no-resolve
+  - RULE-SET,private_domain,直连
+  - RULE-SET,ai_domain,AI
+  - RULE-SET,youtube_domain,YouTube
+  - RULE-SET,google_domain,Google
+  - RULE-SET,github_domain,GitHub
+  - RULE-SET,onedrive_domain,OneDrive
+  - RULE-SET,microsoftcn_domain,直连
+  - RULE-SET,microsoft_domain,Microsoft
+  - RULE-SET,applecn_domain,直连
+  - RULE-SET,apple_domain,Apple
+  - RULE-SET,telegram_domain,Telegram
+  - RULE-SET,tiktok_domain,TikTok
+  - RULE-SET,netflix_domain,NETFLIX
+  - RULE-SET,paypal_domain,Wallet
+  - RULE-SET,binance_domain,Wallet
+  - RULE-SET,okx_domain,Wallet
+  - RULE-SET,usd_domain,Wallet
+  - RULE-SET,steamcn_domain,直连
+  - RULE-SET,steam_domain,Steam
+  - RULE-SET,cn!_domain,默认代理
+  - RULE-SET,google_ip,Google
+  - RULE-SET,apple_ip,Apple
+  - RULE-SET,telegram_ip,Telegram
+  - RULE-SET,netflix_ip,NETFLIX
+  - RULE-SET,cn_ip,直连
+  - MATCH,漏网之鱼
+
+rule-providers:
+  fakeipfilter_cn: {<<: *domain_text, url: "https://raw.githubusercontent.com/qichiyuhub/rule/refs/heads/main/rules/fakeipfilter-cn.list"}
+  fakeipfilter_!cn: {<<: *domain_text, url: "https://raw.githubusercontent.com/qichiyuhub/rule/refs/heads/main/rules/fakeipfilter-!cn.list"}
+  private_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/private.mrs"}
+  ai_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/category-ai-!cn.mrs"}
+  youtube_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/youtube.mrs"}
+  google_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/google.mrs"}
+  github_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/github.mrs"}
+  onedrive_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/onedrive.mrs"}
+  microsoftcn_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/microsoft@cn.mrs"}
+  microsoft_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/microsoft.mrs"}
+  applecn_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/apple@cn.mrs"}
+  apple_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/apple.mrs"}
+  telegram_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/telegram.mrs"}
+  tiktok_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/tiktok.mrs"}
+  netflix_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/netflix.mrs"}
+  paypal_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/paypal.mrs"}
+  binance_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/binance.mrs"}
+  okx_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/okx.mrs"}
+  usd_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/category-cryptocurrency.mrs"}
+  steamcn_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/steam@cn.mrs"}
+  steam_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/steam.mrs"}
+  cn!_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/geolocation-!cn.mrs"}
+  cn_domain: {<<: *domain, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geosite/cn.mrs"}
+
+  google_ip: {<<: *ip, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geoip/google.mrs"}
+  apple_ip: {<<: *ip, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo-lite/geoip/apple.mrs"}
+  telegram_ip: {<<: *ip, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geoip/telegram.mrs"}
+  netflix_ip: {<<: *ip, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geoip/netflix.mrs"}
+  cn_ip: {<<: *ip, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geoip/cn.mrs"}
+  private_ip: {<<: *ip, url: "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geoip/private.mrs"}
+TEMPLATE_EOF
+    sed -i "s|__SUB_URL__|$sub_url|; s|__HY2_PASS__|$hy2pass|" "$CONFIG"
+    if [ -x "$BIN" ] && ! check_config >/dev/null 2>&1; then
+        echo "内嵌模板校验不过, 改用官方默认简单配置"
+        cat > "$CONFIG" <<'EOF'
 mixed-port: 7890
 allow-lan: true
 mode: rule
 log-level: info
-external-controller: 127.0.0.1:9090
+external-controller: 0.0.0.0:9090
+external-ui: ui
+external-ui-name: zashboard
+external-ui-url: "https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages.zip"
 dns:
   enable: true
-  ipv6: false
+  ipv6: true
   default-nameserver: [223.5.5.5, 119.29.29.29]
   nameserver: [https://dns.alidns.com/dns-query, https://doh.pub/dns-query]
 proxies: []
@@ -130,7 +438,9 @@ proxy-groups:
 rules:
   - MATCH,PROXY
 EOF
-    echo "已生成默认配置 $CONFIG (无节点, 请用菜单 2 填订阅)"
+    fi
+    echo "已生成默认配置 $CONFIG (qichiyuhub 模板, HY2 用户 user1, 密码见菜单 12)"
+    echo "订阅地址还没填的话, 用菜单 2 -> 2 填, 它会写进模板的 proxy-providers HH"
 }
 check_config() {
     [ -x "$BIN" ] || { echo "mihomo 未安装, 先用菜单 1 安装"; return 1; }
@@ -160,28 +470,38 @@ do_install() {
 do_config() {
     need_root || { pause; return; }
     while true; do
-        echo "---- 配置管理 ----"
-        echo "当前订阅: $([ -f "$SUB_FILE" ] && cat "$SUB_FILE" || echo 未设置)"
-        echo "1. 从订阅更新配置"
-        echo "2. 更换订阅地址"
+        echo "---- 配置管理 (qichiyuhub 模板) ----"
+        echo "当前订阅: $(grep -m1 '^  HH:' "$CONFIG" 2>/dev/null | grep -o 'url: "[^"]*"' | cut -d'"' -f2 || echo 未设置)"
+        echo "1. 刷新订阅节点 (重启拉取, 不覆盖模板)"
+        echo "2. 更换订阅地址 (写进模板 proxy-providers HH)"
         echo "3. 手动编辑配置"
         echo "4. 备份当前配置"
+        echo "5. 恢复为 qichiyuhub 默认模板 (备份旧配置)"
         echo "0. 返回"
         read -rp "请选择: " c
         case "$c" in
             1)
-                [ -f "$SUB_FILE" ] || { echo "先选 2 设置订阅地址"; continue; }
-                cp -f "$CONFIG" "$CONFIG.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
-                echo "正在拉取订阅..."
-                if curl -fsSL --retry 2 -o "$CONFIG.new" "$(cat "$SUB_FILE")"; then
-                    mv -f "$CONFIG.new" "$CONFIG"
-                    if check_config; then echo "配置有效"; has_systemd && systemctl restart mihomo && echo "已重启生效"
-                    else echo "配置校验失败, 已保留原备份, 请检查订阅"; fi
-                else echo "订阅拉取失败"; rm -f "$CONFIG.new"; fi
+                [ -f "$CONFIG" ] || { echo "配置不存在"; continue; }
+                echo "正在重启拉取订阅节点..."
+                if has_systemd; then systemctl restart mihomo && echo "已重启, 节点已重新拉取"
+                else echo "飞牛无 systemd, 手动重启: pkill -f \"mihomo -d /etc/mihomo\"; nohup $BIN -d $CONFIG_DIR >/var/log/mihomo.log 2>&1 &"; fi
                 ;;
-            2) read -rp "输入订阅地址: " u; [ -n "$u" ] && { mkdir -p "$CONFIG_DIR"; echo "$u" > "$SUB_FILE"; echo "已保存"; } ;;
+            2)
+                read -rp "输入订阅地址: " u
+                [ -n "$u" ] || continue
+                mkdir -p "$CONFIG_DIR"; echo "$u" > "$SUB_FILE"
+                cp -f "$CONFIG" "$CONFIG.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+                sed -i "/^  HH:/s|url: \"[^\"]*\"|url: \"$u\"|" "$CONFIG"
+                grep -m1 "^  HH:" "$CONFIG"
+                echo "已写进模板, 重启后生效 (菜单 2 -> 1 或菜单 5)"
+                ;;
             3) ${EDITOR:-vi} "$CONFIG"; check_config ;;
             4) cp -f "$CONFIG" "$CONFIG.bak.$(date +%Y%m%d%H%M%S)" && echo "备份完成" ;;
+            5)
+                read -rp "会备份旧配置并换成默认模板, 确认? [y/N]: " a; [ "$a" = "y" ] || continue
+                cp -f "$CONFIG" "$CONFIG.bak.$(date +%Y%m%d%H%M%S)"
+                rm -f "$CONFIG"; write_default_config; check_config && echo "已恢复为默认模板"
+                ;;
             0) return ;;
             *) echo "无效选择" ;;
         esac
@@ -395,8 +715,8 @@ listeners:
 EOF
         echo "已写入 listeners/hysteria2-in"
     else
-        sed -i "s/^\(\s*$user:\s*\).*/\1$pass/" "$CONFIG"
-        echo "hysteria2-in 已存在, 只更新了密码 (端口/证书请手动核对)"
+        sed -i "/users:/{n;s|.*|      $user: $pass|}" "$CONFIG"
+        echo "hysteria2-in 已存在, 已更新用户/密码为 $user (端口/证书请手动核对)"
     fi
     grep -q "192.168.2.0/24" "$CONFIG" 2>/dev/null || sed -i "/^rules:/a\  - IP-CIDR,192.168.2.0/24,DIRECT,no-resolve\n  - GEOIP,private,DIRECT,no-resolve" "$CONFIG"
     if ! check_config; then echo "配置校验失败, 备份在 $CONFIG.bak.*, 请检查"; pause; return; fi
@@ -524,7 +844,8 @@ show_menu() {
     local st_color st_text
     if is_running; then st_color="\033[1;32m"; st_text="运行中"; else st_color="\033[1;31m"; st_text="未运行"; fi
     echo "=================================="
-    echo " Mihomo 裸核+web后台管理脚本--sudo mh"
+    echo "     mihomo 裸核+web 管理脚本"
+    echo "          快捷键: sudo mh"
     echo "=================================="
     echo -e "内核: $(installed_ver) | 状态: ${st_color}${st_text}\033[0m"
     echo -e "\033[1;36m后台: $(backend_url)\033[0m"
