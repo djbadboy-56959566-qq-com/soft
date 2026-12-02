@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mihomo 裸核+web 管理脚本 v1.2.3
+# mihomo 裸核+web 管理脚本 v1.2.4
 # 快捷键: sudo mh
 # 目标: Linux 服务器 (Debian/Ubuntu/CentOS 等, systemd)
 # 用法: sudo bash mihomo.sh
@@ -13,7 +13,7 @@
 #       服务 mihomo.service, 订阅地址 /etc/mihomo/subscription.url
 #       加速前缀 /etc/mihomo/.mirror, 自签证书 /etc/mihomo/cert.pem
 set -u
-VERSION="1.2.3"
+VERSION="1.2.4"
 BIN="/usr/local/bin/mihomo"
 CONFIG_DIR="/etc/mihomo"
 CONFIG="$CONFIG_DIR/config.yaml"
@@ -36,7 +36,7 @@ need_root() {
     fi
     return 0
 }
-has_systemd() { command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; }
+has_systemd() { command -v systemctl >/dev/null 2>&1 && [ "$(cat /proc/1/comm 2>/dev/null)" = "systemd" ]; }
 get_arch() {
     case "$(uname -m)" in
         x86_64|amd64) echo "amd64" ;;
@@ -51,6 +51,15 @@ dl_url() { local mirror; mirror="$(get_mirror)"; echo "${mirror}https://github.c
 latest_tag() {
     curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
         | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4
+}
+# 重启 mihomo: 有 systemd 用 systemctl, 飞牛没有就 kill + nohup 自动重启
+restart_mihomo() {
+    if has_systemd; then systemctl restart mihomo; else
+        pkill -f "mihomo -d" 2>/dev/null; sleep 2
+        nohup "$BIN" -d "$CONFIG_DIR" >/var/log/mihomo.log 2>&1 &
+        sleep 3
+    fi
+    is_running && echo "已自动重启, 状态: 运行中" || echo "重启失败, 看日志: tail /var/log/mihomo.log"
 }
 installed_ver() { [ -x "$BIN" ] && "$BIN" -v 2>/dev/null | head -1 || echo "未安装"; }
 # 飞牛没有 systemd, systemctl 查不到, 用 pgrep 查 nohup 起的进程
@@ -483,8 +492,7 @@ do_config() {
             1)
                 [ -f "$CONFIG" ] || { echo "配置不存在"; continue; }
                 echo "正在重启拉取订阅节点..."
-                if has_systemd; then systemctl restart mihomo && echo "已重启, 节点已重新拉取"
-                else echo "飞牛无 systemd, 手动重启: pkill -f \"mihomo -d /etc/mihomo\"; nohup $BIN -d $CONFIG_DIR >/var/log/mihomo.log 2>&1 &"; fi
+                check_config && restart_mihomo && echo "节点已重新拉取"
                 ;;
             2)
                 read -rp "输入订阅地址: " u
@@ -493,7 +501,8 @@ do_config() {
                 cp -f "$CONFIG" "$CONFIG.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
                 sed -i "/^  HH:/s|url: \"[^\"]*\"|url: \"$u\"|" "$CONFIG"
                 grep -m1 "^  HH:" "$CONFIG"
-                echo "已写进模板, 重启后生效 (菜单 2 -> 1 或菜单 5)"
+                echo "已写进模板, 正在自动重启..."
+                check_config && restart_mihomo
                 ;;
             3) ${EDITOR:-vi} "$CONFIG"; check_config ;;
             4) cp -f "$CONFIG" "$CONFIG.bak.$(date +%Y%m%d%H%M%S)" && echo "备份完成" ;;
@@ -835,7 +844,7 @@ EOF
     [ -f "$CONFIG_DIR/ui/index.html" ] || { echo "解压后没找到 index.html, 面板可能没下全"; pause; return; }
     echo "面板已装好: $CONFIG_DIR/ui/index.html"
     if ! check_config; then echo "配置校验失败, 请检查"; pause; return; fi
-    if has_systemd; then systemctl restart mihomo; else echo "飞牛无 systemd, 手动重启一次生效: pkill -f \"mihomo -d /etc/mihomo\"; nohup $BIN -d $CONFIG_DIR >/var/log/mihomo.log 2>&1 &"; fi
+    restart_mihomo
     echo -e "\033[1;36m后台: $(backend_url)\033[0m"
     pause
 }
