@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mihomo 祼核管理脚本 v1.1.6
+# mihomo 管理脚本 v1.1.7
 # 目标: Linux 服务器 (Debian/Ubuntu/CentOS 等, systemd)
 # 用法: sudo bash mihomo.sh
 #       sudo bash mihomo.sh --auto-update   # 供 cron 定时调用, 不进菜单
@@ -12,7 +12,7 @@
 #       服务 mihomo.service, 订阅地址 /etc/mihomo/subscription.url
 #       加速前缀 /etc/mihomo/.mirror, 自签证书 /etc/mihomo/cert.pem
 set -u
-VERSION="1.1.6"
+VERSION="1.1.7"
 BIN="/usr/local/bin/mihomo"
 CONFIG_DIR="/etc/mihomo"
 CONFIG="$CONFIG_DIR/config.yaml"
@@ -482,10 +482,46 @@ do_show_share() {
     echo "证书: $SHARE_CERT"
     pause
 }
+do_ui() {
+    # 菜单 13: 下载 zashboard 面板, 不用等 mihomo 自己去 GitHub 下
+    need_root || { pause; return; }
+    [ -x "$BIN" ] || { echo "mihomo 未安装, 先用菜单 1 安装"; pause; return; }
+    command -v unzip >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 || { echo "需要 unzip 或 python3 来解压"; pause; return; }
+    local url mirror tmp
+    mirror="$(get_mirror)"
+    [ -n "$mirror" ] || mirror="https://gh-proxy.com/"
+    url="${mirror}https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages.zip"
+    echo "正在下载 zashboard: $url"
+    tmp="$(mktemp -d)" || return 1
+    if ! curl -fsSL --http1.1 --retry 2 -o "$tmp/ui.zip" "$url"; then
+        echo "下载失败, 试试菜单 9 换个加速再跑菜单 13"; rm -rf "$tmp"; pause; return
+    fi
+    # 写配置: external-ui + zashboard, 去掉旧的 metacubexd
+    sed -i '/^external-ui:/d; /^external-ui-url:/d; /^external-ui-name:/d' "$CONFIG" 2>/dev/null || true
+    cat >> "$CONFIG" <<'EOF'
+external-ui: ui
+external-ui-name: zashboard
+external-ui-url: "https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages.zip"
+EOF
+    mkdir -p "$CONFIG_DIR/ui"
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -qo "$tmp/ui.zip" -d "$tmp" && cp -rf "$tmp"/zashboard-gh-pages/* "$CONFIG_DIR/ui/"
+    else
+        python3 -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); [z.extract(n, sys.argv[2]) for n in z.namelist()]" "$tmp/ui.zip" "$tmp"
+        cp -rf "$tmp"/zashboard-gh-pages/* "$CONFIG_DIR/ui/"
+    fi
+    rm -rf "$tmp"
+    [ -f "$CONFIG_DIR/ui/index.html" ] || { echo "解压后没找到 index.html, 面板可能没下全"; pause; return; }
+    echo "面板已装好: $CONFIG_DIR/ui/index.html"
+    if ! check_config; then echo "配置校验失败, 请检查"; pause; return; fi
+    if has_systemd; then systemctl restart mihomo; else echo "飞牛无 systemd, 手动重启一次生效: pkill -f \"mihomo -d /etc/mihomo\"; nohup $BIN -d $CONFIG_DIR >/var/log/mihomo.log 2>&1 &"; fi
+    echo "后台: $(backend_url)"
+    pause
+}
 show_menu() {
     clear 2>/dev/null || true
     echo "=================================="
-    echo "          mihomo 管理脚本"
+    echo "          mihomo 祼核管理脚本"
     echo "=================================="
     echo "内核: $(installed_ver) | 状态: $(is_running && echo 运行中 || echo 未运行)"
     echo "后台: $(backend_url)"
@@ -502,6 +538,7 @@ show_menu() {
     echo "10. 卸载 mihomo"
     echo "11. 一键共享家里网络 (IPv6 + 域名 + 证书, 傻瓜向导)"
     echo "12. 查看家里共享 (HY2 分享链接 / 用户密码)"
+    echo "13. 下载/更新面板 (zashboard)"
     echo "0. 退出"
     echo ""
 }
@@ -524,6 +561,7 @@ main() {
             10) do_uninstall ;;
             11) do_home_share ;;
             12) do_show_share ;;
+            13) do_ui ;;
             0) echo "退出"; exit 0 ;;
             *) echo "无效选择"; pause ;;
         esac
