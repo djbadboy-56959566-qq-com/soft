@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mihomo 管理脚本 v1.1.7
+# mihomo 管理脚本 v1.1.9
 # 目标: Linux 服务器 (Debian/Ubuntu/CentOS 等, systemd)
 # 用法: sudo bash mihomo.sh
 #       sudo bash mihomo.sh --auto-update   # 供 cron 定时调用, 不进菜单
@@ -12,7 +12,7 @@
 #       服务 mihomo.service, 订阅地址 /etc/mihomo/subscription.url
 #       加速前缀 /etc/mihomo/.mirror, 自签证书 /etc/mihomo/cert.pem
 set -u
-VERSION="1.1.7"
+VERSION="1.1.9"
 BIN="/usr/local/bin/mihomo"
 CONFIG_DIR="/etc/mihomo"
 CONFIG="$CONFIG_DIR/config.yaml"
@@ -153,7 +153,7 @@ do_install() {
         echo "无 systemd, 请手动运行: $BIN -d $CONFIG_DIR"
     fi
     echo "安装完成, 状态: $(is_running && echo 运行中 || echo 未运行)"
-    echo "后台面板: $(backend_url)  (在里面选策略组, 如 AI 走哪个节点)"
+    echo -e "\033[1;36m后台面板: $(backend_url)  (在里面选策略组, 如 AI 走哪个节点)\033[0m"
     echo "共享查看: 菜单 12 可看 HY2 分享链接"
     pause
 }
@@ -421,7 +421,8 @@ EOF
     cat "$CONFIG_DIR/home-share-client.yaml"
     echo "==== 请记下来, 手机上要用 ===="
     echo "服务器: $server  端口: $port  用户名: $user  密码: $pass"
-    echo "分享链接: hysteria2://$user:$pass@$server:$port/?sni=${domain:-$server}&alpn=h3#家里-HY2"
+    echo "分享链接: "
+    echo -e "\033[1;36mhysteria2://$user:$pass@$server:$port/?sni=${domain:-$server}&alpn=h3#家里-HY2\033[0m"
     echo "密码已同时写进 $CONFIG 和 $CONFIG_DIR/home-share-client.yaml, 忘了就跑菜单 12 查看, 不用输命令查"
     echo "注意: 域名解析必须是 DNS-only (灰云); 外面设备也得有 IPv6, 纯 IPv4 的 WiFi 连不上, 那种情况走 Tailscale 备用"
     pause
@@ -464,7 +465,7 @@ do_show_share() {
     echo "服务器: $server  端口: ${port:-19888}  用户名: $user  密码: $pass"
     echo ""
     echo "分享链接 (复制到手机客户端导入):"
-    echo "$link"
+    echo -e "\033[1;36m$link\033[0m"
     echo ""
     echo "客户端节点:"
     echo "- name: 家里-HY2"
@@ -515,16 +516,18 @@ EOF
     echo "面板已装好: $CONFIG_DIR/ui/index.html"
     if ! check_config; then echo "配置校验失败, 请检查"; pause; return; fi
     if has_systemd; then systemctl restart mihomo; else echo "飞牛无 systemd, 手动重启一次生效: pkill -f \"mihomo -d /etc/mihomo\"; nohup $BIN -d $CONFIG_DIR >/var/log/mihomo.log 2>&1 &"; fi
-    echo "后台: $(backend_url)"
+    echo -e "\033[1;36m后台: $(backend_url)\033[0m"
     pause
 }
 show_menu() {
     clear 2>/dev/null || true
+    local st_color st_text
+    if is_running; then st_color="\033[1;32m"; st_text="运行中"; else st_color="\033[1;31m"; st_text="未运行"; fi
     echo "=================================="
-    echo "          mihomo 祼核管理脚本"
+    echo "          mihomo 管理脚本"
     echo "=================================="
-    echo "内核: $(installed_ver) | 状态: $(is_running && echo 运行中 || echo 未运行)"
-    echo "后台: $(backend_url)"
+    echo -e "内核: $(installed_ver) | 状态: ${st_color}${st_text}\033[0m"
+    echo -e "\033[1;36m后台: $(backend_url)\033[0m"
     echo ""
     echo "1. 安装/升级 mihomo"
     echo "2. 配置管理 (更新配置 / 更换订阅)"
