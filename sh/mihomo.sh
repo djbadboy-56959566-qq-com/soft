@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mihomo 管理脚本 v1.0.0
+# mihomo 管理脚本 v1.1.3
 # 目标: Linux 服务器 (Debian/Ubuntu/CentOS 等, systemd)
 # 用法: sudo bash mihomo.sh
 #       sudo bash mihomo.sh --auto-update   # 供 cron 定时调用, 不进菜单
@@ -12,7 +12,7 @@
 #       服务 mihomo.service, 订阅地址 /etc/mihomo/subscription.url
 #       加速前缀 /etc/mihomo/.mirror, 自签证书 /etc/mihomo/cert.pem
 set -u
-VERSION="1.1.0"
+VERSION="1.1.3"
 BIN="/usr/local/bin/mihomo"
 CONFIG_DIR="/etc/mihomo"
 CONFIG="$CONFIG_DIR/config.yaml"
@@ -55,7 +55,7 @@ installed_ver() { [ -x "$BIN" ] && "$BIN" -v 2>/dev/null | head -1 || echo "未�
 is_running() { has_systemd && systemctl is-active --quiet mihomo; }
 
 install_version() {
-    local tag="$1" arch="$2" url tmp
+    local tag="$1" arch="${2:-}" url tmp
     need_root || return 1
     arch="$(get_arch)"
     [ -n "$arch" ] || { echo "不支持的架构: $(uname -m)"; return 1; }
@@ -63,7 +63,7 @@ install_version() {
     echo "正在下载 mihomo $tag ($arch) ..."
     tmp="$(mktemp -d)" || return 1
     url="$(dl_url "$tag" "$arch")"
-    if ! curl -fsSL --retry 2 -o "$tmp/mihomo.gz" "$url"; then
+    if ! curl -fsSL --http1.1 --retry 2 -o "$tmp/mihomo.gz" "$url"; then
         echo "下载失败: $url"; echo "试试菜单 9 换个下载加速"; rm -rf "$tmp"; return 1
     fi
     gzip -dc "$tmp/mihomo.gz" > "$tmp/mihomo" || { echo "解压失败"; rm -rf "$tmp"; return 1; }
@@ -311,9 +311,10 @@ do_home_share() {
         echo "$cf_token" > "$CF_TOKEN_FILE"; chmod 600 "$CF_TOKEN_FILE"
         if ! command -v acme.sh >/dev/null 2>&1 && [ ! -x "$HOME/.acme.sh/acme.sh" ]; then
             echo "正在安装 acme.sh..."
-            curl -fsSL https://get.acme.sh | sh -s "admin@${domain#*.}" || { echo "acme.sh 安装失败, 改用自签"; cert_mode=1; }
+            curl -fsSL --http1.1 https://get.acme.sh | sh -s "email=admin@${domain#*.}"
+            [ -x "$HOME/.acme.sh/acme.sh" ] || { echo "acme.sh 安装失败, 改用自签"; cert_mode=1; }
         fi
-        if [ "$cert_mode" = "2" ]; then
+        if [ "$cert_mode" = "2" ] && [ -x "$HOME/.acme.sh/acme.sh" ]; then
             export CF_Token="$cf_token"
             "$HOME/.acme.sh/acme.sh" --issue --dns dns_cf -d "$domain" --keylength ec-256 \
                 && "$HOME/.acme.sh/acme.sh" --install-cert -d "$domain" \
@@ -327,10 +328,16 @@ do_home_share() {
             -subj "/CN=${domain:-home}" 2>/dev/null && chmod 600 "$SHARE_KEY" && echo "自签证书已生成: $SHARE_CERT"
     fi
     # --- DDNS (CF AAAA, 每 5 分钟) ---
+    # Zone 不一定是最后两段 (如 p4.netlib.re / eee.xx.kg), 逐级往上试
     if [ -n "$cf_token" ] && [ -n "$domain" ]; then
-        root_domain="$(echo "$domain" | awk -F. '{print $(NF-1)"."$NF}')"
-        zone_id="$(curl -fsSL -H "Authorization: Bearer $cf_token" "https://api.cloudflare.com/client/v4/zones?name=$root_domain" 2>/dev/null | grep -o '"id":"[0-9a-f]*"' | head -1 | cut -d'"' -f4)"
+        zone_id=""; root_domain=""; cand="$domain"
+        while [ -n "$cand" ]; do
+            zone_id="$(curl -fsSL --http1.1 -H "Authorization: Bearer $cf_token" "https://api.cloudflare.com/client/v4/zones?name=$cand" 2>/dev/null | grep -o '"id":"[0-9a-f]*"' | head -1 | cut -d'"' -f4)"
+            if [ -n "$zone_id" ]; then root_domain="$cand"; break; fi
+            case "$cand" in *.*.*) cand="${cand#*.}" ;; *) break ;; esac
+        done
         if [ -n "$zone_id" ]; then
+            echo "CF Zone: $root_domain ($zone_id)"
             cat > "$DDNS_SCRIPT" <<EOF
 #!/usr/bin/env bash
 # mihomo 共享 DDNS: 更新 $domain 的 AAAA 到当前公网 IPv6
