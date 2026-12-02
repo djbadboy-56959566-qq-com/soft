@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mihomo 管理脚本 v1.1.3
+# mihomo 祼跑管理脚本 v1.1.5
 # 目标: Linux 服务器 (Debian/Ubuntu/CentOS 等, systemd)
 # 用法: sudo bash mihomo.sh
 #       sudo bash mihomo.sh --auto-update   # 供 cron 定时调用, 不进菜单
@@ -12,7 +12,7 @@
 #       服务 mihomo.service, 订阅地址 /etc/mihomo/subscription.url
 #       加速前缀 /etc/mihomo/.mirror, 自签证书 /etc/mihomo/cert.pem
 set -u
-VERSION="1.1.3"
+VERSION="1.1.5"
 BIN="/usr/local/bin/mihomo"
 CONFIG_DIR="/etc/mihomo"
 CONFIG="$CONFIG_DIR/config.yaml"
@@ -395,11 +395,18 @@ EOF
   type: hysteria2
   server: $server
   port: $port
+  user: $user
   password: $pass
+  sni: ${domain:-$server}
+  alpn: [h3]
   skip-cert-verify: $skip
 EOF
     echo "================ 客户端配置 ($CONFIG_DIR/home-share-client.yaml) ================"
     cat "$CONFIG_DIR/home-share-client.yaml"
+    echo "==== 请记下来, 手机上要用 ===="
+    echo "服务器: $server  端口: $port  用户名: $user  密码: $pass"
+    echo "分享链接: hysteria2://$user:$pass@$server:$port/?sni=${domain:-$server}&alpn=h3#家里-HY2"
+    echo "密码已同时写进 $CONFIG 和 $CONFIG_DIR/home-share-client.yaml, 忘了就跑菜单 12 查看, 不用输命令查"
     echo "注意: 域名解析必须是 DNS-only (灰云); 外面设备也得有 IPv6, 纯 IPv4 的 WiFi 连不上, 那种情况走 Tailscale 备用"
     pause
 }
@@ -424,6 +431,41 @@ auto_update() {
     echo "$(date): $cur -> $latest, 开始升级"
     install_version "$latest" && has_systemd && systemctl restart mihomo
 }
+do_show_share() {
+    # 菜单 12: 不用输命令, 直接显示 HY2 分享链接 + 客户端节点 + 监听状态
+    if ! grep -q "hysteria2-in" "$CONFIG" 2>/dev/null; then
+        echo "还没开共享, 先跑菜单 11 一键共享家里网络"; pause; return
+    fi
+    local port user pass server link
+    port="$(awk '/hysteria2-in/{f=1} f&&/port:/{print $2; exit}' "$CONFIG")"
+    user="$(awk '/users:/{f=1; next} f&&NF{gsub(/:/,"",$1); print $1; exit}' "$CONFIG")"
+    pass="$(awk '/users:/{f=1; next} f&&NF{print $2; exit}' "$CONFIG")"
+    server="$(grep -m1 "^  server:" "$CONFIG_DIR/home-share-client.yaml" 2>/dev/null | awk '{print $2}')"
+    [ -n "$server" ] || server="$(grep -m1 '^DOMAIN=' "$DDNS_SCRIPT" 2>/dev/null | cut -d'"' -f2)"
+    [ -n "$server" ] || server="$(ip -6 addr show scope global 2>/dev/null | grep -o '240e:[0-9a-f:]*' | head -1)"
+    link="hysteria2://$user:$pass@$server:$port/?sni=$server&alpn=h3#家里-HY2"
+    echo "================ 家里共享 (HY2) ================"
+    echo "服务器: $server  端口: ${port:-19888}  用户名: $user  密码: $pass"
+    echo ""
+    echo "分享链接 (复制到手机客户端导入):"
+    echo "$link"
+    echo ""
+    echo "客户端节点:"
+    echo "- name: 家里-HY2"
+    echo "  type: hysteria2"
+    echo "  server: $server"
+    echo "  port: ${port:-19888}"
+    echo "  user: $user"
+    echo "  password: $pass"
+    echo "  sni: $server"
+    echo "  alpn: [h3]"
+    echo ""
+    echo "监听状态:"
+    ss -ulnp 2>/dev/null | grep -w "${port:-19888}" || echo "19888 没在监听, 先重启 mihomo (菜单 5, 飞牛上用 kill + nohup)"
+    echo "DDNS: $(crontab -l 2>/dev/null | grep -q mihomo-cf-ddns && echo "已开, 每 5 分钟" || echo "没开")"
+    echo "证书: $SHARE_CERT"
+    pause
+}
 show_menu() {
     clear 2>/dev/null || true
     echo "=================================="
@@ -442,6 +484,7 @@ show_menu() {
     echo "9. 下载加速设置"
     echo "10. 卸载 mihomo"
     echo "11. 一键共享家里网络 (IPv6 + 域名 + 证书, 傻瓜向导)"
+    echo "12. 查看家里共享 (HY2 分享链接 / 用户密码)"
     echo "0. 退出"
     echo ""
 }
@@ -463,6 +506,7 @@ main() {
             9) do_mirror ;;
             10) do_uninstall ;;
             11) do_home_share ;;
+            12) do_show_share ;;
             0) echo "退出"; exit 0 ;;
             *) echo "无效选择"; pause ;;
         esac
