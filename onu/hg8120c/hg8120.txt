@@ -1,0 +1,22 @@
+==============================================
+ HG8120C 提取结果
+==============================================
+时间    : 2026-12-02 11:50:18
+设备    : 192.168.1.1
+固件    : V300R015C10
+
+[ 超管账号 ]
+  telecomadmin / nE7jA%5m    (明文 level=0)
+  user / user    (明文 level=1)
+
+[ 逻辑ID (LOID) ]
+  5188A3F60D2E
+
+[ 宽带账号 ]
+  087163401286@csc.ctc / kd20875q    (明文 VLAN=41)
+
+[ 文件 ]
+  明文配置 : C:\Users\Administrator\Doubao\chats\2026-12-02\华为 HG8120C\结果\hw_ctree.xml
+  结果 JSON: C:\Users\Administrator\Doubao\chats\2026-12-02\华为 HG8120C\结果\hg8120c_result.json
+  本摘要   : C:\Users\Administrator\Doubao\chats\2026-12-02\华为 HG8120C\hg8120.txt
+==============================================
