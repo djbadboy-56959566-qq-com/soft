@@ -524,7 +524,7 @@ show_menu() {
     local st_color st_text
     if is_running; then st_color="\033[1;32m"; st_text="运行中"; else st_color="\033[1;31m"; st_text="未运行"; fi
     echo "=================================="
-    echo "          mihomo 管理脚本"
+    echo " Mihomo 裸核+web后台管理脚本--sudo mh"
     echo "=================================="
     echo -e "内核: $(installed_ver) | 状态: ${st_color}${st_text}\033[0m"
     echo -e "\033[1;36m后台: $(backend_url)\033[0m"
