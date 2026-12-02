@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mihomo 裸核+web 管理脚本 v1.2.7
+# mihomo 裸核+web 管理脚本 v1.2.8
 # 快捷键: sudo mh
 # 目标: Linux 服务器 (Debian/Ubuntu/CentOS 等, systemd)
 # 用法: sudo bash mihomo.sh
@@ -13,7 +13,7 @@
 #       服务 mihomo.service, 订阅地址 /etc/mihomo/subscription.url
 #       加速前缀 /etc/mihomo/.mirror, 自签证书 /etc/mihomo/cert.pem
 set -u
-VERSION="1.2.7"
+VERSION="1.2.8"
 BIN="/usr/local/bin/mihomo"
 CONFIG_DIR="/etc/mihomo"
 CONFIG="$CONFIG_DIR/config.yaml"
@@ -52,8 +52,22 @@ latest_tag() {
     curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
         | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4
 }
-# 重启 mihomo: 有 systemd 用 systemctl, 飞牛没有就 kill + nohup 自动重启
+# 重启 mihomo: 有 systemd 用 systemctl, 没有就 kill + nohup 自动重启
+# 注意: 飞牛 oec-t 的 PID 1 就是 systemd, mihomo.service 在跑, 所以这里走 systemctl。
+# 但必须先杀掉残留的 nohup 进程, 否则它一直占着 7890/9090, 新起的服务绑不上端口 (2026-12-02 双开事故)。
+# 杀掉 systemd 服务之外的残留 mihomo (通常是以前 nohup 手动起的, 占着 7890/9090)
+kill_stray_mihomo() {
+    local svc_pid pid
+    svc_pid="$(systemctl show -p MainPID --value mihomo 2>/dev/null || echo 0)"
+    for pid in $(pgrep -f "mihomo -d" 2>/dev/null); do
+        [ "$pid" = "$svc_pid" ] && continue
+        [ "$pid" = "$$" ] && continue
+        kill "$pid" 2>/dev/null || true
+    done
+    sleep 2
+}
 restart_mihomo() {
+    kill_stray_mihomo
     if has_systemd; then systemctl restart mihomo; else
         pkill -f "mihomo -d" 2>/dev/null; sleep 2
         nohup "$BIN" -d "$CONFIG_DIR" >/var/log/mihomo.log 2>&1 &
@@ -92,6 +106,7 @@ install_version() {
     gzip -dc "$tmp/mihomo.gz" > "$tmp/mihomo" || { echo "解压失败"; rm -rf "$tmp"; return 1; }
     chmod +x "$tmp/mihomo"
     has_systemd && systemctl stop mihomo 2>/dev/null
+    kill_stray_mihomo
     install -m 755 "$tmp/mihomo" "$BIN"
     command -v setcap >/dev/null 2>&1 && setcap 'cap_net_admin,cap_net_raw,cap_net_bind_service=+ep' "$BIN" 2>/dev/null || true
     rm -rf "$tmp"
@@ -551,16 +566,20 @@ do_cert() {
 }
 do_start_stop() {
     need_root || { pause; return; }
-    has_systemd || { echo "无 systemd, 无法用服务管理"; pause; return; }
-    if is_running; then systemctl stop mihomo && echo "已停止"; else systemctl start mihomo && echo "已启动"; fi
-    sleep 1; systemctl is-active mihomo
+    if is_running; then
+        kill_stray_mihomo
+        if has_systemd; then systemctl stop mihomo && echo "已停止"; else pkill -f "mihomo -d" && echo "已停止"; fi
+    else
+        kill_stray_mihomo
+        if has_systemd; then systemctl start mihomo && echo "已启动"; else nohup "$BIN" -d "$CONFIG_DIR" >/var/log/mihomo.log 2>&1 & echo "已启动"; fi
+    fi
+    sleep 1; is_running && echo "状态: 运行中" || echo "状态: 未运行"
     pause
 }
 do_restart() {
     need_root || { pause; return; }
-    has_systemd || { echo "无 systemd"; pause; return; }
     check_config || { echo "配置校验失败, 未重启"; pause; return; }
-    systemctl restart mihomo && echo "已重启"; sleep 1; systemctl is-active mihomo
+    restart_mihomo
     pause
 }
 do_logs() {
@@ -598,7 +617,7 @@ do_change_version() {
     read -rp "输入要安装的版本号 (如 v1.19.34, 留空取消): " tag
     [ -n "$tag" ] || { pause; return; }
     install_version "$tag" || { pause; return; }
-    has_systemd && systemctl restart mihomo && echo "已重启: $(installed_ver)"
+    restart_mihomo && echo "已重启: $(installed_ver)"
     pause
 }
 do_mirror() {
@@ -730,7 +749,7 @@ EOF
     fi
     grep -q "192.168.2.0/24" "$CONFIG" 2>/dev/null || sed -i "/^rules:/a\  - IP-CIDR,192.168.2.0/24,DIRECT,no-resolve\n  - GEOIP,private,DIRECT,no-resolve" "$CONFIG"
     if ! check_config; then echo "配置校验失败, 备份在 $CONFIG.bak.*, 请检查"; pause; return; fi
-    has_systemd && systemctl restart mihomo
+    restart_mihomo
     # --- 输出客户端配置 ---
     local server skip
     server="${domain:-$v6}"; skip="true"
@@ -762,6 +781,7 @@ do_uninstall() {
     read -rp "确认卸载 mihomo? [y/N]: " a; [ "$a" = "y" ] || { echo "已取消"; pause; return; }
     read -rp "同时删除配置 /etc/mihomo? [y/N]: " b
     has_systemd && { systemctl stop mihomo 2>/dev/null; systemctl disable mihomo 2>/dev/null; rm -f "$SERVICE_FILE"; systemctl daemon-reload; }
+    kill_stray_mihomo
     (crontab -l 2>/dev/null | grep -v "mihomo.sh --auto-update") | crontab - 2>/dev/null || true
     rm -f "$BIN"
     [ "$b" = "y" ] && rm -rf "$CONFIG_DIR" || echo "配置保留在 $CONFIG_DIR"
@@ -776,7 +796,7 @@ auto_update() {
     [ -n "$latest" ] || { echo "$(date): 获取最新版失败"; exit 1; }
     case "$cur" in *"$latest"*) echo "$(date): 已是最新 $latest"; exit 0;; esac
     echo "$(date): $cur -> $latest, 开始升级"
-    install_version "$latest" && has_systemd && systemctl restart mihomo
+    install_version "$latest" && restart_mihomo
 }
 do_show_share() {
     # 菜单 12: 不用输命令, 直接显示 HY2 分享链接 + 客户端节点 + 监听状态
