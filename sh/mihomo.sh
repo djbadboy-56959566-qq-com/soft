@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mihomo 祼跑管理脚本 v1.1.5
+# mihomo 祼核管理脚本 v1.1.6
 # 目标: Linux 服务器 (Debian/Ubuntu/CentOS 等, systemd)
 # 用法: sudo bash mihomo.sh
 #       sudo bash mihomo.sh --auto-update   # 供 cron 定时调用, 不进菜单
@@ -12,7 +12,7 @@
 #       服务 mihomo.service, 订阅地址 /etc/mihomo/subscription.url
 #       加速前缀 /etc/mihomo/.mirror, 自签证书 /etc/mihomo/cert.pem
 set -u
-VERSION="1.1.5"
+VERSION="1.1.6"
 BIN="/usr/local/bin/mihomo"
 CONFIG_DIR="/etc/mihomo"
 CONFIG="$CONFIG_DIR/config.yaml"
@@ -52,7 +52,20 @@ latest_tag() {
         | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4
 }
 installed_ver() { [ -x "$BIN" ] && "$BIN" -v 2>/dev/null | head -1 || echo "未安装"; }
-is_running() { has_systemd && systemctl is-active --quiet mihomo; }
+# 飞牛没有 systemd, systemctl 查不到, 用 pgrep 查 nohup 起的进程
+is_running() {
+    if has_systemd; then systemctl is-active --quiet mihomo; else pgrep -f "mihomo -d" >/dev/null 2>&1 || pgrep -x mihomo >/dev/null 2>&1; fi
+}
+# 后台面板地址: 从配置读 external-controller, 0.0.0.0 换成本机局域网 IP
+backend_url() {
+    local ctl lan
+    ctl="$(grep -m1 "^external-controller:" "$CONFIG" 2>/dev/null | awk '{print $2}')"
+    [ -n "$ctl" ] || { echo "未配置 (external-controller)"; return; }
+    lan="$(ip -4 addr show scope global 2>/dev/null | grep -o '192\.168\.[0-9.]*' | head -1)"
+    [ -n "$lan" ] || lan="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    ctl="${ctl/0.0.0.0/${lan:-127.0.0.1}}"
+    echo "http://$ctl/ui"
+}
 
 install_version() {
     local tag="$1" arch="${2:-}" url tmp
@@ -139,6 +152,9 @@ do_install() {
     else
         echo "无 systemd, 请手动运行: $BIN -d $CONFIG_DIR"
     fi
+    echo "安装完成, 状态: $(is_running && echo 运行中 || echo 未运行)"
+    echo "后台面板: $(backend_url)  (在里面选策略组, 如 AI 走哪个节点)"
+    echo "共享查看: 菜单 12 可看 HY2 分享链接"
     pause
 }
 do_config() {
@@ -472,6 +488,7 @@ show_menu() {
     echo "          mihomo 管理脚本"
     echo "=================================="
     echo "内核: $(installed_ver) | 状态: $(is_running && echo 运行中 || echo 未运行)"
+    echo "后台: $(backend_url)"
     echo ""
     echo "1. 安装/升级 mihomo"
     echo "2. 配置管理 (更新配置 / 更换订阅)"
