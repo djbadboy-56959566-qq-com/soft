@@ -55,3 +55,9 @@ LuCI 用经典 Lua controller + 模板, 兼容所有 OpenWrt LuCI 版本
 - 不要和 luci-app-mihomo / OpenClash 同时跑, 都会抢 7890/9090 端口。
 - 订阅更新: 1 小时间隔的整点更新, 半小时间隔的整点/半点更新 (北京时间)。
 - 打包: mkapk.sh (apk-tools v3 打 v3 包; 旧的拼接 tar.gz 是 v2 格式, 在 apk-tools 3 上装不了)。
+
+
+一键安装nikki concord
+```
+cd /tmp && wget -O luci-app-nikki-concord-0.1.0l-r50.apk https://gh.2i.gs/https://github.com/user-7392/nikki-concord/releases/download/v0.1.0-r50-lgbm/luci-app-nikki-concord-0.1.0l-r50.apk && ls -lh luci-app-nikki-concord-0.1.0l-r50.apk && apk add --allow-untrusted ./luci-app-nikki-concord-0.1.0l-r50.apk
+```
