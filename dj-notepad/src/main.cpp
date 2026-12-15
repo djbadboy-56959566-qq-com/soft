@@ -1,4 +1,4 @@
-// Dj记事本 V1.4.2 - native Win32, single exe
+// Dj记事本 V1.4.3 - native Win32, single exe
 // Features: tabs, categories, encoding switch, cross-tab search,
 // tab & global password protection, code highlighting, line numbers.
 #define WIN32_LEAN_AND_MEAN
@@ -594,7 +594,7 @@ static void DefaultTabs() {
     g_tabs.clear(); g_categories = {L"工作", L"代码", L"生活"};
     Tab t; t.title = L"欢迎"; t.category = L"";
     t.content =
-        L"Dj记事本 V1.4.2\r\n"
+        L"Dj记事本 V1.4.3\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -795,8 +795,8 @@ static int EditorLineCount() {
 }
 static void UpdateTitleStatus() {
     Tab* t = Cur();
-    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.4.2")
-                           : L"Dj记事本 V1.4.2";
+    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.4.3")
+                           : L"Dj记事本 V1.4.3";
     SetWindowTextW(g_hwnd, title.c_str());
     InvalidateRect(g_hwnd, &g_statusRect, FALSE);
 }
@@ -867,8 +867,33 @@ static void PaintTabBar(HDC hdc) {
         if (tr.right > rc.left && tr.left < availRight) {
             RECT clip = tr; clip.right = std::min((long)clip.right, (long)availRight);
             bool active = (idx == g_current);
-            HBRUSH b = CreateSolidBrush(active ? RGB(255, 246, 224) : RGB(237, 230, 218));
-            FillRect(hdc, &clip, b); DeleteObject(b);
+            {
+                // shadow under tab
+                RECT sh = clip; sh.top += S(3); sh.left += S(2); sh.right += S(2);
+                HBRUSH sb = CreateSolidBrush(RGB(205, 195, 175));
+                FillRect(hdc, &sh, sb); DeleteObject(sb);
+                // vertical gradient body
+                COLORREF top = active ? RGB(255, 252, 240) : RGB(248, 243, 232);
+                COLORREF bot = active ? RGB(255, 238, 200) : RGB(228, 218, 198);
+                int hh = std::max(1, (int)(clip.bottom - clip.top));
+                for (int yy = 0; yy < hh; yy++) {
+                    int r = GetRValue(top) + (GetRValue(bot) - GetRValue(top)) * yy / hh;
+                    int g = GetGValue(top) + (GetGValue(bot) - GetGValue(top)) * yy / hh;
+                    int bb = GetBValue(top) + (GetBValue(bot) - GetBValue(top)) * yy / hh;
+                    HPEN gp = CreatePen(PS_SOLID, 1, RGB(r, g, bb));
+                    HPEN op = (HPEN)SelectObject(hdc, gp);
+                    MoveToEx(hdc, clip.left, clip.top + yy, nullptr);
+                    LineTo(hdc, clip.right, clip.top + yy);
+                    SelectObject(hdc, op); DeleteObject(gp);
+                }
+                // top highlight + active accent bar
+                HPEN hp = CreatePen(PS_SOLID, std::max(1, S(2)),
+                                    active ? RGB(214, 130, 20) : RGB(255, 255, 255));
+                HPEN op = (HPEN)SelectObject(hdc, hp);
+                MoveToEx(hdc, clip.left + 1, clip.top + 1, nullptr);
+                LineTo(hdc, clip.right - 1, clip.top + 1);
+                SelectObject(hdc, op); DeleteObject(hp);
+            }
             MoveToEx(hdc, clip.left, clip.bottom - 1, nullptr);
             LineTo(hdc, clip.left, clip.top); LineTo(hdc, clip.right - 1, clip.top);
             LineTo(hdc, clip.right - 1, clip.bottom - 1);
@@ -2072,7 +2097,7 @@ static bool VerifyPasswordDialog(const std::wstring& title, const std::wstring& 
 }
 
 // ---- online update ----
-#define APP_VERSION_A "1.4.2"
+#define APP_VERSION_A "1.4.3"
 static bool g_updating = false;
 static void SpawnCleanup();
 static void ShowAbout();
@@ -2250,7 +2275,7 @@ static LRESULT CALLBACK AboutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static void ShowAbout() {
     int w = S(460), h = S(320);
     RECT pr; GetWindowRect(g_hwnd, &pr);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.4.2",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.4.3",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         pr.left + ((pr.right-pr.left)-w)/2, pr.top + ((pr.bottom-pr.top)-h)/2, w, h,
         g_hwnd, nullptr, g_inst, nullptr);
@@ -2261,7 +2286,7 @@ static void ShowAbout() {
         SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
         return c;
     };
-    mkCtl(L"STATIC", L"Dj记事本 V1.4.2", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
+    mkCtl(L"STATIC", L"Dj记事本 V1.4.3", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
     mkCtl(L"STATIC",
           L"支持代码编辑高亮、编码切换、跨标签搜索，\r\n"
           L"以及标签与全局密码保护。\r\n\r\n"
@@ -2575,6 +2600,8 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HBITMAP bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
             HBITMAP oldBmp = (HBITMAP)SelectObject(mem, bmp);
             PaintMain(mem);
+            ExcludeClipRect(hdc, g_editorRect.left, g_editorRect.top,
+                            g_editorRect.right, g_editorRect.bottom);
             BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
             SelectObject(mem, oldBmp); DeleteObject(bmp); DeleteDC(mem);
             EndPaint(hwnd, &ps);
@@ -2722,7 +2749,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         bool unlocked = false;
         while (!unlocked) {
             std::wstring pw;
-            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.4.2",
+            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.4.3",
                     L"记事本已设置全局密码，请输入密码：", L"", true, false, pw)) {
                 return 0;
             }
@@ -2747,7 +2774,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
     int w = S(1100), h = S(760);
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.4.2",
+    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.4.3",
         WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, showCmd);
