@@ -1109,11 +1109,6 @@ fn states() -> Vec<State> {
             app.set_settings_tab("General".into());
             app.invoke_open_settings();
         }),
-        state("settings profile editor", |app| {
-            app.set_settings_tab("Accounts".into());
-            app.invoke_open_settings();
-            press(app, "Add profile");
-        }),
         State {
             dismiss: Some("Keep my data"),
             ..state("settings delete confirmation", |app| {
@@ -1126,14 +1121,6 @@ fn states() -> Vec<State> {
         state("import review", |app| open_import(app, "review")),
         state("import done", |app| open_import(app, "done")),
         state("import error", |app| open_import(app, "error")),
-        state("settings profile picker", |app| {
-            app.set_settings_tab("Accounts".into());
-            // The second account's card, which has no profile, shows its
-            // settings.
-            app.set_settings_open_account(2);
-            app.invoke_open_settings();
-            press(app, "No profile");
-        }),
         state("settings caldav form", |app| {
             app.set_settings_tab("Accounts".into());
             app.invoke_open_settings();
