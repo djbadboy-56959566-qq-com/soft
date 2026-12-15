@@ -1,0 +1,42 @@
+# Flectar Mail Lite — PROJECT_STATE
+
+- 基线日期：2026-12-15
+- 源码：`~/workspace/flectar-mail-lite/mail`，fork `djbadboy-56959566-qq-com/mail` main `60fe348`（= 上游 flectar/mail main，2026-12-15）
+- 分支：`lite`（精简改动只进此分支，main 保持跟随上游）
+- 定位：2026-12-15 改为公开版 Flectar Mail Lite（基于 Flectar Mail 精简、非官方），源码与成品全放 soft 仓库 `flectar-mail-lite/` 子目录，Release 只留最新版；mail 仓库 lite 分支保留作上游 fork 同步源。品牌集中 src/branding.rs
+- 平台：只做免安装 8 包（Win x64/arm64 ZIP、macOS Apple/Intel ZIP、Linux x64/arm64 AppImage、Android arm64 APK、iOS 未签名 IPA）
+
+## 已确认规格（2026-12-15 样图 6 页）
+1. 主界面：账号按加入顺序、可拖动排序，同厂商同色系深浅；点账号展开文件夹（收件箱/星标/已发送/归档/垃圾邮件/回收站/草稿箱，官方彩色图标，只展开一个）；验证码置顶一键复制；到期关键词红标置顶；官方列表手感保留（大字母头像、今天/昨天/上周分组、悬停变化+快捷操作、点击过渡、未读蓝点、标签牌）；一键全部已读、清理垃圾箱；读信区翻译条+附件。
+2. 写邮件：发件账号可选（仅收信账号不出现）、模板、翻译；无拼写、无 AI；定时发送、存草稿。
+3. 添加账号：QQ/163/126/新浪/2925/Gmail/Outlook-Hotmail/自建域名预设，填授权码自动配服务器；2925 默认关闭发件仅收信；自建域名跟官方；高级可开每账号代理。
+4. 账号设置：授权码、IMAP/SMTP、发件开关、账号颜色；TG/微信推送、附件自动下载、关键词置顶、代理、纯文字签名开关（每账号单独）。
+5. 全局设置：WebDAV 坚果云主 https://dav.jianguoyun.com/dav/ + TeraCloud 备 https://higa.teracloud.jp/dav/（加密同步账号/设置，两边写读最新）；翻译轮换池 Bing ttranslatev3 → Edge translatetext → Google gtx；TG/微信推送凭据；附件目录；关键词；自启托盘；远程图片。
+6. Theme Color：取色板+色相+HEX+预设，默认流行绿 #22C55E，全界面跟色，WebDAV 同步；账号色点/到期红标不跟。
+
+## 精简清单
+- A1-A11 全砍：日历/CalDAV、通讯录/CardDAV、文件浏览、AI/agent、拼写、PDF 预览、OpenPGP、官方跨设备同步、GPU 渲染（CPU only）、多语言（只留简中+英文）、导入。
+- C 组已拍板（2026-12-15 15:44）：C1 配置文件、C2 自动回复、C3 大附件转链接、C4 已读回执、C5 官方更新检查、C7 布局切换、C8 JMAP、C9 模板变量/签名图片全砍；C6 本地备份快照保留（POP3/本地邮件快照+同步回滚底）。B4 每账号代理、B7 批量已读官方已有，只摆明入口+补清理垃圾箱。
+- 两阶段：先隐藏入口+停后台同步+GPU 关+语言精简，实测大小，再决定深砍核心（保上游合并容易）。
+- 上游跟随：定期合并上游到 lite，仓库内中文文档记录上游日期/提交/新功能/冲突。
+
+## 当前状态
+- 2026-12-15 15:38 用户批准开工，15:39 确认继续编。
+- 本机无 cargo，需装 Rust 1.95（edition 2024）；内存 8GB，编译限并行。
+- 推送：用组织成员账号经 GitHub API 推送，不在仓库或文档里写任何凭据。
+- 在线更新（2026-12-15 用户补充）：Lite 自有在线更新，砍的只是官方更新检查。公开版走 soft 仓库 GitHub Release 更新通道（品牌配置已切换），查版本→下载免安装包→替换、数据保留，第二阶段实现。全局设置加自动检查开关+立即检查。
+
+## 第一阶段实施记录（2026-12-15）
+- 环境：rustup stable 1.100.1 装 ~/.cargo；Linux 依赖按 .github/actions/linux-build-setup 装齐。
+- 官方原版对照编译按用户要求中途停止（已编 629 个 crate，target 缓存 2.7G 保留复用，现 4.2G）；大小对照改用官方已发布包（Win x64 ZIP 61.1MiB 等）。
+- lite 分支已改（27 文件，含删 10 个语言目录约 14 万行翻译）：
+  - GPU 默认关（default features 只留 remote-content，gpu-renderer 改 opt-in）。
+  - 隐藏入口：导航日历/文件/通讯录；设置 Sync/Contacts/AI/Agents/Services 分区；大附件转链接卡；导入按钮（导出/备份保留，C6 不动）；账号页 OpenPGP/自动回复标签；配置文件卡；JMAP 按钮；AI 总结菜单；布局切换；已读回执；拼写开关。PDF 预览改为提示下载本地看。
+  - 语言只留 en + zh_Hans（删 da/de/es/fr/it/ja/nl/pt_BR/ru/tr，改 UI_LANGUAGES 及相关测试、number_format 数组长度）。
+  - 国内预设顺官方 suggested_mail_transport 机制加：QQ/foxmail、163、126、新浪（sina.com/.cn）IMAP 993 + SMTP 465；2925 IMAP 993、SMTP 主机留空=仅收信（官方 receive-only 机制，smtp.2925.com:465 可手动填）；含单元测试。
+  - 主题默认绿：green 色板主色改 #22C55E，default_theme_preset 改 green，相关测试同步（注：白字在 #22C55E 上对比度可能低于 theme.rs 的 WCAG AA 4.5 断言，该测试未跑通验证，待 CI 确认）。
+  - 品牌集中：新增 src/branding.rs（APP_NAME/APP_ID/APP_SLUG + update channel 预留 webdav/地址/开关，默认关）；XDG app id、窗口标题、关于页已接。未集中：打包脚本/图标/autostart/默认邮件应用/agents 里的 app id，第二阶段打包时处理。
+  - C9 模板变量/签名图片未单独隐藏；后台模块（日历/通讯录/同步/AI）只藏入口、未深删、未证停后台同步。
+- 编译结果：本机编不出主 crate——flectar-mail lib 单个 rustc 内存超 6GB cell 上限，jobs=1、codegen-units 16/64、opt-level 0/1、cargo check 四种都 OOM SIGKILL（核心 crate 与全部依赖已编过，Slint UI 编译已过，修掉拼写行注释吃元素、语言数组长度两处真错误）。Lite 二进制大小未实测，禁止估算。下一步：推 lite 分支到 fork，用 GitHub Actions（16GB）编 8 包并实测大小。
+- 测试：主 crate 测试本机编不了未跑；core 子集见 CHANGELOG。
+- 2026-12-15 晚：lite 分支已推 mail 仓库；用户改主意全搬 soft 仓库公开，改名 Flectar Mail Lite，编译改在 soft Actions，成品放 soft Release 只留最新版。
