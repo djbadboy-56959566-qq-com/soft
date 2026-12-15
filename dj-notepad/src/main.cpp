@@ -1,4 +1,4 @@
-// Dj记事本 V1.2 - native Win32, single exe
+// Dj记事本 V1.3 - native Win32, single exe
 // Features: tabs, categories, encoding switch, cross-tab search,
 // tab & global password protection, code highlighting, line numbers.
 #define WIN32_LEAN_AND_MEAN
@@ -557,7 +557,7 @@ static void DefaultTabs() {
     g_tabs.clear(); g_categories = {L"工作", L"代码", L"生活"};
     Tab t; t.title = L"欢迎"; t.category = L"";
     t.content =
-        L"Dj记事本 V1.2\r\n"
+        L"Dj记事本 V1.3\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -571,7 +571,7 @@ static void DefaultTabs() {
         L"  Ctrl+Shift+F  跨标签搜索\r\n"
         L"\r\n"
         L"右键点击标签可以重命名、归入分类、设置密码等。\r\n"
-        L"文件菜单可导出 TXT/PDF、备份与恢复数据；帮助菜单可在线更新。\r\n"
+        L"文件菜单可导出 TXT/PDF、备份与恢复数据（兼容悟空记事本 .wkbak 备份导入）；帮助菜单可在线更新。\r\n"
         L"关闭窗口时自动保存，不用手动存。\r\n"
         L"这是真正的单文件：笔记数据就存在 exe 本体里，拷贝这一个 exe 就带走全部笔记。\r\n"
         L"\r\n"
@@ -757,8 +757,8 @@ static int EditorLineCount() {
 }
 static void UpdateTitleStatus() {
     Tab* t = Cur();
-    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.2")
-                           : L"Dj记事本 V1.2";
+    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.3")
+                           : L"Dj记事本 V1.3";
     SetWindowTextW(g_hwnd, title.c_str());
     InvalidateRect(g_hwnd, &g_statusRect, FALSE);
 }
@@ -1656,17 +1656,151 @@ static void DoBackup() {
     wsprintfW(msg, L"备份完成，文件大小 %d KB。", (int)((file.size() + 1023) / 1024));
     MessageBoxW(g_hwnd, msg, L"备份数据", MB_OK | MB_ICONINFORMATION);
 }
+
+// ---- 悟空记事本 .wkbak backup import ----
+// file: "WKBKP11" + u32 version(1) + u32 payloadLen + AES-128-CBC ciphertext
+// key = first 16 bytes of SHA256(UTF-16LE fixed string), IV = 16 x 0x37, PKCS7
+// plain: "WKNPAD1" + u32 ver + u32 tabCount + wstring globalPwHash + u32 current
+//        + wstring fontName + u32 fontSize + u32 catCount + wstring cats[]
+//        + tabs[] { wstring title, wstring category, u32 encoding, u32 x3,
+//                   wstring content, wstring pwHash }
+// wstring = u32 byteLength + UTF-16LE bytes
+static bool Aes128CbcDecrypt(const std::string& key, const std::string& iv,
+                             const std::string& cipher, std::string& plain) {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_KEY_HANDLE hkey = nullptr;
+    bool ok = false;
+    DWORD objLen = 0, got = 0;
+    std::vector<uint8_t> keyObj;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM, nullptr, 0) != 0) goto done;
+    if (BCryptSetProperty(alg, BCRYPT_CHAINING_MODE,
+            (PUCHAR)BCRYPT_CHAIN_MODE_CBC, sizeof(BCRYPT_CHAIN_MODE_CBC), 0) != 0) goto done;
+    if (BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH, (PUCHAR)&objLen, 4, &got, 0) != 0) goto done;
+    keyObj.resize(objLen);
+    if (BCryptGenerateSymmetricKey(alg, &hkey, keyObj.data(), objLen,
+            (PUCHAR)key.data(), (ULONG)key.size(), 0) != 0) goto done;
+    {
+        std::string ivCopy = iv;
+        plain.resize(cipher.size());
+        ULONG plainLen = 0;
+        if (BCryptDecrypt(hkey, (PUCHAR)cipher.data(), (ULONG)cipher.size(), nullptr,
+                (PUCHAR)ivCopy.data(), (ULONG)ivCopy.size(),
+                (PUCHAR)plain.data(), (ULONG)plain.size(), &plainLen,
+                BCRYPT_BLOCK_PADDING) != 0) goto done;
+        plain.resize(plainLen);
+        ok = true;
+    }
+done:
+    if (hkey) BCryptDestroyKey(hkey);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    return ok;
+}
+static bool ParseWkbak(const std::string& file, int& protectedTabs, bool& globalProtected) {
+    protectedTabs = 0; globalProtected = false;
+    if (file.size() < 15 || file.compare(0, 7, "WKBKP11") != 0) return false;
+    uint32_t ver, payloadLen;
+    memcpy(&ver, file.data() + 7, 4);
+    memcpy(&payloadLen, file.data() + 11, 4);
+    if (ver != 1 || payloadLen == 0 || payloadLen % 16 != 0 ||
+        15ull + payloadLen != file.size()) return false;
+    const wchar_t* seed = L"WukongInternalCipher::qq24519660";
+    std::string seedBytes((const char*)seed, wcslen(seed) * 2);
+    std::string key = Sha256Of(seedBytes).substr(0, 16);
+    std::string plain;
+    if (!Aes128CbcDecrypt(key, std::string(16, '\x37'),
+                          file.substr(15, payloadLen), plain)) return false;
+    if (plain.size() < 7 || plain.compare(0, 7, "WKNPAD1") != 0) return false;
+    size_t pos = 7;
+    auto u32 = [&](uint32_t& v) -> bool {
+        if (pos + 4 > plain.size()) return false;
+        memcpy(&v, plain.data() + pos, 4); pos += 4; return true;
+    };
+    std::function<bool(std::wstring&)> wstr = [&](std::wstring& out) -> bool {
+        uint32_t n;
+        if (!u32(n) || (n & 1) || pos + n > plain.size()) return false;
+        out.assign((const wchar_t*)(plain.data() + pos), n / 2);
+        pos += n; return true;
+    };
+    uint32_t dataVer, tabCount, current, fontSize, catCount;
+    std::wstring globalPwHash, fontName;
+    if (!u32(dataVer) || !u32(tabCount) || tabCount > 100000) return false;
+    if (!wstr(globalPwHash) || !u32(current)) return false;
+    if (!wstr(fontName) || !u32(fontSize)) return false;
+    if (!u32(catCount) || catCount > 100000) return false;
+    std::vector<std::wstring> cats;
+    for (uint32_t i = 0; i < catCount; i++) {
+        std::wstring c; if (!wstr(c)) return false;
+        if (!c.empty()) cats.push_back(c);
+    }
+    static const int encMap[4] = {ENC_GBK, ENC_UTF8, ENC_UTF16LE, ENC_UTF16BE};
+    std::vector<Tab> tabs;
+    for (uint32_t i = 0; i < tabCount; i++) {
+        Tab t; uint32_t enc, x1, x2, x3; std::wstring pwHash;
+        if (!wstr(t.title) || !wstr(t.category)) return false;
+        if (!u32(enc) || !u32(x1) || !u32(x2) || !u32(x3)) return false;
+        if (!wstr(t.content) || !wstr(pwHash)) return false;
+        if (t.title.empty()) t.title = L"无标题";
+        t.encoding = enc < 4 ? encMap[enc] : ENC_UTF8;
+        t.unlocked = true;
+        if (!pwHash.empty()) protectedTabs++;
+        if (!t.category.empty() &&
+            std::find(cats.begin(), cats.end(), t.category) == cats.end())
+            cats.push_back(t.category);
+        tabs.push_back(std::move(t));
+    }
+    if (tabs.empty()) return false;
+    globalProtected = !globalPwHash.empty();
+    g_categories = std::move(cats);
+    g_tabs = std::move(tabs);
+    g_current = std::max(0, std::min((int)current, (int)g_tabs.size() - 1));
+    g_filter.clear();
+    return true;
+}
 static void DoRestore() {
     wchar_t path[MAX_PATH] = L"";
     OPENFILENAMEW ofn{}; ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_hwnd;
-    ofn.lpstrFilter = L"Dj记事本备份 (*.djbak)\0*.djbak\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFilter = L"记事本备份 (*.djbak;*.wkbak)\0*.djbak;*.wkbak\0Dj记事本备份 (*.djbak)\0*.djbak\0悟空记事本备份 (*.wkbak)\0*.wkbak\0所有文件 (*.*)\0*.*\0";
     ofn.lpstrFile = path; ofn.nMaxFile = MAX_PATH;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
     ofn.lpstrTitle = L"恢复数据";
     if (!GetOpenFileNameW(&ofn)) return;
     std::string file;
-    if (!ReadFileBytes(path, file) || file.size() < 6 || file.compare(0, 6, "DJBAK1") != 0) {
+    if (!ReadFileBytes(path, file) || file.size() < 7) {
+        MessageBoxW(g_hwnd, L"这不是有效的备份文件。", L"恢复数据", MB_OK | MB_ICONERROR);
+        return;
+    }
+    if (file.compare(0, 7, "WKBKP11") == 0) {
+        // 悟空记事本 .wkbak backup: parse first, apply only after confirm
+        std::vector<Tab> savedTabs = g_tabs;
+        std::vector<std::wstring> savedCats = g_categories;
+        int savedCurrent = g_current;
+        int protectedTabs = 0; bool globalProtected = false;
+        if (!ParseWkbak(file, protectedTabs, globalProtected)) {
+            g_tabs = savedTabs; g_categories = savedCats; g_current = savedCurrent;
+            MessageBoxW(g_hwnd, L"悟空记事本备份文件损坏，无法导入。", L"恢复数据", MB_OK | MB_ICONERROR);
+            return;
+        }
+        wchar_t confirm[512];
+        wsprintfW(confirm, L"将从悟空记事本备份导入 %d 个标签、%d 个分类，覆盖当前全部数据，确定继续吗？",
+                  (int)g_tabs.size(), (int)g_categories.size());
+        if (MessageBoxW(g_hwnd, confirm, L"恢复数据", MB_YESNO | MB_ICONWARNING) != IDYES) {
+            g_tabs = savedTabs; g_categories = savedCats; g_current = savedCurrent;
+            return;
+        }
+        g_globalPassword.clear(); g_hasGlobalPassword = false;
+        SaveData(); LoadCurrentIntoEditor(); RebuildMenu();
+        if (protectedTabs > 0 || globalProtected) {
+            wchar_t note[512];
+            wsprintfW(note, L"导入完成。原备份中有 %d 个标签设了密码%s，内容已导入，但密码保护未随迁，请在 Dj记事本中重新设置。",
+                      protectedTabs, globalProtected ? L"，且设了全局密码" : L"");
+            MessageBoxW(g_hwnd, note, L"恢复数据", MB_OK | MB_ICONINFORMATION);
+        } else {
+            MessageBoxW(g_hwnd, L"导入完成。", L"恢复数据", MB_OK | MB_ICONINFORMATION);
+        }
+        return;
+    }
+    if (file.size() < 6 || file.compare(0, 6, "DJBAK1") != 0) {
         MessageBoxW(g_hwnd, L"这不是有效的 Dj记事本备份文件。", L"恢复数据", MB_OK | MB_ICONERROR);
         return;
     }
@@ -1799,12 +1933,12 @@ static bool VerifyPasswordDialog(const std::wstring& title, const std::wstring& 
 }
 
 // ---- online update ----
-#define APP_VERSION_A "1.2"
+#define APP_VERSION_A "1.3"
 static bool g_updating = false;
 static void SpawnCleanup();
 static void ShowAbout();
 static bool HttpGet(const std::wstring& url, std::string& out, size_t maxSize) {
-    HINTERNET net = InternetOpenW(L"DjNotepad/1.2", INTERNET_OPEN_TYPE_PRECONFIG,
+    HINTERNET net = InternetOpenW(L"DjNotepad/1.3", INTERNET_OPEN_TYPE_PRECONFIG,
                                   nullptr, nullptr, 0);
     if (!net) return false;
     DWORD timeout = 15000;
@@ -1977,7 +2111,7 @@ static LRESULT CALLBACK AboutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static void ShowAbout() {
     int w = S(460), h = S(320);
     RECT pr; GetWindowRect(g_hwnd, &pr);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.2",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.3",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         pr.left + ((pr.right-pr.left)-w)/2, pr.top + ((pr.bottom-pr.top)-h)/2, w, h,
         g_hwnd, nullptr, g_inst, nullptr);
@@ -1988,12 +2122,12 @@ static void ShowAbout() {
         SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
         return c;
     };
-    mkCtl(L"STATIC", L"Dj记事本 V1.2", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
+    mkCtl(L"STATIC", L"Dj记事本 V1.3", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
     mkCtl(L"STATIC",
           L"支持代码编辑高亮、编码切换、跨标签搜索，\r\n"
           L"以及标签与全局密码保护。\r\n\r\n"
           L"单文件运行，数据压缩保存在 exe 本体里；\r\n"
-          L"支持导出 TXT / PDF、备份与恢复数据、在线更新，\r\n"
+          L"支持导出 TXT / PDF、备份与恢复数据（兼容 .wkbak 导入）、在线更新，\r\n"
           L"关闭时自动保存。\r\n\r\n"
           L"联系方式 TG:@djkyc",
           SS_LEFT, S(28), S(62), w - S(56), S(150), -1);
@@ -2418,7 +2552,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         bool unlocked = false;
         while (!unlocked) {
             std::wstring pw;
-            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.2",
+            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.3",
                     L"记事本已设置全局密码，请输入密码：", L"", true, false, pw)) {
                 return 0;
             }
@@ -2443,7 +2577,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
     int w = S(1100), h = S(760);
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.2",
+    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.3",
         WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, showCmd);
