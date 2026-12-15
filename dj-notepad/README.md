@@ -2,7 +2,7 @@
 
 Windows 单文件记事本，单个 exe 运行，不用安装。笔记数据压缩保存在 exe 本体里，拷贝这一个文件就带走全部笔记。
 
-当前版本：**V1.3**，下载见 [Releases](https://github.com/djbadboy-56959566-qq-com/soft/releases/tag/dj-notepad-v1.3)。
+当前版本：**V1.4**，下载见 [Releases](https://github.com/djbadboy-56959566-qq-com/soft/releases/tag/dj-notepad-v1.4)。
 
 联系方式 TG: [@djkyc](https://t.me/djkyc)
 
@@ -24,8 +24,8 @@ Windows 单文件记事本，单个 exe 运行，不用安装。笔记数据压�
 程序默认读取本仓库的 `dj-notepad/update/version.txt`：
 
 ```
-1.3
-https://github.com/djbadboy-56959566-qq-com/soft/releases/download/dj-notepad-v1.3/DjNotepad.exe
+1.4
+https://github.com/djbadboy-56959566-qq-com/soft/releases/download/dj-notepad-v1.4/DjNotepad.exe
 <exe 的 SHA256>
 ```
 
