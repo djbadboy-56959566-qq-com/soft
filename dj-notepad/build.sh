@@ -23,3 +23,12 @@ mkdir -p update
 printf '%s\nhttps://github.com/djbadboy-56959566-qq-com/soft/releases/download/dj-notepad-v%s/DjNotepadB.exe\n%s\n' \
   "$VER" "$VER" "$SHA" > update/version-b.txt
 sha256sum DjNotepad.exe DjNotepadB.exe
+# 只保留最新一个 Release：删掉旧版本（workflow 环境里有 GH_TOKEN）
+if command -v gh >/dev/null 2>&1 && [ -n "${GH_TOKEN:-}" ]; then
+  for tag in $(gh release list --limit 100 --json tagName -q '.[].tagName' 2>/dev/null | grep '^dj-notepad-v' || true); do
+    if [ "$tag" != "dj-notepad-v$VER" ]; then
+      echo "deleting old release $tag"
+      gh release delete "$tag" --yes --cleanup-tag || true
+    fi
+  done
+fi
