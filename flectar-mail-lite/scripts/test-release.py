@@ -1243,7 +1243,7 @@ else:
             (app / "Licenses/Flectar Mail").mkdir(parents=True)
             info = {
                 "CFBundleExecutable": "FlectarMail",
-                "CFBundleIdentifier": "com.flectar.mail",
+                "CFBundleIdentifier": "com.flectar.mail.lite",
                 "CFBundleShortVersionString": "0.1.0",
                 "CFBundleVersion": "1000008",
                 "MinimumOSVersion": "17.0",
@@ -1352,7 +1352,7 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
     (app / name).chmod(0o755)
 (app / "Info.plist").write_bytes(plistlib.dumps({{
     "CFBundleExecutable": "FlectarMail",
-    "CFBundleIdentifier": "com.flectar.mail",
+    "CFBundleIdentifier": "com.flectar.mail.lite",
     "CFBundleShortVersionString": settings["MARKETING_VERSION"],
     "CFBundleVersion": settings["CURRENT_PROJECT_VERSION"],
     "MinimumOSVersion": "17.0",
@@ -1504,7 +1504,7 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
         """A minimal IPA of `version`, as scripts/package-ios.sh stamps it."""
         info = {
             "CFBundleExecutable": "FlectarMail",
-            "CFBundleIdentifier": "com.flectar.mail",
+            "CFBundleIdentifier": "com.flectar.mail.lite",
             "CFBundleShortVersionString": version.split("-")[0],
             "CFBundleVersion": str(android_version_code(version)),
             "MinimumOSVersion": "17.0",
@@ -1538,7 +1538,7 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
                 "sha256": hashlib.sha256(ipa.read_bytes()).hexdigest(),
                 "minOSVersion": "17.0",
             }])
-            self.assertEqual(app["bundleIdentifier"], "com.flectar.mail")
+            self.assertEqual(app["bundleIdentifier"], "com.flectar.mail.lite")
             # The address people add once; the latest release always has it.
             self.assertEqual(
                 document["sourceURL"],

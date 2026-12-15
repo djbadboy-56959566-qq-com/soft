@@ -22,7 +22,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
-BUNDLE_ID = "com.flectar.mail"
+BUNDLE_ID = "com.flectar.mail.lite"  # Lite bundle id
 # The earliest time a ZIP entry can record.
 ZIP_EPOCH = 315532800
 # People add the latest release's copy to AltStore or SideStore once, and the
