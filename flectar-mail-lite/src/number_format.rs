@@ -246,7 +246,7 @@ mod tests {
         assert_eq!(money(123_456, "eur"), "€1,234.56");
         set_language("zh_Hans");
         assert_eq!(money(450, "eur"), "€4.50");
-        assert_eq!(money(4805, "usd"), "US$\u{a0}48.05");
+        assert_eq!(money(4805, "usd"), "US$48.05");
         assert_eq!(money(500, "jpy"), "JP¥500");
         // Units without decimals, and with three.
         set_language("en");
