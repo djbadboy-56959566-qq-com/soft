@@ -32,4 +32,4 @@ microsoft_path="$(printf '%s' "$microsoft_hash" | sed 's/+/%2B/g; s#/#%2F#g; s/=
 printf 'Package name: com.flectar.mail.lite\n'
 printf 'Google Android OAuth SHA-1: %s\n' "$google_sha1"
 printf 'Microsoft signature hash: %s\n' "$microsoft_hash"
-printf 'Microsoft redirect URI: msauth://com.flectar.mail/%s\n' "$microsoft_path"
+printf 'Microsoft redirect URI: msauth://com.flectar.mail.lite/%s\n' "$microsoft_path"

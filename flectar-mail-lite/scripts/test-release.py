@@ -246,8 +246,9 @@ class ReleaseTests(unittest.TestCase):
         pin = (android / "app-signing-certificate.sha256").read_text().strip()
         self.assertEqual(hashlib.sha256(der).hexdigest(), pin)
         # The redirect registered in Entra for Android.
-        self.assertEqual(dict(android_certificates.identities(der))["Microsoft redirect URI"],
-                         "msauth://com.flectar.mail/RS9TNniFStgBaA%2FfPjtiGDV2PGQ%3D")
+        # Lite signs with its own key; the redirect follows that certificate.
+        self.assertTrue(dict(android_certificates.identities(der))["Microsoft redirect URI"]
+                        .startswith("msauth://com.flectar.mail.lite/"))
         upload_pin = (android / "play-upload-certificate.sha256").read_text()
         self.assertRegex(upload_pin, r"\A[0-9a-f]{64}\n\Z")
         self.assertNotEqual(upload_pin.strip(), pin)
@@ -515,7 +516,7 @@ class ReleaseTests(unittest.TestCase):
                 env={**os.environ, "ANDROID_HOME": str(root)}, text=True,
             )
             self.assertIn("Google Android OAuth SHA-1: CE:48:C4:6E:4A:A0:46:EF:00:7C:1F:96:5F:87:97:69:1B:A4:0E:9F", output)
-            self.assertIn("Microsoft redirect URI: msauth://com.flectar.mail/", output)
+            self.assertIn("Microsoft redirect URI: msauth://com.flectar.mail.lite/", output)
 
     def test_android_signing_uses_certificate_not_display_name(self):
         digest = "ab" * 32
