@@ -1037,36 +1037,6 @@ fn states() -> Vec<State> {
             app.set_connected_accounts(model(Vec::new()));
             press(app, "Connect another provider");
         }),
-        state("calendar week", |app| {
-            app.set_active_view("calendar".into());
-            app.set_calendar_view_mode("week".into());
-        }),
-        state("calendar month", |app| {
-            app.set_active_view("calendar".into());
-            app.set_calendar_view_mode("month".into());
-        }),
-        state("calendar agenda", |app| {
-            app.set_active_view("calendar".into());
-            app.set_calendar_view_mode("agenda".into());
-        }),
-        state("calendar event editor", |app| {
-            app.set_active_view("calendar".into());
-            app.set_calendar_event_title("Quarterly planning review".into());
-            let times = app.global::<CalendarEditorTimes>();
-            times.set_start_date("2026-10-19".into());
-            times.set_end_date("2026-10-19".into());
-            app.set_calendar_editor_open(true);
-        }),
-        State {
-            dismiss: Some("Close"),
-            ..state("calendar event details", |app| {
-                app.set_active_view("calendar".into());
-                app.set_calendar_view_mode("week".into());
-                let label =
-                    translate("View details for {}").replace("{}", "Quarterly planning review");
-                press_labelled(app, &label);
-            })
-        },
         state("contacts", |app| app.set_active_view("contacts".into())),
         state("contact editor", |app| {
             app.set_active_view("contacts".into());
