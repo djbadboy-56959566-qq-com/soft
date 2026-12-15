@@ -45,7 +45,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
-                    android:host="com.flectar.mail"
+                    android:host="com.flectar.mail.lite"
                     android:scheme="msauth" />
             </intent-filter>
         </activity>
