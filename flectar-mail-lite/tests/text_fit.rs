@@ -53,7 +53,7 @@ const WINDOWS: [(&str, u32, u32); 2] = [("desktop", 1320, 800), ("phone", 390, 8
 // Catalogs the bundled font covers, at the fallback and the largest size;
 // their longer strings mostly test widths. Russian and Chinese text falls
 // back to system fonts, which differ between machines.
-const TRANSLATIONS: [&str; 4] = ["de", "es", "fr", "tr"];
+const TRANSLATIONS: [&str; 1] = ["zh_Hans"]; // Lite: en + zh_Hans only
 // Measured sizes are rounded up to whole logical pixels.
 const TOLERANCE: f32 = 0.5;
 // Line boxes leave room above capitals and below descenders, so stacked
