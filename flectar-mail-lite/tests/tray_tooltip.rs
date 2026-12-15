@@ -48,9 +48,15 @@ fn the_tooltip_says_the_count_under_the_name() {
     let tray = TrayHarness::new().unwrap();
     assert_eq!(tray.get_shown_tooltip(), "Flectar Mail Lite");
     tray.set_count(3);
-    assert_eq!(tray.get_shown_tooltip(), "Flectar Mail Lite\n3 unread messages");
+    assert_eq!(
+        tray.get_shown_tooltip(),
+        "Flectar Mail Lite\n3 unread messages"
+    );
     tray.set_count(1);
-    assert_eq!(tray.get_shown_tooltip(), "Flectar Mail Lite\n1 unread message");
+    assert_eq!(
+        tray.get_shown_tooltip(),
+        "Flectar Mail Lite\n1 unread message"
+    );
     tray.set_count(0);
     assert_eq!(tray.get_shown_tooltip(), "Flectar Mail Lite");
     // The count is of conversations where the mail list shows those.
