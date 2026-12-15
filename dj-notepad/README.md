@@ -2,7 +2,7 @@
 
 Windows 单文件记事本，单个 exe 运行，不用安装。笔记数据压缩保存在 exe 本体里，拷贝这一个文件就带走全部笔记。
 
-当前版本：**V1.2**，下载见 [Releases](https://github.com/djbadboy-56959566-qq-com/soft/releases/tag/dj-notepad-v1.2)。
+当前版本：**V1.3**，下载见 [Releases](https://github.com/djbadboy-56959566-qq-com/soft/releases/tag/dj-notepad-v1.3)。
 
 联系方式 TG: [@djkyc](https://t.me/djkyc)
 
@@ -14,7 +14,7 @@ Windows 单文件记事本，单个 exe 运行，不用安装。笔记数据压�
 - 编码切换：UTF-8 / GBK / UTF-16 LE / UTF-16 BE，导入文件自动识别编码
 - 跨标签搜索（Ctrl+Shift+F），当前标签查找 / 替换（Ctrl+F / Ctrl+H）
 - 导出 TXT / PDF 两种格式（Ctrl+Shift+S）
-- 备份数据 / 恢复数据（.djbak，LZMS 最大压缩）
+- 备份数据 / 恢复数据（.djbak，LZMS 最大压缩；兼容导入悟空记事本 .wkbak 备份）
 - 标签密码与全局密码保护（PBKDF2 + ChaCha20 + HMAC 真加密，密码忘记无法恢复）
 - 在线更新：帮助菜单「检查更新」，自动下载、校验 SHA256、保留笔记数据替换并重启
 - 关闭窗口 / 关机时自动保存
@@ -24,8 +24,8 @@ Windows 单文件记事本，单个 exe 运行，不用安装。笔记数据压�
 程序默认读取本仓库的 `dj-notepad/update/version.txt`：
 
 ```
-1.2
-https://github.com/djbadboy-56959566-qq-com/soft/releases/download/dj-notepad-v1.2/DjNotepad.exe
+1.3
+https://github.com/djbadboy-56959566-qq-com/soft/releases/download/dj-notepad-v1.3/DjNotepad.exe
 <exe 的 SHA256>
 ```
 
