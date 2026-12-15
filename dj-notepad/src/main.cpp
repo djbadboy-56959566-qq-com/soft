@@ -1,4 +1,4 @@
-// Dj记事本 V1.5.1 - native Win32, single exe
+// Dj记事本 V1.5.2 - native Win32, single exe
 // Features: tabs, categories, encoding switch, cross-tab search,
 // tab & global password protection, code highlighting, line numbers.
 #define WIN32_LEAN_AND_MEAN
@@ -270,9 +270,10 @@ static bool g_hasGlobalPassword = false;
 static bool g_dirty = false;
 static std::vector<Tab> g_closedTabs;  // recently closed, for restore
 static bool g_dark = false;
-static int g_accent = 0;  // 0 orange-red 1 blue 2 teal 3 purple 4 pink
+static int g_accent = 0;  // 0 teal 1 orange-red 2 blue 3 purple 4 pink
+static RECT g_dotHits[6] = {};
 static COLORREF AccentColor() {
-    static const COLORREF c[] = {RGB(232,93,4), RGB(37,99,235), RGB(13,148,136),
+    static const COLORREF c[] = {RGB(8,145,178), RGB(249,115,22), RGB(37,99,235),
                                  RGB(124,58,237), RGB(219,39,119)};
     return c[std::max(0, std::min(4, g_accent))];
 }
@@ -605,7 +606,7 @@ static void DefaultTabs() {
     g_tabs.clear(); g_categories = {L"工作", L"代码", L"生活"};
     Tab t; t.title = L"欢迎"; t.category = L"";
     t.content =
-        L"Dj记事本 V1.5.1\r\n"
+        L"Dj记事本 V1.5.2\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -809,8 +810,8 @@ static int EditorLineCount() {
 }
 static void UpdateTitleStatus() {
     Tab* t = Cur();
-    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.1")
-                           : L"Dj记事本 V1.5.1";
+    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.2")
+                           : L"Dj记事本 V1.5.2";
     SetWindowTextW(g_hwnd, title.c_str());
     InvalidateRect(g_hwnd, &g_statusRect, FALSE);
 }
@@ -863,7 +864,7 @@ static void PaintTabBar(HDC hdc) {
     g_btnPlus = {rc.right - plusW, rc.top, rc.right, rc.bottom - S(6)};
     g_btnNext = {g_btnPlus.left - gap - btnW, rc.top, g_btnPlus.left - gap, rc.bottom};
     g_btnPrev = {g_btnNext.left - btnW, rc.top, g_btnNext.left, rc.bottom};
-    int availRight = g_btnPrev.left - S(4);
+    int availRight = g_btnPrev.left - S(150);
     auto vis = VisibleTabs();
     // clamp scroll
     HFONT oldFont = (HFONT)SelectObject(hdc, g_fontTab);
@@ -885,7 +886,7 @@ static void PaintTabBar(HDC hdc) {
                 RECT pill = {clip.left + S(2), clip.top + S(4),
                              clip.right - S(2), clip.bottom - S(4)};
                 COLORREF fill = active ? (g_dark ? RGB(30,30,30) : RGB(255,255,255))
-                                       : (g_dark ? RGB(45,45,48) : RGB(229,231,235));
+                                       : (g_dark ? RGB(45,45,48) : RGB(232,228,233));
                 HBRUSH b = CreateSolidBrush(fill);
                 HPEN pp = CreatePen(PS_SOLID, 1, g_dark ? RGB(60,60,64) : RGB(209,213,219));
                 HBRUSH ob = (HBRUSH)SelectObject(hdc, b);
@@ -924,6 +925,33 @@ static void PaintTabBar(HDC hdc) {
                                   : (g_dark ? RGB(110,110,110) : RGB(170,170,170)));
         DrawTextW(hdc, glyph, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     };
+    // theme color dots (5 accents + dark toggle), like the mockup
+    {
+        static const COLORREF dots[] = {RGB(8,145,178), RGB(249,115,22), RGB(37,99,235),
+                                        RGB(124,58,237), RGB(219,39,119), RGB(17,24,39)};
+        int cy = (rc.top + rc.bottom) / 2;
+        int x0 = g_btnPrev.left - S(142);
+        for (int i = 0; i < 6; i++) {
+            int cx = x0 + i * S(23);
+            int r = S(8);
+            g_dotHits[i] = {cx - r - S(3), cy - r - S(3), cx + r + S(3), cy + r + S(3)};
+            HBRUSH db = CreateSolidBrush(dots[i]);
+            HPEN dp = CreatePen(PS_SOLID, 1, dots[i]);
+            HBRUSH ob = (HBRUSH)SelectObject(hdc, db);
+            HPEN op = (HPEN)SelectObject(hdc, dp);
+            Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
+            SelectObject(hdc, ob); SelectObject(hdc, op);
+            DeleteObject(db); DeleteObject(dp);
+            bool sel = (i < 5 && g_accent == i && !g_dark) || (i == 5 && g_dark);
+            if (sel) {
+                HPEN rp = CreatePen(PS_SOLID, std::max(2, S(2)), dots[i]);
+                HPEN op2 = (HPEN)SelectObject(hdc, rp);
+                HBRUSH ob2 = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                Ellipse(hdc, cx - r - S(4), cy - r - S(4), cx + r + S(4), cy + r + S(4));
+                SelectObject(hdc, ob2); SelectObject(hdc, op2); DeleteObject(rp);
+            }
+        }
+    }
     drawBtn(g_btnPrev, L"◀", g_tabScroll > 0);
     drawBtn(g_btnNext, L"▶", g_tabScroll < total - avail);
     drawBtn(g_btnPlus, L"+", true);
@@ -973,14 +1001,21 @@ static void PaintStatus(HDC hdc) {
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, RGB(255, 255, 255));
     Tab* t = Cur();
-    std::wstring left = L"代码高亮 | 编辑模式";
-    if (!g_filter.empty()) left += L" | 分类：" + g_filter;
-    if (t && !t->category.empty()) left += L" | 当前分类：" + t->category;
+    long caret = 0;
+    SendMessageW(g_editor, EM_GETSEL, (WPARAM)&caret, 0);
+    long ln = (long)SendMessageW(g_editor, EM_LINEFROMCHAR, caret, 0);
+    long li = (long)SendMessageW(g_editor, EM_LINEINDEX, ln, 0);
+    wchar_t leftBuf[256];
+    wsprintfW(leftBuf, L"行 %ld, 列 %ld  |  %s  |  %s%s",
+              ln + 1, caret - li + 1, t ? EncName(t->encoding) : L"UTF-8",
+              t && !t->category.empty() ? (L"分类 " + t->category).c_str() : L"编辑模式",
+              g_filter.empty() ? L"" : (L"  |  筛选 " + g_filter).c_str());
+    std::wstring left = leftBuf;
     RECT lr = {rc.left + S(8), rc.top, rc.right - S(220), rc.bottom};
     DrawTextW(hdc, left.c_str(), -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     int lines = (t && t->unlocked) ? EditorLineCount() : 0;
     wchar_t right[96];
-    wsprintfW(right, L"%s | %d 行", t ? EncName(t->encoding) : L"UTF-8", lines);
+    wsprintfW(right, L"%d 行  |  %s", lines, g_dirty ? L"● 未保存" : L"✓ 已保存");
     RECT rr = {rc.right - S(210), rc.top + 1, rc.right - S(4), rc.bottom - S(2)};
     RECT tr = {rr.left + S(10), rr.top, rr.right - S(6), rr.bottom};
     DrawTextW(hdc, right, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -1543,7 +1578,7 @@ static void RebuildMenu() {
     AppendMenuW(theme, MF_STRING | (g_dark ? MF_CHECKED : 0), ID_THEME_DARK, L"深色");
     AppendMenuW(theme, MF_SEPARATOR, 0, nullptr);
     {
-        const wchar_t* names[] = {L"主色：橙红", L"主色：蓝", L"主色：青",
+        const wchar_t* names[] = {L"主色：青", L"主色：橙红", L"主色：蓝",
                                   L"主色：紫", L"主色：粉"};
         for (int i = 0; i < 5; i++)
             AppendMenuW(theme, MF_STRING | (g_accent == i ? MF_CHECKED : 0),
@@ -2118,7 +2153,7 @@ static bool VerifyPasswordDialog(const std::wstring& title, const std::wstring& 
 }
 
 // ---- online update ----
-#define APP_VERSION_A "1.5.1"
+#define APP_VERSION_A "1.5.2"
 static bool g_updating = false;
 static void SpawnCleanup();
 static void ShowAbout();
@@ -2296,7 +2331,7 @@ static LRESULT CALLBACK AboutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static void ShowAbout() {
     int w = S(460), h = S(320);
     RECT pr; GetWindowRect(g_hwnd, &pr);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.1",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.2",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         pr.left + ((pr.right-pr.left)-w)/2, pr.top + ((pr.bottom-pr.top)-h)/2, w, h,
         g_hwnd, nullptr, g_inst, nullptr);
@@ -2307,7 +2342,7 @@ static void ShowAbout() {
         SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
         return c;
     };
-    mkCtl(L"STATIC", L"Dj记事本 V1.5.1", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
+    mkCtl(L"STATIC", L"Dj记事本 V1.5.2", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
     mkCtl(L"STATIC",
           L"支持代码编辑高亮、编码切换、跨标签搜索，\r\n"
           L"以及标签与全局密码保护。\r\n\r\n"
@@ -2583,6 +2618,13 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(g_editor, EM_AUTOURLDETECT, TRUE, 0);
             SendMessageW(g_editor, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(S(8), S(8)));
             SendMessageW(g_editor, EM_SETLIMITTEXT, 0, 0x7FFFFFFF);
+            {
+                PARAFORMAT2 pf{}; pf.cbSize = sizeof(pf);
+                pf.dwMask = PFM_LINESPACING;
+                pf.bLineSpacingRule = 5;  // multiple
+                pf.dyLineSpacing = 30;    // 1.25x (20 = single)
+                SendMessageW(g_editor, EM_SETPARAFORMAT, 0, (LPARAM)&pf);
+            }
             g_editorOldProc = (WNDPROC)SetWindowLongPtrW(g_editor, GWLP_WNDPROC, (LONG_PTR)EditorSubProc);
             g_unlockBtn = CreateWindowExW(0, L"BUTTON", L"🔓 输入密码解锁",
                 WS_CHILD | BS_PUSHBUTTON, 0, 0, 180, 40, hwnd, (HMENU)ID_UNLOCK_BTN, g_inst, nullptr);
@@ -2643,6 +2685,14 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_ERASEBKGND: return 1;
         case WM_LBUTTONDOWN: {
             POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            for (int i = 0; i < 6; i++) {
+                if (PtInRect(&g_dotHits[i], pt)) {
+                    if (i < 5) { g_accent = i; g_dark = false; }
+                    else g_dark = !g_dark;
+                    ApplyTheme();
+                    return 0;
+                }
+            }
             if (PtInRect(&g_btnPlus, pt)) { NewTab(); return 0; }
             if (PtInRect(&g_btnPrev, pt)) { g_tabScroll -= S(160); InvalidateRect(hwnd, &g_tabBarRect, FALSE); return 0; }
             if (PtInRect(&g_btnNext, pt)) { g_tabScroll += S(160); InvalidateRect(hwnd, &g_tabBarRect, FALSE); return 0; }
@@ -2782,7 +2832,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         bool unlocked = false;
         while (!unlocked) {
             std::wstring pw;
-            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.1",
+            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.2",
                     L"记事本已设置全局密码，请输入密码：", L"", true, false, pw)) {
                 return 0;
             }
@@ -2807,7 +2857,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
     int w = S(1100), h = S(760);
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.1",
+    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.2",
         WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, showCmd);
