@@ -145,6 +145,7 @@ jobs:
         if: github.ref_type != 'tag'
         with:
           cache-on-failure: true
+          workspaces: flectar-mail-lite
           key: flectar-mail-lite-linux-${{ matrix.arch }}
           # Every pull request can restore caches saved on main. Caches saved by
           # pull requests or tags only serve those, and they push main's out of
@@ -236,6 +237,7 @@ jobs:
         if: github.ref_type != 'tag'
         with:
           cache-on-failure: true
+          workspaces: flectar-mail-lite
           key: flectar-mail-lite-windows-${{ matrix.arch }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -339,6 +341,7 @@ jobs:
         if: github.ref_type != 'tag'
         with:
           cache-on-failure: true
+          workspaces: flectar-mail-lite
           key: flectar-mail-lite-macos-${{ matrix.architecture }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -353,7 +356,7 @@ jobs:
         run: |
           mkdir -p target/macos
           if ./scripts/package-macos.sh \
-            flectar-mail-lite/target/release/flectar-mail target/macos \
+            target/release/flectar-mail target/macos \
             "${{ matrix.architecture }}" 2>&1 | tee target/macos/package.log; then
             exit 0
           fi
@@ -504,6 +507,7 @@ jobs:
         if: github.ref_type != 'tag'
         with:
           cache-on-failure: true
+          workspaces: flectar-mail-lite
           key: flectar-mail-lite-ios-arm64
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
