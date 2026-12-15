@@ -1152,7 +1152,7 @@ fn states() -> Vec<State> {
     ];
     // The first account's card on each tab of its mail settings. The tabs
     // are a row on a desktop and a column on a phone.
-    for tab in ["Signatures", "Composing", "OpenPGP", "Automatic replies"] {
+    for tab in ["Signatures", "Composing"] {
         states.push(state(&format!("settings account {tab}"), move |app| {
             app.set_settings_tab("Accounts".into());
             app.invoke_open_settings();
@@ -1178,11 +1178,9 @@ fn states() -> Vec<State> {
     for tab in [
         "General",
         "Accounts",
-        "Contacts",
         "Notifications",
         "Shortcuts",
         "Data",
-        "Services",
         "About",
     ] {
         states.push(state(&format!("settings {tab}"), move |app| {

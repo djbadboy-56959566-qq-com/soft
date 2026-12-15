@@ -268,16 +268,17 @@ fn settings_replaces_the_screen_it_opens_from() {
     drag(&app, centre(&labelled(&app, "Message list width")), 60.0);
     assert!(app.get_workspace_list_pane_width() > width);
 
-    // Settings opened from the calendar goes back to the calendar, and
-    // another rail button leaves Settings for its own screen.
-    app.set_active_view("calendar".into());
+    // Settings opened from mail goes back to mail, and another rail
+    // button leaves Settings for its own screen. (Lite hides the
+    // calendar/contacts/files rail buttons.)
+    app.set_active_view("mail".into());
     app.invoke_open_settings();
     app.invoke_close_settings();
-    assert_eq!(app.get_active_view(), "calendar");
+    assert_eq!(app.get_active_view(), "mail");
     app.invoke_open_settings();
     draw();
-    click(&app, centre(&rail(&app, "Contacts")));
-    assert_eq!(app.get_active_view(), "contacts");
+    click(&app, centre(&rail(&app, "Mail")));
+    assert_eq!(app.get_active_view(), "mail");
     app.hide().unwrap();
 }
 
