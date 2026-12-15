@@ -10,7 +10,7 @@ if ! command -v zig >/dev/null 2>&1; then
   tar -xf /tmp/zig.tar.xz -C /tmp
   export PATH="/tmp/zig-x86_64-linux-0.14.1:$PATH"
 fi
-LIBS="-lcomctl32 -lgdi32 -luser32 -lkernel32 -ladvapi32 -lbcrypt -lshell32 -lole32 -lcomdlg32 -lcabinet -lwininet"
+LIBS="-lcomctl32 -lgdi32 -luser32 -lkernel32 -ladvapi32 -lbcrypt -lshell32 -lole32 -lcomdlg32 -lcabinet -lwininet -lgdiplus"
 zig c++ -target x86_64-windows-gnu -O2 -s -std=c++17 -municode -DUNICODE -D_UNICODE \
   src/main.cpp src/app.rc -o DjNotepad.exe -Wl,--subsystem,windows $LIBS
 zig c++ -target x86_64-windows-gnu -O2 -s -std=c++17 -municode -DUNICODE -D_UNICODE -DDJ_VARIANT_B \

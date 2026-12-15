@@ -1,4 +1,4 @@
-// Dj记事本 V1.5.3 - native Win32, single exe
+// Dj记事本 V1.5.4 - native Win32, single exe
 // Features: tabs, categories, encoding switch, cross-tab search,
 // tab & global password protection, code highlighting, line numbers.
 #define WIN32_LEAN_AND_MEAN
@@ -23,6 +23,7 @@
 #include <bcrypt.h>
 #include <compressapi.h>
 #include <wininet.h>
+#include <gdiplus.h>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -618,7 +619,7 @@ static void DefaultTabs() {
     g_tabs.clear(); g_categories = {L"工作", L"代码", L"生活"};
     Tab t; t.title = L"欢迎"; t.category = L"";
     t.content =
-        L"Dj记事本 V1.5.3\r\n"
+        L"Dj记事本 V1.5.4\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -822,8 +823,8 @@ static int EditorLineCount() {
 }
 static void UpdateTitleStatus() {
     Tab* t = Cur();
-    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.3" APP_SUFFIX)
-                           : L"Dj记事本 V1.5.3" APP_SUFFIX;
+    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.4" APP_SUFFIX)
+                           : L"Dj记事本 V1.5.4" APP_SUFFIX;
     SetWindowTextW(g_hwnd, title.c_str());
     InvalidateRect(g_hwnd, &g_statusRect, FALSE);
 }
@@ -897,15 +898,39 @@ static void PaintTabBar(HDC hdc) {
             {
                 RECT pill = {clip.left + S(2), clip.top + S(4),
                              clip.right - S(2), clip.bottom - S(4)};
-                COLORREF fill = active ? (g_dark ? RGB(30,30,30) : RGB(255,255,255))
-                                       : (g_dark ? RGB(45,45,48) : RGB(232,228,233));
-                HBRUSH b = CreateSolidBrush(fill);
-                HPEN pp = CreatePen(PS_SOLID, 1, g_dark ? RGB(60,60,64) : RGB(209,213,219));
-                HBRUSH ob = (HBRUSH)SelectObject(hdc, b);
-                HPEN op2 = (HPEN)SelectObject(hdc, pp);
-                RoundRect(hdc, pill.left, pill.top, pill.right, pill.bottom, S(14), S(14));
-                SelectObject(hdc, ob); SelectObject(hdc, op2);
-                DeleteObject(b); DeleteObject(pp);
+                {
+                    using namespace Gdiplus;
+                    Graphics g(hdc);
+                    g.SetSmoothingMode(SmoothingModeAntiAlias);
+                    auto path = [&](RectF r, float rad) {
+                        GraphicsPath* gp = new GraphicsPath();
+                        gp->AddArc(r.X, r.Y, rad, rad, 180, 90);
+                        gp->AddArc(r.X + r.Width - rad, r.Y, rad, rad, 270, 90);
+                        gp->AddArc(r.X + r.Width - rad, r.Y + r.Height - rad, rad, rad, 0, 90);
+                        gp->AddArc(r.X, r.Y + r.Height - rad, rad, rad, 90, 90);
+                        gp->CloseFigure();
+                        return gp;
+                    };
+                    RectF pr((REAL)pill.left, (REAL)pill.top,
+                             (REAL)(pill.right - pill.left), (REAL)(pill.bottom - pill.top));
+                    // soft drop shadow (two offset layers)
+                    for (int i = 2; i >= 1; i--) {
+                        RectF sr = pr; sr.Y += i * 1.5f; sr.X += i * 0.5f;
+                        GraphicsPath* sp = path(sr, (REAL)S(14));
+                        SolidBrush sb(Color(g_dark ? 60 : 28, 0, 0, 0));
+                        g.FillPath(&sb, sp); delete sp;
+                    }
+                    GraphicsPath* gp = path(pr, (REAL)S(14));
+                    Color top = active ? (g_dark ? Color(55,55,58) : Color(255,255,255))
+                                       : (g_dark ? Color(58,58,62) : Color(246,244,248));
+                    Color bot = active ? (g_dark ? Color(38,38,40) : Color(243,244,246))
+                                       : (g_dark ? Color(42,42,46) : Color(222,218,228));
+                    LinearGradientBrush lb(pr, top, bot, LinearGradientModeVertical);
+                    g.FillPath(&lb, gp);
+                    Pen pen(g_dark ? Color(70,70,76) : Color(203,208,216), 1.0f);
+                    g.DrawPath(&pen, gp);
+                    delete gp;
+                }
                 if (active) {
                     HPEN ap = CreatePen(PS_SOLID, std::max(2, S(3)), AccentColor());
                     HPEN op3 = (HPEN)SelectObject(hdc, ap);
@@ -937,30 +962,46 @@ static void PaintTabBar(HDC hdc) {
                                   : (g_dark ? RGB(110,110,110) : RGB(170,170,170)));
         DrawTextW(hdc, glyph, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     };
-    // theme color dots (5 accents + dark toggle), like the mockup
+    // theme color dots (5 accents + dark toggle), anti-aliased via GDI+
     {
+        using namespace Gdiplus;
+        Graphics g(hdc);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
         static const COLORREF dots[] = {RGB(8,145,178), RGB(249,115,22), RGB(37,99,235),
                                         RGB(124,58,237), RGB(219,39,119), RGB(17,24,39)};
         int cy = (rc.top + rc.bottom) / 2;
         int x0 = g_btnPrev.left - S(142);
+        // white rounded container
+        {
+            RectF cr((REAL)(x0 - S(16)), (REAL)(cy - S(15)),
+                     (REAL)(5 * S(23) + S(32)), (REAL)S(30));
+            GraphicsPath gp;
+            float rad = (REAL)S(30);
+            gp.AddArc(cr.X, cr.Y, rad, rad, 180, 90);
+            gp.AddArc(cr.X + cr.Width - rad, cr.Y, rad, rad, 270, 90);
+            gp.AddArc(cr.X + cr.Width - rad, cr.Y + cr.Height - rad, rad, rad, 0, 90);
+            gp.AddArc(cr.X, cr.Y + cr.Height - rad, rad, rad, 90, 90);
+            gp.CloseFigure();
+            SolidBrush sb(g_dark ? Color(45,45,48) : Color(255,255,255));
+            g.FillPath(&sb, &gp);
+            Pen pen(g_dark ? Color(70,70,76) : Color(220,224,230), 1.0f);
+            g.DrawPath(&pen, &gp);
+        }
         for (int i = 0; i < 6; i++) {
             int cx = x0 + i * S(23);
             int r = S(8);
             g_dotHits[i] = {cx - r - S(3), cy - r - S(3), cx + r + S(3), cy + r + S(3)};
-            HBRUSH db = CreateSolidBrush(dots[i]);
-            HPEN dp = CreatePen(PS_SOLID, 1, dots[i]);
-            HBRUSH ob = (HBRUSH)SelectObject(hdc, db);
-            HPEN op = (HPEN)SelectObject(hdc, dp);
-            Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
-            SelectObject(hdc, ob); SelectObject(hdc, op);
-            DeleteObject(db); DeleteObject(dp);
+            Color c(GetRValue(dots[i]), GetGValue(dots[i]), GetBValue(dots[i]));
+            SolidBrush db(c);
+            g.FillEllipse(&db, cx - r, cy - r, r * 2, r * 2);
+            // glossy highlight
+            SolidBrush hb(Color(90, 255, 255, 255));
+            g.FillEllipse(&hb, cx - r / 2, cy - r + 2, r, r / 2 + 2);
             bool sel = (i < 5 && g_accent == i && !g_dark) || (i == 5 && g_dark);
             if (sel) {
-                HPEN rp = CreatePen(PS_SOLID, std::max(2, S(2)), dots[i]);
-                HPEN op2 = (HPEN)SelectObject(hdc, rp);
-                HBRUSH ob2 = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
-                Ellipse(hdc, cx - r - S(4), cy - r - S(4), cx + r + S(4), cy + r + S(4));
-                SelectObject(hdc, ob2); SelectObject(hdc, op2); DeleteObject(rp);
+                Pen rp(c, 2.0f);
+                g.DrawEllipse(&rp, cx - r - S(4), cy - r - S(4),
+                              (r + S(4)) * 2, (r + S(4)) * 2);
             }
         }
     }
@@ -2180,7 +2221,7 @@ static bool VerifyPasswordDialog(const std::wstring& title, const std::wstring& 
 }
 
 // ---- online update ----
-#define APP_VERSION_A "1.5.3"
+#define APP_VERSION_A "1.5.4"
 static bool g_updating = false;
 static void SpawnCleanup();
 static void ShowAbout();
@@ -2359,7 +2400,7 @@ static LRESULT CALLBACK AboutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static void ShowAbout() {
     int w = S(460), h = S(320);
     RECT pr; GetWindowRect(g_hwnd, &pr);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.3",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.4",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         pr.left + ((pr.right-pr.left)-w)/2, pr.top + ((pr.bottom-pr.top)-h)/2, w, h,
         g_hwnd, nullptr, g_inst, nullptr);
@@ -2370,7 +2411,7 @@ static void ShowAbout() {
         SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
         return c;
     };
-    mkCtl(L"STATIC", L"Dj记事本 V1.5.3", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
+    mkCtl(L"STATIC", L"Dj记事本 V1.5.4", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
     mkCtl(L"STATIC",
           L"支持代码编辑高亮、编码切换、跨标签搜索，\r\n"
           L"以及标签与全局密码保护。\r\n\r\n"
@@ -2807,6 +2848,11 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 #ifndef WKN_TEST
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
     g_inst = inst;
+    {
+        Gdiplus::GdiplusStartupInput gsi;
+        ULONG_PTR gdiToken = 0;
+        Gdiplus::GdiplusStartup(&gdiToken, &gsi, nullptr);
+    }
     if (cmdLine && wcsstr(cmdLine, L"--wkn-cleanup")) {
         // delete the previous instance's renamed image once it has exited
         const wchar_t* q1 = wcschr(cmdLine, L'"');
@@ -2860,7 +2906,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         bool unlocked = false;
         while (!unlocked) {
             std::wstring pw;
-            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.3",
+            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.4",
                     L"记事本已设置全局密码，请输入密码：", L"", true, false, pw)) {
                 return 0;
             }
@@ -2885,7 +2931,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
     int w = S(1100), h = S(760);
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.3",
+    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.4",
         WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, showCmd);
