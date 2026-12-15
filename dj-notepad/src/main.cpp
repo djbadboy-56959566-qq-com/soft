@@ -1,4 +1,4 @@
-// Dj记事本 V1.4.3 - native Win32, single exe
+// Dj记事本 V1.5 - native Win32, single exe
 // Features: tabs, categories, encoding switch, cross-tab search,
 // tab & global password protection, code highlighting, line numbers.
 #define WIN32_LEAN_AND_MEAN
@@ -269,6 +269,13 @@ static std::wstring g_globalPassword; // empty = none; in memory only
 static bool g_hasGlobalPassword = false;
 static bool g_dirty = false;
 static std::vector<Tab> g_closedTabs;  // recently closed, for restore
+static bool g_dark = false;
+static int g_accent = 0;  // 0 orange-red 1 blue 2 teal 3 purple 4 pink
+static COLORREF AccentColor() {
+    static const COLORREF c[] = {RGB(232,93,4), RGB(37,99,235), RGB(13,148,136),
+                                 RGB(124,58,237), RGB(219,39,119)};
+    return c[std::max(0, std::min(4, g_accent))];
+}
 
 // length-prefixed serialization
 static void PutField(std::string& out, const std::string& v) {
@@ -303,6 +310,8 @@ static std::string SerializeInner() {
     }
     PutField(out, std::to_string(g_current));
     PutField(out, WToU8(g_updateUrl));
+    PutField(out, g_dark ? "1" : "0");
+    PutField(out, std::to_string(g_accent));
     return out;
 }
 static bool DeserializeInner(const std::string& in) {
@@ -331,6 +340,8 @@ static bool DeserializeInner(const std::string& in) {
     int cur = 0;
     if (GetField(in, pos, v)) cur = atoi(v.c_str());
     if (GetField(in, pos, v) && !v.empty()) g_updateUrl = U8ToW(v);
+    if (GetField(in, pos, v)) g_dark = (v == "1");
+    if (GetField(in, pos, v)) g_accent = std::max(0, std::min(4, atoi(v.c_str())));
     g_categories = std::move(cats);
     g_tabs = std::move(tabs);
     g_current = g_tabs.empty() ? 0 : std::max(0, std::min(cur, (int)g_tabs.size() - 1));
@@ -594,7 +605,7 @@ static void DefaultTabs() {
     g_tabs.clear(); g_categories = {L"工作", L"代码", L"生活"};
     Tab t; t.title = L"欢迎"; t.category = L"";
     t.content =
-        L"Dj记事本 V1.4.3\r\n"
+        L"Dj记事本 V1.5\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -652,6 +663,7 @@ enum Cmd {
     ID_SEC_TAB_LOCK, ID_SEC_TAB_UNLOCK, ID_SEC_LOCK_ALL,
     ID_ABOUT, ID_UNLOCK_BTN, ID_BACKUP, ID_RESTORE, ID_CHECK_UPDATE, ID_SET_UPDATE_URL,
     ID_PIN_TAB, ID_RESTORE_CLOSED, ID_EXPORT_ALL, ID_SET_REMIND,
+    ID_THEME_LIGHT, ID_THEME_DARK, ID_ACCENT_BASE = 1200,
     ID_CAT_FILTER_BASE = 1000,   // + category index
     ID_CAT_ASSIGN_BASE = 1100,   // + category index
 };
@@ -676,7 +688,7 @@ static void MakeFonts() {
     HFONT old;
     old = g_fontUI;     g_fontUI = mk(L"Microsoft YaHei", 10, false); if (old) DeleteObject(old);
     old = g_fontTab;    g_fontTab = mk(L"Microsoft YaHei", 13, false); if (old) DeleteObject(old);
-    old = g_fontEditor; g_fontEditor = mk(L"Consolas", 11, false); if (old) DeleteObject(old);
+    old = g_fontEditor; g_fontEditor = mk(L"Cascadia Code", 11, false); if (old) DeleteObject(old);
     old = g_fontStatus; g_fontStatus = mk(L"Microsoft YaHei", 11, false); if (old) DeleteObject(old);
     old = g_fontGutter; g_fontGutter = mk(L"Consolas", 10, false); if (old) DeleteObject(old);
 }
@@ -745,9 +757,11 @@ static void ApplyHighlight() {
         cf.dwEffects = bold ? CFE_BOLD : 0;
         SendMessageW(g_editor, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
     };
-    const COLORREF base = RGB(172, 43, 37), kwc = RGB(20, 100, 180),
-                   numc = RGB(20, 100, 180), strc = RGB(150, 45, 95),
-                   comc = RGB(110, 130, 90);
+    const COLORREF base = g_dark ? RGB(212,212,212) : RGB(31,35,40),
+                   kwc  = g_dark ? RGB(86,156,214) : RGB(207,34,46),
+                   numc = g_dark ? RGB(181,206,168) : RGB(5,80,174),
+                   strc = g_dark ? RGB(206,145,120) : RGB(10,48,105),
+                   comc = g_dark ? RGB(106,153,85) : RGB(110,119,129);
     setFmt(0, (long)text.size(), base, false);
     size_t i = 0, n = text.size();
     auto isWord = [](wchar_t c) { return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || c == L'_' || c == L'$'; };
@@ -795,8 +809,8 @@ static int EditorLineCount() {
 }
 static void UpdateTitleStatus() {
     Tab* t = Cur();
-    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.4.3")
-                           : L"Dj记事本 V1.4.3";
+    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5")
+                           : L"Dj记事本 V1.5";
     SetWindowTextW(g_hwnd, title.c_str());
     InvalidateRect(g_hwnd, &g_statusRect, FALSE);
 }
@@ -843,7 +857,7 @@ static int TabWidth(HDC hdc, const std::wstring& title) {
 }
 static void PaintTabBar(HDC hdc) {
     RECT rc = g_tabBarRect;
-    HBRUSH bg = CreateSolidBrush(RGB(245, 239, 227));
+    HBRUSH bg = CreateSolidBrush(g_dark ? RGB(37,37,38) : RGB(243,244,246));
     FillRect(hdc, &rc, bg); DeleteObject(bg);
     int btnW = S(26), plusW = S(34), gap = S(10);
     g_btnPlus = {rc.right - plusW, rc.top, rc.right, rc.bottom - S(6)};
@@ -868,38 +882,28 @@ static void PaintTabBar(HDC hdc) {
             RECT clip = tr; clip.right = std::min((long)clip.right, (long)availRight);
             bool active = (idx == g_current);
             {
-                // shadow under tab
-                RECT sh = clip; sh.top += S(3); sh.left += S(2); sh.right += S(2);
-                HBRUSH sb = CreateSolidBrush(RGB(205, 195, 175));
-                FillRect(hdc, &sh, sb); DeleteObject(sb);
-                // vertical gradient body
-                COLORREF top = active ? RGB(255, 252, 240) : RGB(248, 243, 232);
-                COLORREF bot = active ? RGB(255, 238, 200) : RGB(228, 218, 198);
-                int hh = std::max(1, (int)(clip.bottom - clip.top));
-                for (int yy = 0; yy < hh; yy++) {
-                    int r = GetRValue(top) + (GetRValue(bot) - GetRValue(top)) * yy / hh;
-                    int g = GetGValue(top) + (GetGValue(bot) - GetGValue(top)) * yy / hh;
-                    int bb = GetBValue(top) + (GetBValue(bot) - GetBValue(top)) * yy / hh;
-                    HPEN gp = CreatePen(PS_SOLID, 1, RGB(r, g, bb));
-                    HPEN op = (HPEN)SelectObject(hdc, gp);
-                    MoveToEx(hdc, clip.left, clip.top + yy, nullptr);
-                    LineTo(hdc, clip.right, clip.top + yy);
-                    SelectObject(hdc, op); DeleteObject(gp);
+                RECT pill = {clip.left + S(2), clip.top + S(4),
+                             clip.right - S(2), clip.bottom - S(4)};
+                COLORREF fill = active ? (g_dark ? RGB(30,30,30) : RGB(255,255,255))
+                                       : (g_dark ? RGB(45,45,48) : RGB(229,231,235));
+                HBRUSH b = CreateSolidBrush(fill);
+                HPEN pp = CreatePen(PS_SOLID, 1, g_dark ? RGB(60,60,64) : RGB(209,213,219));
+                HBRUSH ob = (HBRUSH)SelectObject(hdc, b);
+                HPEN op2 = (HPEN)SelectObject(hdc, pp);
+                RoundRect(hdc, pill.left, pill.top, pill.right, pill.bottom, S(14), S(14));
+                SelectObject(hdc, ob); SelectObject(hdc, op2);
+                DeleteObject(b); DeleteObject(pp);
+                if (active) {
+                    HPEN ap = CreatePen(PS_SOLID, std::max(2, S(3)), AccentColor());
+                    HPEN op3 = (HPEN)SelectObject(hdc, ap);
+                    MoveToEx(hdc, pill.left + S(10), pill.bottom - S(3), nullptr);
+                    LineTo(hdc, pill.right - S(10), pill.bottom - S(3));
+                    SelectObject(hdc, op3); DeleteObject(ap);
                 }
-                // top highlight + active accent bar
-                HPEN hp = CreatePen(PS_SOLID, std::max(1, S(2)),
-                                    active ? RGB(214, 130, 20) : RGB(255, 255, 255));
-                HPEN op = (HPEN)SelectObject(hdc, hp);
-                MoveToEx(hdc, clip.left + 1, clip.top + 1, nullptr);
-                LineTo(hdc, clip.right - 1, clip.top + 1);
-                SelectObject(hdc, op); DeleteObject(hp);
             }
-            MoveToEx(hdc, clip.left, clip.bottom - 1, nullptr);
-            LineTo(hdc, clip.left, clip.top); LineTo(hdc, clip.right - 1, clip.top);
-            LineTo(hdc, clip.right - 1, clip.bottom - 1);
-            if (!active) LineTo(hdc, clip.left, clip.bottom - 1);
             SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, active ? RGB(138, 90, 0) : RGB(30, 30, 30));
+            SetTextColor(hdc, active ? (g_dark ? RGB(255,255,255) : RGB(17,24,39))
+                                     : (g_dark ? RGB(180,180,180) : RGB(75,85,99)));
             std::wstring label = TabLabel(g_tabs[idx]);
             DrawTextW(hdc, label.c_str(), -1, &clip, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             g_tabHits.push_back({idx, clip});
@@ -908,11 +912,16 @@ static void PaintTabBar(HDC hdc) {
     }
     // scroll buttons + plus
     auto drawBtn = [&](RECT r, const wchar_t* glyph, bool enabled) {
-        HBRUSH b = CreateSolidBrush(RGB(237, 230, 218));
-        FillRect(hdc, &r, b); DeleteObject(b);
-        FrameRect(hdc, &r, (HBRUSH)GetStockObject(GRAY_BRUSH));
+        HBRUSH b = CreateSolidBrush(g_dark ? RGB(45,45,48) : RGB(229,231,235));
+        HPEN bp = CreatePen(PS_SOLID, 1, g_dark ? RGB(60,60,64) : RGB(209,213,219));
+        HBRUSH ob = (HBRUSH)SelectObject(hdc, b);
+        HPEN op = (HPEN)SelectObject(hdc, bp);
+        RoundRect(hdc, r.left, r.top + S(4), r.right, r.bottom - S(4), S(10), S(10));
+        SelectObject(hdc, ob); SelectObject(hdc, op);
+        DeleteObject(b); DeleteObject(bp);
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, enabled ? RGB(30,30,30) : RGB(170,170,170));
+        SetTextColor(hdc, enabled ? (g_dark ? RGB(220,220,220) : RGB(55,65,81))
+                                  : (g_dark ? RGB(110,110,110) : RGB(170,170,170)));
         DrawTextW(hdc, glyph, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     };
     drawBtn(g_btnPrev, L"◀", g_tabScroll > 0);
@@ -923,7 +932,7 @@ static void PaintTabBar(HDC hdc) {
 }
 static void PaintGutter(HDC hdc) {
     RECT rc = g_gutterRect;
-    HBRUSH bg = CreateSolidBrush(RGB(255, 248, 231));
+    HBRUSH bg = CreateSolidBrush(g_dark ? RGB(30,30,30) : RGB(249,250,251));
     FillRect(hdc, &rc, bg); DeleteObject(bg);
     Tab* t = Cur();
     if (!t || !t->unlocked) return;
@@ -942,7 +951,7 @@ static void PaintGutter(HDC hdc) {
     int total = EditorLineCount();
     HFONT oldFont = (HFONT)SelectObject(hdc, g_fontGutter);
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(150, 130, 110));
+    SetTextColor(hdc, g_dark ? RGB(120,120,120) : RGB(156,163,175));
     int top = g_editorRect.top + y0;
     for (long line = first; line < total; line++) {
         int y = top + (int)(line - first) * lh;
@@ -955,14 +964,14 @@ static void PaintGutter(HDC hdc) {
 }
 static void PaintStatus(HDC hdc) {
     RECT rc = g_statusRect;
-    HBRUSH bg = CreateSolidBrush(RGB(245, 239, 227));
+    HBRUSH bg = CreateSolidBrush(AccentColor());
     FillRect(hdc, &rc, bg); DeleteObject(bg);
-    HPEN pen = CreatePen(PS_SOLID, 1, RGB(190, 180, 160));
+    HPEN pen = CreatePen(PS_SOLID, 1, AccentColor());
     HPEN oldPen = (HPEN)SelectObject(hdc, pen);
     MoveToEx(hdc, rc.left, rc.top, nullptr); LineTo(hdc, rc.right, rc.top);
     HFONT oldFont = (HFONT)SelectObject(hdc, g_fontStatus);
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(30, 30, 30));
+    SetTextColor(hdc, RGB(255, 255, 255));
     Tab* t = Cur();
     std::wstring left = L"代码高亮 | 编辑模式";
     if (!g_filter.empty()) left += L" | 分类：" + g_filter;
@@ -973,7 +982,6 @@ static void PaintStatus(HDC hdc) {
     wchar_t right[96];
     wsprintfW(right, L"%s | %d 行", t ? EncName(t->encoding) : L"UTF-8", lines);
     RECT rr = {rc.right - S(210), rc.top + 1, rc.right - S(4), rc.bottom - S(2)};
-    FrameRect(hdc, &rr, (HBRUSH)GetStockObject(GRAY_BRUSH));
     RECT tr = {rr.left + S(10), rr.top, rr.right - S(6), rr.bottom};
     DrawTextW(hdc, right, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     SelectObject(hdc, oldFont);
@@ -981,7 +989,7 @@ static void PaintStatus(HDC hdc) {
 }
 static void PaintMain(HDC hdc) {
     RECT rc; GetClientRect(g_hwnd, &rc);
-    HBRUSH bg = CreateSolidBrush(RGB(245, 239, 227));
+    HBRUSH bg = CreateSolidBrush(g_dark ? RGB(37,37,38) : RGB(243,244,246));
     FillRect(hdc, &rc, bg); DeleteObject(bg);
     PaintTabBar(hdc);
     // editor box border
@@ -1529,6 +1537,19 @@ static void RebuildMenu() {
         else AppendMenuW(sec, MF_STRING, ID_SEC_TAB_UNLOCK, L"解锁当前标签…");
     }
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)sec, L"安全(S)");
+
+    HMENU theme = CreatePopupMenu();
+    AppendMenuW(theme, MF_STRING | (!g_dark ? MF_CHECKED : 0), ID_THEME_LIGHT, L"浅色");
+    AppendMenuW(theme, MF_STRING | (g_dark ? MF_CHECKED : 0), ID_THEME_DARK, L"深色");
+    AppendMenuW(theme, MF_SEPARATOR, 0, nullptr);
+    {
+        const wchar_t* names[] = {L"主色：橙红", L"主色：蓝", L"主色：青",
+                                  L"主色：紫", L"主色：粉"};
+        for (int i = 0; i < 5; i++)
+            AppendMenuW(theme, MF_STRING | (g_accent == i ? MF_CHECKED : 0),
+                        ID_ACCENT_BASE + i, names[i]);
+    }
+    AppendMenuW(bar, MF_POPUP, (UINT_PTR)theme, L"主题(V)");
 
     HMENU help = CreatePopupMenu();
     AppendMenuW(help, MF_STRING, ID_CHECK_UPDATE, L"检查更新");
@@ -2097,7 +2118,7 @@ static bool VerifyPasswordDialog(const std::wstring& title, const std::wstring& 
 }
 
 // ---- online update ----
-#define APP_VERSION_A "1.4.3"
+#define APP_VERSION_A "1.5"
 static bool g_updating = false;
 static void SpawnCleanup();
 static void ShowAbout();
@@ -2275,7 +2296,7 @@ static LRESULT CALLBACK AboutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static void ShowAbout() {
     int w = S(460), h = S(320);
     RECT pr; GetWindowRect(g_hwnd, &pr);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.4.3",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         pr.left + ((pr.right-pr.left)-w)/2, pr.top + ((pr.bottom-pr.top)-h)/2, w, h,
         g_hwnd, nullptr, g_inst, nullptr);
@@ -2286,7 +2307,7 @@ static void ShowAbout() {
         SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
         return c;
     };
-    mkCtl(L"STATIC", L"Dj记事本 V1.4.3", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
+    mkCtl(L"STATIC", L"Dj记事本 V1.5", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
     mkCtl(L"STATIC",
           L"支持代码编辑高亮、编码切换、跨标签搜索，\r\n"
           L"以及标签与全局密码保护。\r\n\r\n"
@@ -2309,7 +2330,17 @@ static void ShowAbout() {
     if (g_aboutAction == 1) CheckUpdate();
 }
 
+static void ApplyTheme() {
+    SendMessageW(g_editor, EM_SETBKGNDCOLOR, 0, g_dark ? RGB(30,30,30) : RGB(255,255,255));
+    LoadCurrentIntoEditor();
+    RebuildMenu();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+    MarkDirty();
+}
 static void HandleCommand(int id) {
+    if (id >= ID_ACCENT_BASE && id < ID_ACCENT_BASE + 5) {
+        g_accent = id - ID_ACCENT_BASE; ApplyTheme(); return;
+    }
     Tab* cur = Cur();
     if (id >= ID_CAT_FILTER_BASE && id < ID_CAT_FILTER_BASE + 100) {
         int i = id - ID_CAT_FILTER_BASE;
@@ -2347,6 +2378,8 @@ static void HandleCommand(int id) {
         case ID_RESTORE_CLOSED: RestoreClosedTab(); break;
         case ID_PIN_TAB: TogglePinTab(g_current); break;
         case ID_SET_REMIND: SetRemindTab(g_current); break;
+        case ID_THEME_LIGHT: g_dark = false; ApplyTheme(); break;
+        case ID_THEME_DARK: g_dark = true; ApplyTheme(); break;
         case ID_BACKUP: DoBackup(); break;
         case ID_CHECK_UPDATE: CheckUpdate(); break;
         case ID_SET_UPDATE_URL: SetUpdateUrlDialog(); break;
@@ -2544,7 +2577,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL |
                 ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_NOHIDESEL,
                 0, 0, 100, 100, hwnd, (HMENU)1, g_inst, nullptr);
-            SendMessageW(g_editor, EM_SETBKGNDCOLOR, 0, RGB(255, 248, 231));
+            SendMessageW(g_editor, EM_SETBKGNDCOLOR, 0, g_dark ? RGB(30,30,30) : RGB(255,255,255));
             SendMessageW(g_editor, WM_SETFONT, (WPARAM)g_fontEditor, TRUE);
             SendMessageW(g_editor, EM_SETEVENTMASK, 0, ENM_CHANGE | ENM_SCROLL | ENM_LINK);
             SendMessageW(g_editor, EM_AUTOURLDETECT, TRUE, 0);
@@ -2749,7 +2782,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         bool unlocked = false;
         while (!unlocked) {
             std::wstring pw;
-            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.4.3",
+            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5",
                     L"记事本已设置全局密码，请输入密码：", L"", true, false, pw)) {
                 return 0;
             }
@@ -2774,7 +2807,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
     int w = S(1100), h = S(760);
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.4.3",
+    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5",
         WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, showCmd);
