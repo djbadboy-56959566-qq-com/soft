@@ -1,10 +1,15 @@
-// Dj记事本 V1.5.2 - native Win32, single exe
+// Dj记事本 V1.5.3 - native Win32, single exe
 // Features: tabs, categories, encoding switch, cross-tab search,
 // tab & global password protection, code highlighting, line numbers.
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
 #define NTDDI_VERSION 0x0A000000
 #define NOMINMAX
+#ifdef DJ_VARIANT_B
+#define APP_SUFFIX L" B版"
+#else
+#define APP_SUFFIX L" A版"
+#endif
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
@@ -264,7 +269,13 @@ static std::vector<Tab> g_tabs;
 static std::vector<std::wstring> g_categories;
 static int g_current = 0;
 static std::wstring g_filter;
-static std::wstring g_updateUrl = L"https://raw.githubusercontent.com/djbadboy-56959566-qq-com/soft/main/dj-notepad/update/version.txt";         // empty = 全部
+static std::wstring g_updateUrl = L"https://raw.githubusercontent.com/djbadboy-56959566-qq-com/soft/main/dj-notepad/update/"
+#ifdef DJ_VARIANT_B
+        L"version-b.txt"
+#else
+        L"version.txt"
+#endif
+        ;
 static std::wstring g_globalPassword; // empty = none; in memory only
 static bool g_hasGlobalPassword = false;
 static bool g_dirty = false;
@@ -546,8 +557,9 @@ static bool SaveDataInner() {
     image.append((const char*)&len, 8);
     // Windows locks the running exe against writing, but allows renaming it.
     // Write temp, rename current exe aside, rename temp into place.
+    if (g_exePath.empty()) g_exePath = ExePath();
     wchar_t tmpSuffix[64];
-    wsprintfW(tmpSuffix, L".tmp%lu", GetCurrentProcessId());
+    wsprintfW(tmpSuffix, L".tmp%lu_%lu", GetCurrentProcessId(), GetTickCount());
     std::wstring tmpPath = g_exePath + tmpSuffix;
     if (!WriteFileBytes(tmpPath, image)) {
         // exe dir not writable (e.g. Program Files): fall back to AppData
@@ -555,7 +567,7 @@ static bool SaveDataInner() {
         return SaveDataInner();
     }
     wchar_t suffix[64];
-    wsprintfW(suffix, L".old%lu", GetCurrentProcessId());
+    wsprintfW(suffix, L".old%lu_%lu", GetCurrentProcessId(), GetTickCount());
     std::wstring oldPath = g_exePath + suffix;
     DeleteFileW(oldPath.c_str());
     if (!MoveFileW(g_exePath.c_str(), oldPath.c_str())) {
@@ -606,7 +618,7 @@ static void DefaultTabs() {
     g_tabs.clear(); g_categories = {L"工作", L"代码", L"生活"};
     Tab t; t.title = L"欢迎"; t.category = L"";
     t.content =
-        L"Dj记事本 V1.5.2\r\n"
+        L"Dj记事本 V1.5.3\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -810,8 +822,8 @@ static int EditorLineCount() {
 }
 static void UpdateTitleStatus() {
     Tab* t = Cur();
-    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.2")
-                           : L"Dj记事本 V1.5.2";
+    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.3" APP_SUFFIX)
+                           : L"Dj记事本 V1.5.3" APP_SUFFIX;
     SetWindowTextW(g_hwnd, title.c_str());
     InvalidateRect(g_hwnd, &g_statusRect, FALSE);
 }
@@ -1006,16 +1018,29 @@ static void PaintStatus(HDC hdc) {
     long ln = (long)SendMessageW(g_editor, EM_LINEFROMCHAR, caret, 0);
     long li = (long)SendMessageW(g_editor, EM_LINEINDEX, ln, 0);
     wchar_t leftBuf[256];
+#ifdef DJ_VARIANT_B
+    wsprintfW(leftBuf, L"Ln %ld, Col %ld  |  %s  |  LF  |  %s  |  Spaces: 2",
+              ln + 1, caret - li + 1, t ? EncName(t->encoding) : L"UTF-8",
+              t && (t->content.find(L"const ") != std::wstring::npos ||
+                    t->content.find(L"function") != std::wstring::npos)
+                  ? L"JavaScript" : L"Text");
+#else
     wsprintfW(leftBuf, L"行 %ld, 列 %ld  |  %s  |  %s%s",
               ln + 1, caret - li + 1, t ? EncName(t->encoding) : L"UTF-8",
               t && !t->category.empty() ? (L"分类 " + t->category).c_str() : L"编辑模式",
               g_filter.empty() ? L"" : (L"  |  筛选 " + g_filter).c_str());
+#endif
     std::wstring left = leftBuf;
     RECT lr = {rc.left + S(8), rc.top, rc.right - S(220), rc.bottom};
     DrawTextW(hdc, left.c_str(), -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     int lines = (t && t->unlocked) ? EditorLineCount() : 0;
     wchar_t right[96];
+#ifdef DJ_VARIANT_B
+    wsprintfW(right, L"Chars: %d  |  %s", t ? (int)t->content.size() : 0,
+              g_dirty ? L"● Unsaved" : L"✓ Saved");
+#else
     wsprintfW(right, L"%d 行  |  %s", lines, g_dirty ? L"● 未保存" : L"✓ 已保存");
+#endif
     RECT rr = {rc.right - S(210), rc.top + 1, rc.right - S(4), rc.bottom - S(2)};
     RECT tr = {rr.left + S(10), rr.top, rr.right - S(6), rr.bottom};
     DrawTextW(hdc, right, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -1584,7 +1609,9 @@ static void RebuildMenu() {
             AppendMenuW(theme, MF_STRING | (g_accent == i ? MF_CHECKED : 0),
                         ID_ACCENT_BASE + i, names[i]);
     }
+#ifndef DJ_VARIANT_B
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)theme, L"主题(V)");
+#endif
 
     HMENU help = CreatePopupMenu();
     AppendMenuW(help, MF_STRING, ID_CHECK_UPDATE, L"检查更新");
@@ -2153,7 +2180,7 @@ static bool VerifyPasswordDialog(const std::wstring& title, const std::wstring& 
 }
 
 // ---- online update ----
-#define APP_VERSION_A "1.5.2"
+#define APP_VERSION_A "1.5.3"
 static bool g_updating = false;
 static void SpawnCleanup();
 static void ShowAbout();
@@ -2276,15 +2303,16 @@ static void CheckUpdate() {
     image.append(TAIL_MAGIC, 8);
     uint64_t len = data.size();
     image.append((const char*)&len, 8);
+    if (g_exePath.empty()) g_exePath = ExePath();
     wchar_t tmpSuffix[64];
-    wsprintfW(tmpSuffix, L".tmp%lu", GetCurrentProcessId());
+    wsprintfW(tmpSuffix, L".tmp%lu_%lu", GetCurrentProcessId(), GetTickCount());
     std::wstring tmpPath = g_exePath + tmpSuffix;
     if (!WriteFileBytes(tmpPath, image)) {
         MessageBoxW(g_hwnd, L"写入新版本失败（目录可能只读）。", L"在线更新", MB_OK | MB_ICONERROR);
         return;
     }
     wchar_t suffix[64];
-    wsprintfW(suffix, L".old%lu", GetCurrentProcessId());
+    wsprintfW(suffix, L".old%lu_%lu", GetCurrentProcessId(), GetTickCount());
     std::wstring oldPath = g_exePath + suffix;
     DeleteFileW(oldPath.c_str());
     if (!MoveFileW(g_exePath.c_str(), oldPath.c_str()) ||
@@ -2331,7 +2359,7 @@ static LRESULT CALLBACK AboutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static void ShowAbout() {
     int w = S(460), h = S(320);
     RECT pr; GetWindowRect(g_hwnd, &pr);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.2",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.3",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         pr.left + ((pr.right-pr.left)-w)/2, pr.top + ((pr.bottom-pr.top)-h)/2, w, h,
         g_hwnd, nullptr, g_inst, nullptr);
@@ -2342,7 +2370,7 @@ static void ShowAbout() {
         SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
         return c;
     };
-    mkCtl(L"STATIC", L"Dj记事本 V1.5.2", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
+    mkCtl(L"STATIC", L"Dj记事本 V1.5.3", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
     mkCtl(L"STATIC",
           L"支持代码编辑高亮、编码切换、跨标签搜索，\r\n"
           L"以及标签与全局密码保护。\r\n\r\n"
@@ -2832,7 +2860,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         bool unlocked = false;
         while (!unlocked) {
             std::wstring pw;
-            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.2",
+            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.3",
                     L"记事本已设置全局密码，请输入密码：", L"", true, false, pw)) {
                 return 0;
             }
@@ -2857,7 +2885,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
     int w = S(1100), h = S(760);
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.2",
+    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.3",
         WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, showCmd);
