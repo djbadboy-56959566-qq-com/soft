@@ -7,7 +7,7 @@
     "DjNotepad.exe"
   ],
   "title": "Dj记事本 V{version}",
-  "notes": "Windows 单文件记事本，单个 exe 运行，不用安装，笔记数据压缩保存在 exe 本体里。\n\n- 多标签 + 分类管理，代码高亮、行号\n- 编码切换 UTF-8 / GBK / UTF-16，跨标签搜索\n- 导出 TXT / PDF，备份 / 恢复数据（LZMS 最大压缩，兼容悟空记事本 .wkbak 导入）\n- 标签密码与全局密码保护（真加密）\n- 在线更新、关闭自动保存、每日自动备份\n- 链接点击打开、标签置顶、恢复关闭的标签（Ctrl+Shift+T）、导出全部标签、到期提醒\n- 分类菜单显示数量，标签显示分类标记；去掉默认备忘标签\n\n源码在仓库 `dj-notepad/` 目录。联系方式 TG: @djkyc\nexe 未做数字签名，首次运行 SmartScreen 提示时点「更多信息 → 仍要运行」。",
+  "notes": "- 修复导入悟空 .wkbak 大数据后卡死：大数据改用快速压缩，自动备份不再重复压缩\nWindows 单文件记事本，单个 exe 运行，不用安装，笔记数据压缩保存在 exe 本体里。\n\n- 多标签 + 分类管理，代码高亮、行号\n- 编码切换 UTF-8 / GBK / UTF-16，跨标签搜索\n- 导出 TXT / PDF，备份 / 恢复数据（LZMS 最大压缩，兼容悟空记事本 .wkbak 导入）\n- 标签密码与全局密码保护（真加密）\n- 在线更新、关闭自动保存、每日自动备份\n- 链接点击打开、标签置顶、恢复关闭的标签（Ctrl+Shift+T）、导出全部标签、到期提醒\n- 分类菜单显示数量，标签显示分类标记；去掉默认备忘标签\n\n源码在仓库 `dj-notepad/` 目录。联系方式 TG: @djkyc\nexe 未做数字签名，首次运行 SmartScreen 提示时点「更多信息 → 仍要运行」。",
   "update_file": "update/version.txt",
   "update_asset": "DjNotepad.exe"
 }
