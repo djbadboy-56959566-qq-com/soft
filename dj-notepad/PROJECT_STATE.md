@@ -16,7 +16,7 @@
 
 ## 2. 当前状态（2026-12-15）
 
-- 本地源码版本：**V1.4.2**，已发布并经用户实测（导入 .wkbak 后不卡）。
+- 本地源码版本：**V1.5.1**，现代界面+主题+新 Dj 图标，已发布，version.txt 与 Release 一致。
 - 已验证发布：V1.2 已发布到 soft 仓库 Release `dj-notepad-v1.2`，在线更新 version.txt 的 SHA256 与 Release exe 一致，验证通过。
 - V1.3：加入.wkbak 导入后曾自动发布 Release，但当时 version.txt 停在 1.2（连续推送触发的自动发布互相冲突）。
 - V1.4：已发布并验证。Release `dj-notepad-v1.4`，version.txt 为 1.4，SHA256 `4984658c4b75a17f13a7baf5e0a0916e6ed571979368928f9b493907ef04353e` 与 Release exe、本地构建三者一致（2026-12-15 验证）。main.cpp 过大时改用 push-files 快照推送成功。
