@@ -471,7 +471,7 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: ./platform/android/gradle/gradlew --no-daemon -p platform/android/gradle :app:connectedDebugAndroidTest
+          script: ./flectar-mail-lite/platform/android/gradle/gradlew --no-daemon -p flectar-mail-lite/platform/android/gradle :app:connectedDebugAndroidTest
 
       - name: Upload JNI test results
         if: always()
