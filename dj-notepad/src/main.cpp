@@ -1,4 +1,4 @@
-// Dj记事本 V1.3 - native Win32, single exe
+// Dj记事本 V1.4 - native Win32, single exe
 // Features: tabs, categories, encoding switch, cross-tab search,
 // tab & global password protection, code highlighting, line numbers.
 #define WIN32_LEAN_AND_MEAN
@@ -252,6 +252,8 @@ struct Tab {
     bool unlocked = true;
     std::wstring password;            // in memory only while unlocked
     std::wstring filePath;            // associated file from 打开/导出
+    bool pinned = false;
+    std::wstring remind;              // YYYY-MM-DD expiry reminder, empty = none
 };
 static std::vector<Tab> g_tabs;
 static std::vector<std::wstring> g_categories;
@@ -261,6 +263,7 @@ static std::wstring g_updateUrl = L"https://raw.githubusercontent.com/djbadboy-5
 static std::wstring g_globalPassword; // empty = none; in memory only
 static bool g_hasGlobalPassword = false;
 static bool g_dirty = false;
+static std::vector<Tab> g_closedTabs;  // recently closed, for restore
 
 // length-prefixed serialization
 static void PutField(std::string& out, const std::string& v) {
@@ -274,7 +277,7 @@ static bool GetField(const std::string& in, size_t& pos, std::string& v) {
     v = in.substr(pos, n); pos += n; return true;
 }
 static std::string SerializeInner() {
-    std::string out = "WKN1";
+    std::string out = "WKN2";
     PutField(out, std::to_string(g_categories.size()));
     for (auto& c : g_categories) PutField(out, WToU8(c));
     PutField(out, std::to_string(g_tabs.size()));
@@ -290,13 +293,16 @@ static std::string SerializeInner() {
             PutField(out, WToU8(t.content));
         }
         PutField(out, WToU8(t.filePath));
+        PutField(out, t.pinned ? "1" : "0");
+        PutField(out, WToU8(t.remind));
     }
     PutField(out, std::to_string(g_current));
     PutField(out, WToU8(g_updateUrl));
     return out;
 }
 static bool DeserializeInner(const std::string& in) {
-    if (in.size() < 4 || in.compare(0, 4, "WKN1") != 0) return false;
+    if (in.size() < 4 || (in.compare(0, 4, "WKN1") != 0 && in.compare(0, 4, "WKN2") != 0)) return false;
+    bool v2 = in.compare(0, 4, "WKN2") == 0;
     size_t pos = 4; std::string v;
     if (!GetField(in, pos, v)) return false;
     int nc = atoi(v.c_str());
@@ -306,9 +312,11 @@ static bool DeserializeInner(const std::string& in) {
     int nt = atoi(v.c_str());
     std::vector<Tab> tabs;
     for (int i = 0; i < nt; i++) {
-        Tab t; std::string a, b, c, d, e, f;
+        Tab t; std::string a, b, c, d, e, f, g, h;
         if (!GetField(in,pos,a) || !GetField(in,pos,b) || !GetField(in,pos,c) ||
             !GetField(in,pos,d) || !GetField(in,pos,e) || !GetField(in,pos,f)) return false;
+        if (v2 && (!GetField(in,pos,g) || !GetField(in,pos,h))) return false;
+        t.pinned = (g == "1"); t.remind = U8ToW(h);
         t.title = U8ToW(a); t.category = U8ToW(b); t.encoding = atoi(c.c_str());
         t.hasPassword = (d == "1"); t.filePath = U8ToW(f);
         if (t.hasPassword) { t.lockedBlob = e; t.unlocked = false; }
@@ -498,7 +506,7 @@ static std::string BuildStoredBytes() {
     std::string inner = SerializeInner();
     return g_hasGlobalPassword ? ("WKNE" + EncryptBlob(g_globalPassword, inner)) : inner;
 }
-static bool SaveData() {
+static bool SaveDataInner() {
     std::string out = CompressMax(BuildStoredBytes());  // smallest on-disk size
     if (g_useFallback) {
         if (g_fallbackPath.empty()) g_fallbackPath = FallbackDataPath();
@@ -525,7 +533,7 @@ static bool SaveData() {
     if (!WriteFileBytes(tmpPath, image)) {
         // exe dir not writable (e.g. Program Files): fall back to AppData
         g_useFallback = true;
-        return SaveData();
+        return SaveDataInner();
     }
     wchar_t suffix[64];
     wsprintfW(suffix, L".old%lu", GetCurrentProcessId());
@@ -534,13 +542,13 @@ static bool SaveData() {
     if (!MoveFileW(g_exePath.c_str(), oldPath.c_str())) {
         DeleteFileW(tmpPath.c_str());
         g_useFallback = true;
-        return SaveData();
+        return SaveDataInner();
     }
     if (!MoveFileW(tmpPath.c_str(), g_exePath.c_str())) {
         MoveFileW(oldPath.c_str(), g_exePath.c_str());  // roll back
         DeleteFileW(tmpPath.c_str());
         g_useFallback = true;
-        return SaveData();
+        return SaveDataInner();
     }
     // the renamed running image usually can't be deleted until exit;
     // hide it and clean it up on next startup
@@ -553,11 +561,33 @@ static bool SaveData() {
     g_dirty = false;
     return true;
 }
+static bool SaveData() {
+    bool ok = SaveDataInner();
+    if (ok) {
+        // daily auto backup beside the exe (once per day, smallest compressed)
+        SYSTEMTIME st; GetLocalTime(&st);
+        wchar_t name[MAX_PATH];
+        std::wstring dir = g_exePath;
+        size_t slash = dir.find_last_of(L"\\/");
+        dir = slash == std::wstring::npos ? L"" : dir.substr(0, slash + 1);
+        wsprintfW(name, L"%sDj记事本自动备份_%04d%02d%02d.djbak", dir.c_str(), st.wYear, st.wMonth, st.wDay);
+        if (GetFileAttributesW(name) == INVALID_FILE_ATTRIBUTES) {
+            std::string file = "DJBAK1" + CompressMax(BuildStoredBytes());
+            HANDLE h = CreateFileW(name, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                DWORD written = 0;
+                WriteFile(h, file.data(), (DWORD)file.size(), &written, nullptr);
+                CloseHandle(h);
+            }
+        }
+    }
+    return ok;
+}
 static void DefaultTabs() {
     g_tabs.clear(); g_categories = {L"工作", L"代码", L"生活"};
     Tab t; t.title = L"欢迎"; t.category = L"";
     t.content =
-        L"Dj记事本 V1.3\r\n"
+        L"Dj记事本 V1.4\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -570,7 +600,7 @@ static void DefaultTabs() {
         L"  Ctrl+F / H    当前标签查找 / 替换\r\n"
         L"  Ctrl+Shift+F  跨标签搜索\r\n"
         L"\r\n"
-        L"右键点击标签可以重命名、归入分类、设置密码等。\r\n"
+        L"右键点击标签可以重命名、置顶、归入分类、设置密码、到期提醒等。链接可直接点击打开，Ctrl+Shift+T 恢复刚关闭的标签。\r\n"
         L"文件菜单可导出 TXT/PDF、备份与恢复数据（兼容悟空记事本 .wkbak 备份导入）；帮助菜单可在线更新。\r\n"
         L"关闭窗口时自动保存，不用手动存。\r\n"
         L"这是真正的单文件：笔记数据就存在 exe 本体里，拷贝这一个 exe 就带走全部笔记。\r\n"
@@ -582,9 +612,6 @@ static void DefaultTabs() {
         L"    return true;\r\n"
         L"}\r\n";
     g_tabs.push_back(t);
-    Tab t2; t2.title = L"备忘"; t2.category = L"生活";
-    t2.content = L"在这里记点什么……\r\n";
-    g_tabs.push_back(t2);
     g_current = 0;
 }
 
@@ -617,6 +644,7 @@ enum Cmd {
     ID_SEC_GLOBAL_SET, ID_SEC_GLOBAL_CLEAR, ID_SEC_TAB_SET, ID_SEC_TAB_CLEAR,
     ID_SEC_TAB_LOCK, ID_SEC_TAB_UNLOCK, ID_SEC_LOCK_ALL,
     ID_ABOUT, ID_UNLOCK_BTN, ID_BACKUP, ID_RESTORE, ID_CHECK_UPDATE, ID_SET_UPDATE_URL,
+    ID_PIN_TAB, ID_RESTORE_CLOSED, ID_EXPORT_ALL, ID_SET_REMIND,
     ID_CAT_FILTER_BASE = 1000,   // + category index
     ID_CAT_ASSIGN_BASE = 1100,   // + category index
 };
@@ -757,8 +785,8 @@ static int EditorLineCount() {
 }
 static void UpdateTitleStatus() {
     Tab* t = Cur();
-    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.3")
-                           : L"Dj记事本 V1.3";
+    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.4")
+                           : L"Dj记事本 V1.4";
     SetWindowTextW(g_hwnd, title.c_str());
     InvalidateRect(g_hwnd, &g_statusRect, FALSE);
 }
@@ -793,6 +821,12 @@ static void Layout() {
     }
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
+static std::wstring TabLabel(const Tab& t) {
+    std::wstring label = (t.pinned ? L"📌 " : L"") + t.title;
+    if (!t.category.empty()) label += L" ·" + t.category;
+    if (!t.unlocked) label += L" 🔒";
+    return label;
+}
 static int TabWidth(HDC hdc, const std::wstring& title) {
     SIZE sz; GetTextExtentPoint32W(hdc, title.c_str(), (int)title.size(), &sz);
     return std::max(S(92), std::min(S(230), (int)sz.cx + S(36)));
@@ -810,7 +844,7 @@ static void PaintTabBar(HDC hdc) {
     // clamp scroll
     HFONT oldFont = (HFONT)SelectObject(hdc, g_fontTab);
     int total = 0;
-    for (int idx : vis) total += TabWidth(hdc, g_tabs[idx].title) + S(3);
+    for (int idx : vis) total += TabWidth(hdc, TabLabel(g_tabs[idx])) + S(3);
     int avail = availRight - rc.left;
     g_tabScroll = std::max(0, std::min(g_tabScroll, std::max(0, total - avail)));
     g_tabHits.clear();
@@ -818,7 +852,7 @@ static void PaintTabBar(HDC hdc) {
     HPEN oldPen = (HPEN)SelectObject(hdc, pen);
     int x = rc.left - g_tabScroll;
     for (int idx : vis) {
-        int w = TabWidth(hdc, g_tabs[idx].title);
+        int w = TabWidth(hdc, TabLabel(g_tabs[idx]));
         RECT tr = {x, rc.top, x + w, rc.bottom};
         if (tr.right > rc.left && tr.left < availRight) {
             RECT clip = tr; clip.right = std::min((long)clip.right, (long)availRight);
@@ -831,7 +865,7 @@ static void PaintTabBar(HDC hdc) {
             if (!active) LineTo(hdc, clip.left, clip.bottom - 1);
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, active ? RGB(138, 90, 0) : RGB(30, 30, 30));
-            std::wstring label = g_tabs[idx].title + (g_tabs[idx].unlocked ? L"" : L" 🔒");
+            std::wstring label = TabLabel(g_tabs[idx]);
             DrawTextW(hdc, label.c_str(), -1, &clip, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             g_tabHits.push_back({idx, clip});
         }
@@ -1259,6 +1293,8 @@ static void CloseTab(int idx) {
     SyncFromEditor();
     std::wstring msg = L"关闭标签「" + g_tabs[idx].title + L"」？内容将从记事本中删除。";
     if (MessageBoxW(g_hwnd, msg.c_str(), L"确认关闭", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    g_closedTabs.push_back(g_tabs[idx]);
+    if (g_closedTabs.size() > 20) g_closedTabs.erase(g_closedTabs.begin());
     g_tabs.erase(g_tabs.begin() + idx);
     if (idx < g_current) g_current--;
     if (g_current >= (int)g_tabs.size()) g_current = (int)g_tabs.size() - 1;
@@ -1267,6 +1303,58 @@ static void CloseTab(int idx) {
     auto vis = VisibleTabs();
     if (!vis.empty() && std::find(vis.begin(), vis.end(), g_current) == vis.end()) g_current = vis[0];
     LoadCurrentIntoEditor(); RebuildMenu(); MarkDirty();
+}
+static void RestoreClosedTab() {
+    if (g_closedTabs.empty()) {
+        MessageBoxW(g_hwnd, L"没有最近关闭的标签。", L"提示", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    SyncFromEditor();
+    Tab t = g_closedTabs.back(); g_closedTabs.pop_back();
+    g_tabs.push_back(std::move(t));
+    g_current = (int)g_tabs.size() - 1;
+    if (!g_filter.empty() && g_tabs[g_current].category != g_filter) g_filter.clear();
+    LoadCurrentIntoEditor(); RebuildMenu(); MarkDirty();
+}
+static void TogglePinTab(int idx) {
+    if (idx < 0 || idx >= (int)g_tabs.size()) return;
+    SyncFromEditor();
+    Tab t = g_tabs[idx];
+    t.pinned = !t.pinned;
+    g_tabs.erase(g_tabs.begin() + idx);
+    int pos = 0;
+    while (pos < (int)g_tabs.size() && g_tabs[pos].pinned) pos++;
+    g_tabs.insert(g_tabs.begin() + pos, std::move(t));
+    g_current = pos;
+    LoadCurrentIntoEditor(); RebuildMenu(); MarkDirty();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void SetRemindTab(int idx) {
+    if (idx < 0 || idx >= (int)g_tabs.size()) return;
+    std::wstring v;
+    if (!ShowInputDialog(g_hwnd, L"到期提醒",
+            L"提醒日期（YYYY-MM-DD，留空清除）：", g_tabs[idx].remind, false, false, v)) return;
+    v = Trim(v);
+    if (!v.empty() && (v.size() != 10 || v[4] != L'-' || v[7] != L'-')) {
+        MessageBoxW(g_hwnd, L"日期格式应为 YYYY-MM-DD，例如 2027-01-31。", L"提示", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    g_tabs[idx].remind = v;
+    MarkDirty();
+    MessageBoxW(g_hwnd, v.empty() ? L"已清除提醒。" : L"提醒已设置，到期当天打开记事本会弹窗提醒。",
+                L"到期提醒", MB_OK | MB_ICONINFORMATION);
+}
+static void CheckReminders() {
+    SYSTEMTIME st; GetLocalTime(&st);
+    wchar_t today[16];
+    wsprintfW(today, L"%04d-%02d-%02d", st.wYear, st.wMonth, st.wDay);
+    std::wstring msg;
+    for (auto& t : g_tabs)
+        if (!t.remind.empty() && t.remind <= today)
+            msg += L"· " + t.title + L"（" + t.remind + L"）\r\n";
+    if (!msg.empty())
+        MessageBoxW(g_hwnd, (L"以下标签已到期：\r\n" + msg).c_str(),
+                    L"到期提醒", MB_OK | MB_ICONWARNING);
 }
 static void RenameTab(int idx) {
     if (idx < 0 || idx >= (int)g_tabs.size()) return;
@@ -1280,6 +1368,9 @@ static void TabContextMenu(int idx, POINT pt) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, ID_RENAME_TAB, L"重命名标签");
     AppendMenuW(m, MF_STRING, ID_DUP_TAB, L"复制标签");
+    AppendMenuW(m, MF_STRING, ID_PIN_TAB, g_tabs[idx].pinned ? L"取消置顶" : L"置顶标签");
+    AppendMenuW(m, MF_STRING, ID_SET_REMIND,
+                g_tabs[idx].remind.empty() ? L"设置到期提醒…" : L"修改到期提醒…");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     HMENU cat = CreatePopupMenu();
     AppendMenuW(cat, MF_STRING | (g_tabs[idx].category.empty() ? MF_CHECKED : 0), ID_CAT_ASSIGN_NONE, L"无分类");
@@ -1312,6 +1403,7 @@ static void RebuildMenu() {
     AppendMenuW(file, MF_STRING, ID_NEW_TAB, L"新建标签\tCtrl+N");
     AppendMenuW(file, MF_STRING, ID_OPEN, L"导入文件...\tCtrl+O");
     AppendMenuW(file, MF_STRING, ID_EXPORT, L"导出文件...\tCtrl+Shift+S");
+    AppendMenuW(file, MF_STRING, ID_EXPORT_ALL, L"导出全部标签...");
     AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(file, MF_STRING, ID_BACKUP, L"备份数据...");
     AppendMenuW(file, MF_STRING, ID_RESTORE, L"恢复数据...");
@@ -1339,6 +1431,9 @@ static void RebuildMenu() {
     AppendMenuW(tab, MF_STRING, ID_RENAME_TAB, L"重命名标签\tF2");
     AppendMenuW(tab, MF_STRING, ID_DUP_TAB, L"复制标签");
     AppendMenuW(tab, MF_STRING, ID_CLOSE_TAB, L"关闭标签\tCtrl+W");
+    AppendMenuW(tab, MF_STRING | (g_closedTabs.empty() ? MF_GRAYED : 0),
+                ID_RESTORE_CLOSED, L"恢复关闭的标签\tCtrl+Shift+T");
+    AppendMenuW(tab, MF_STRING, ID_PIN_TAB, L"置顶 / 取消置顶当前标签");
     AppendMenuW(tab, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(tab, MF_STRING, ID_TAB_LEFT, L"标签左移");
     AppendMenuW(tab, MF_STRING, ID_TAB_RIGHT, L"标签右移");
@@ -1347,10 +1442,18 @@ static void RebuildMenu() {
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)tab, L"标签(T)");
 
     HMENU cat = CreatePopupMenu();
-    AppendMenuW(cat, MF_STRING | (g_filter.empty() ? MF_CHECKED : 0), ID_CAT_FILTER_ALL, L"全部标签");
-    for (int i = 0; i < (int)g_categories.size(); i++)
+    {
+        wchar_t allLabel[64];
+        wsprintfW(allLabel, L"全部标签 (%d)", (int)g_tabs.size());
+        AppendMenuW(cat, MF_STRING | (g_filter.empty() ? MF_CHECKED : 0), ID_CAT_FILTER_ALL, allLabel);
+    }
+    for (int i = 0; i < (int)g_categories.size(); i++) {
+        int cnt = 0;
+        for (auto& t : g_tabs) if (t.category == g_categories[i]) cnt++;
+        std::wstring label = g_categories[i] + L" (" + std::to_wstring(cnt) + L")";
         AppendMenuW(cat, MF_STRING | (g_filter == g_categories[i] ? MF_CHECKED : 0),
-                    ID_CAT_FILTER_BASE + i, g_categories[i].c_str());
+                    ID_CAT_FILTER_BASE + i, label.c_str());
+    }
     AppendMenuW(cat, MF_SEPARATOR, 0, nullptr);
     HMENU assign = CreatePopupMenu();
     Tab* cur = Cur();
@@ -1633,6 +1736,32 @@ static void DoExport() {
         MessageBoxW(g_hwnd, L"导出失败。", L"提示", MB_OK | MB_ICONERROR); return;
     }
     t->filePath = path; MarkDirty();
+}
+static void DoExportAll() {
+    SyncFromEditor();
+    BROWSEINFOW bi{}; bi.hwndOwner = g_hwnd;
+    bi.lpszTitle = L"选择导出全部标签的文件夹";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+    if (!pidl) return;
+    wchar_t dir[MAX_PATH] = L"";
+    SHGetPathFromIDListW(pidl, dir);
+    CoTaskMemFree(pidl);
+    if (!dir[0]) return;
+    int done = 0, skipped = 0;
+    for (auto& t : g_tabs) {
+        if (!t.unlocked) { skipped++; continue; }
+        std::wstring name = t.title;
+        for (auto& c : name)
+            if (wcschr(L"\\/:*?\"<>|", c)) c = L'_';
+        std::wstring path = std::wstring(dir) + L"\\" + name + L".txt";
+        if (WriteFileBytes(path, EncodeText(t.content, t.encoding))) done++;
+        else skipped++;
+    }
+    wchar_t msg[256];
+    wsprintfW(msg, L"已导出 %d 个标签到所选文件夹%s。", done,
+              skipped ? L"，锁定的标签已跳过" : L"");
+    MessageBoxW(g_hwnd, msg, L"导出全部标签", MB_OK | MB_ICONINFORMATION);
 }
 static void DoBackup() {
     SyncFromEditor();
@@ -1933,12 +2062,12 @@ static bool VerifyPasswordDialog(const std::wstring& title, const std::wstring& 
 }
 
 // ---- online update ----
-#define APP_VERSION_A "1.3"
+#define APP_VERSION_A "1.4"
 static bool g_updating = false;
 static void SpawnCleanup();
 static void ShowAbout();
 static bool HttpGet(const std::wstring& url, std::string& out, size_t maxSize) {
-    HINTERNET net = InternetOpenW(L"DjNotepad/1.3", INTERNET_OPEN_TYPE_PRECONFIG,
+    HINTERNET net = InternetOpenW(L"DjNotepad/1.4", INTERNET_OPEN_TYPE_PRECONFIG,
                                   nullptr, nullptr, 0);
     if (!net) return false;
     DWORD timeout = 15000;
@@ -2111,7 +2240,7 @@ static LRESULT CALLBACK AboutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static void ShowAbout() {
     int w = S(460), h = S(320);
     RECT pr; GetWindowRect(g_hwnd, &pr);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.3",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.4",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         pr.left + ((pr.right-pr.left)-w)/2, pr.top + ((pr.bottom-pr.top)-h)/2, w, h,
         g_hwnd, nullptr, g_inst, nullptr);
@@ -2122,7 +2251,7 @@ static void ShowAbout() {
         SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
         return c;
     };
-    mkCtl(L"STATIC", L"Dj记事本 V1.3", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
+    mkCtl(L"STATIC", L"Dj记事本 V1.4", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
     mkCtl(L"STATIC",
           L"支持代码编辑高亮、编码切换、跨标签搜索，\r\n"
           L"以及标签与全局密码保护。\r\n\r\n"
@@ -2153,6 +2282,13 @@ static void HandleCommand(int id) {
             SyncFromEditor();
             g_filter = g_categories[i];
             auto vis = VisibleTabs();
+            if (vis.empty()) {
+                g_filter.clear();
+                MessageBoxW(g_hwnd, L"这个分类下还没有标签。先右键标签 → 归入分类，再用分类筛选。",
+                            L"分类", MB_OK | MB_ICONINFORMATION);
+                LoadCurrentIntoEditor(); RebuildMenu();
+                return;
+            }
             if (!vis.empty() && std::find(vis.begin(), vis.end(), g_current) == vis.end())
                 g_current = vis[0];
             LoadCurrentIntoEditor(); RebuildMenu();
@@ -2172,6 +2308,10 @@ static void HandleCommand(int id) {
         case ID_OPEN: DoOpenFile(); break;
         case ID_SAVE: SyncFromEditor(); SaveData(); break;
         case ID_EXPORT: DoExport(); break;
+        case ID_EXPORT_ALL: DoExportAll(); break;
+        case ID_RESTORE_CLOSED: RestoreClosedTab(); break;
+        case ID_PIN_TAB: TogglePinTab(g_current); break;
+        case ID_SET_REMIND: SetRemindTab(g_current); break;
         case ID_BACKUP: DoBackup(); break;
         case ID_CHECK_UPDATE: CheckUpdate(); break;
         case ID_SET_UPDATE_URL: SetUpdateUrlDialog(); break;
@@ -2371,7 +2511,8 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 0, 0, 100, 100, hwnd, (HMENU)1, g_inst, nullptr);
             SendMessageW(g_editor, EM_SETBKGNDCOLOR, 0, RGB(255, 248, 231));
             SendMessageW(g_editor, WM_SETFONT, (WPARAM)g_fontEditor, TRUE);
-            SendMessageW(g_editor, EM_SETEVENTMASK, 0, ENM_CHANGE | ENM_SCROLL);
+            SendMessageW(g_editor, EM_SETEVENTMASK, 0, ENM_CHANGE | ENM_SCROLL | ENM_LINK);
+            SendMessageW(g_editor, EM_AUTOURLDETECT, TRUE, 0);
             SendMessageW(g_editor, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(S(8), S(8)));
             SendMessageW(g_editor, EM_SETLIMITTEXT, 0, 0x7FFFFFFF);
             g_editorOldProc = (WNDPROC)SetWindowLongPtrW(g_editor, GWLP_WNDPROC, (LONG_PTR)EditorSubProc);
@@ -2382,6 +2523,25 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             Layout();
             RebuildMenu();
             LoadCurrentIntoEditor();
+            CheckReminders();
+            return 0;
+        }
+        case WM_NOTIFY: {
+            NMHDR* nm = (NMHDR*)lp;
+            if (nm->hwndFrom == g_editor && nm->code == EN_LINK) {
+                ENLINK* link = (ENLINK*)lp;
+                if (link->msg == WM_LBUTTONDOWN) {
+                    int len = link->chrg.cpMax - link->chrg.cpMin;
+                    if (len > 0 && len < 2048) {
+                        std::wstring url(len + 1, 0);
+                        TEXTRANGEW tr{}; tr.chrg = link->chrg; tr.lpstrText = url.data();
+                        SendMessageW(g_editor, EM_GETTEXTRANGE, 0, (LPARAM)&tr);
+                        url.resize(len);
+                        ShellExecuteW(hwnd, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    }
+                    return 1;
+                }
+            }
             return 0;
         }
         case WM_SIZE: Layout(); return 0;
@@ -2552,7 +2712,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         bool unlocked = false;
         while (!unlocked) {
             std::wstring pw;
-            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.3",
+            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.4",
                     L"记事本已设置全局密码，请输入密码：", L"", true, false, pw)) {
                 return 0;
             }
@@ -2577,7 +2737,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
     int w = S(1100), h = S(760);
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.3",
+    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.4",
         WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, showCmd);
@@ -2595,6 +2755,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         {FCONTROL | FVIRTKEY, 'F', ID_FIND},
         {FCONTROL | FVIRTKEY, 'H', ID_REPLACE},
         {FCONTROL | FSHIFT | FVIRTKEY, 'F', ID_SEARCH_ALL},
+        {FCONTROL | FSHIFT | FVIRTKEY, 'T', ID_RESTORE_CLOSED},
         {FVIRTKEY, VK_F2, ID_RENAME_TAB},
     };
     HACCEL hacc = CreateAcceleratorTableW(accels, ARRAYSIZE(accels));
