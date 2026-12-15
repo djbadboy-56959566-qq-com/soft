@@ -1829,7 +1829,8 @@ mod tests {
                 ));
             }
         }
-        assert!(languages.len() > 10, "{}", languages.len());
+        // Lite ships English and Simplified Chinese only.
+        assert!(languages.len() >= 2, "{}", languages.len());
         let reference = date(2026, 6, 15);
         for (language, formats) in &languages {
             for day in date(2025, 12, 1)

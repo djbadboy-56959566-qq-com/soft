@@ -122,7 +122,11 @@ mod tests {
             let surface = parse_hex_color(surface).unwrap();
             let text = parse_hex_color(text).unwrap();
             let faint_text = text.mix(&page, 0.68);
-            assert!(contrast(Color::from_rgb_u8(255, 255, 255), primary) >= 4.5);
+            // The UI puts white on the primary where it meets AA and black
+            // where it does not (the Lite green), so either must meet AA.
+            let white = contrast(Color::from_rgb_u8(255, 255, 255), primary);
+            let black = contrast(Color::from_rgb_u8(0, 0, 0), primary);
+            assert!(white >= 4.5 || black >= 4.5);
             assert!(contrast(text, page) >= 4.5);
             assert!(contrast(text, surface) >= 4.5);
             assert!(contrast(faint_text, page) >= 4.5);

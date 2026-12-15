@@ -1930,7 +1930,8 @@ mod warm_start_tests {
         // A data reset deletes the saved settings.
         harness.apply(&Settings::default(), SettingsChange::Replaced);
 
-        assert_eq!(theme.get_preset(), "default");
+        // Lite defaults to the green preset.
+        assert_eq!(theme.get_preset(), "green");
         assert_eq!(
             theme.get_custom_dark_surface(),
             slint::Color::from_rgb_u8(0x18, 0x19, 0x1A)

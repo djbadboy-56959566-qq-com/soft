@@ -215,13 +215,10 @@ mod tests {
                     "{media} {name}"
                 );
             }
-            // A declared PDF must also start like one before PDFium sees it.
+            // Lite does not preview PDFs at all, disguised or not.
             let html = b"<html>not a PDF</html>".to_vec();
-            let disguised = preview(html, "application/pdf", "report.pdf").await;
-            assert_eq!(
-                disguised.err().as_deref(),
-                Some("This file does not look like a PDF. Download it to view locally.")
-            );
+            let shown = text(preview(html, "application/pdf", "report.pdf").await);
+            assert!(shown.starts_with("PDF preview is off in Lite"), "{shown}");
         });
     }
 

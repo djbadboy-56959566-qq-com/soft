@@ -225,22 +225,15 @@ mod tests {
 
     #[test]
     fn digits_are_grouped_as_the_language_writes_them() {
+        // Lite ships English and Simplified Chinese only; both group by
+        // thousands with commas.
         set_language("en");
         assert_eq!(count(0), "0");
         assert_eq!(count(999), "999");
         assert_eq!(count(4812), "4,812");
         assert_eq!(count(1_234_567), "1,234,567");
-        set_language("de");
-        assert_eq!(count(1000), "1.000");
-        set_language("es");
-        assert_eq!(count(4812), "4812");
-        assert_eq!(count(48_120), "48.120");
-        set_language("ru");
-        assert_eq!(count(4812), "4\u{a0}812");
         set_language("zh_Hans");
         assert_eq!(count(1_000_000), "1,000,000");
-        set_language("pt_BR");
-        assert_eq!(count(4812), "4.812");
     }
 
     #[test]
@@ -251,24 +244,10 @@ mod tests {
         assert_eq!(money(4805, "usd"), "$48.05");
         assert_eq!(money(400, "chf"), "CHF\u{a0}4");
         assert_eq!(money(123_456, "eur"), "€1,234.56");
-        set_language("es");
-        assert_eq!(money(450, "eur"), "4,50\u{a0}€");
-        assert_eq!(money(450, "usd"), "4,50\u{a0}US$");
-        assert_eq!(money(400, "gbp"), "4\u{a0}GBP");
-        set_language("ru");
-        assert_eq!(money(333, "eur"), "3,33\u{a0}€");
-        set_language("nl");
-        assert_eq!(money(450, "eur"), "€\u{a0}4,50");
-        set_language("tr");
-        assert_eq!(money(450, "eur"), "€4,50");
-        set_language("fr");
-        assert_eq!(money(450, "usd"), "4,50\u{a0}$US");
-        set_language("ja");
-        assert_eq!(money(500, "jpy"), "￥500");
-        set_language("pt_BR");
-        assert_eq!(money(450, "eur"), "€\u{a0}4,50");
-        assert_eq!(money(4805, "usd"), "US$\u{a0}48,05");
-        assert_eq!(money(500, "jpy"), "JP¥\u{a0}500");
+        set_language("zh_Hans");
+        assert_eq!(money(450, "eur"), "€4.50");
+        assert_eq!(money(4805, "usd"), "US$\u{a0}48.05");
+        assert_eq!(money(500, "jpy"), "JP¥500");
         // Units without decimals, and with three.
         set_language("en");
         assert_eq!(money(500, "jpy"), "¥500");
@@ -288,12 +267,8 @@ mod tests {
         assert_eq!(bytes(2_576_980_378), "2.4\u{a0}GB");
         assert_eq!(bytes(10 * 1024 * 1024 * 1024), "10\u{a0}GB");
         assert_eq!(bytes(150 * 1024 * 1024), "150\u{a0}MB");
-        set_language("de");
-        assert_eq!(bytes(2_576_980_378), "2,4\u{a0}GB");
-        set_language("fr");
-        assert_eq!(bytes(2_576_980_378), "2,4\u{a0}Go");
-        set_language("ru");
-        assert_eq!(bytes(1536), "1,5\u{a0}кБ");
+        set_language("zh_Hans");
+        assert_eq!(bytes(2_576_980_378), "2.4\u{a0}GB");
         set_language("en");
     }
 }
