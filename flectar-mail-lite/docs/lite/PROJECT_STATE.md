@@ -40,3 +40,21 @@
 - 编译结果：本机编不出主 crate——flectar-mail lib 单个 rustc 内存超 6GB cell 上限，jobs=1、codegen-units 16/64、opt-level 0/1、cargo check 四种都 OOM SIGKILL（核心 crate 与全部依赖已编过，Slint UI 编译已过，修掉拼写行注释吃元素、语言数组长度两处真错误）。Lite 二进制大小未实测，禁止估算。下一步：推 lite 分支到 fork，用 GitHub Actions（16GB）编 8 包并实测大小。
 - 测试：主 crate 测试本机编不了未跑；core 子集见 CHANGELOG。
 - 2026-12-15 晚：lite 分支已推 mail 仓库；用户改主意全搬 soft 仓库公开，改名 Flectar Mail Lite，编译改在 soft Actions，成品放 soft Release 只留最新版。
+
+## 第一阶段编译与发布结果（2026-12-15 至 12-16）
+- 源码：soft 仓库 `flectar-mail-lite/` 子目录；mail 仓库 `lite` 分支保留作上游同步源。品牌名 Flectar Mail Lite（用户 2026-12-15 18:15 明确不改名）。
+- 编译：soft Actions workflow `flectar-mail-lite.yml`（手动触发，可选平台；rust-cache 已配子目录 workspace，增量复用）。
+  - Windows/Linux：run 49527987048 成功（preflight、Win x64/arm64、Linux x64/arm64）。
+  - macOS/iOS：run 49585586223 成功（mac Apple/Intel、iOS 未签名 IPA）。
+  - Android：run 49658819553 成功（签名 APK、验签、模拟器 JNI 测试全过）。
+  - 质量门：mail run 49635803822 Format/lint/默认测试套件全过；其余 job 全过，仅 Lint macOS/iOS 被 chooser 取消。
+- 实测包大小（对照官方 beta.1）：
+  - Windows x64 ZIP 59.50 MiB（官方 61.1）；arm64 54.97（56.7）
+  - macOS arm64 ZIP 48.96（50.5）；x64 53.58（55.2）
+  - Linux x64 AppImage 52.97（54.9）；arm64 50.57（52.4）
+  - Android arm64 APK 52.64（51.9，大 0.74；基线是 beta.1 后 882 提交的 main，非同基线）
+  - iOS arm64 IPA 48.66（47.9，大 0.76；同上）
+- 成品：soft Release `flectar-mail-lite-v0.1.0-beta.1`（只留最新版，8 个免安装包，上传 run 49667607174）。
+  https://github.com/djbadboy-56959566-qq-com/soft/releases/tag/flectar-mail-lite-v0.1.0-beta.1
+- 签名：Android 自有密钥签名（密钥只在 soft 仓库 Secrets，证书指纹钉在 platform/android/），可直接安装，包名 com.flectar.mail.lite 与官方并存。Windows 未代码签名（SmartScreen 可能提示）；macOS ad-hoc 签名未公证（右键打开）；Linux AppImage 未签名； iOS 未签名 IPA 只能侧载。
+- 未验证/第二阶段：后台模块只藏入口未深删、后台同步是否真停未证；C9 模板变量/签名图片未单独隐藏；WebDAV 同步、翻译轮换池、TG/微信推送、验证码置顶、关键词置顶、附件自动下载、全部已读按钮+清理垃圾箱、Theme Color 完整取色器、在线更新、账号拖动排序均未做；图标/desktop 文件名仍官方；pdfium 仍打包。
