@@ -1,5 +1,9 @@
 # Dj记事本 CHANGELOG
 
+## V1.5.7 — 2026-12-16
+
+- Excel .xlsx 导入正式发布（GitHub 资产名英文，本地更新改名 Dj记事本-v版本号-A/B.exe）
+
 ## V1.5.6 — 2026-12-16
 
 - 新增 Excel .xlsx 导入（A/B 两版，Ctrl+O，每表一个标签）
