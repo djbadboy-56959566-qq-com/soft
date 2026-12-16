@@ -879,6 +879,9 @@ with open(pathlib.Path(__file__).parent / "tool-runs.txt", "a") as runs:
 arguments = sys.argv[1:]
 runtime = pathlib.Path(arguments.pop(arguments.index("--runtime-file") + 1))
 arguments.remove("--runtime-file")
+if "--comp" in arguments:
+    arguments.pop(arguments.index("--comp") + 1)
+    arguments.remove("--comp")
 appdir, output = map(pathlib.Path, arguments)
 output.write_text(json.dumps({
     "version": os.environ.get("VERSION"),
