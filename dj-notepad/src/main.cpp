@@ -1,4 +1,4 @@
-// Dj记事本 V1.5.5 - native Win32, single exe
+// Dj记事本 V1.5.6 - native Win32, single exe
 // Features: tabs, categories, encoding switch, cross-tab search,
 // tab & global password protection, code highlighting, line numbers.
 #define WIN32_LEAN_AND_MEAN
@@ -282,7 +282,11 @@ static bool g_hasGlobalPassword = false;
 static bool g_dirty = false;
 static std::vector<Tab> g_closedTabs;  // recently closed, for restore
 static bool g_dark = false;
-static int g_accent = 0;  // 0 teal 1 orange-red 2 blue 3 purple 4 pink
+#ifdef DJ_VARIANT_B
+static int g_accent = 0;  // B版默认青色
+#else
+static int g_accent = 1;  // A版默认橙色
+#endif
 static RECT g_dotHits[6] = {};
 static COLORREF AccentColor() {
     static const COLORREF c[] = {RGB(8,145,178), RGB(249,115,22), RGB(37,99,235),
@@ -303,6 +307,9 @@ static bool GetField(const std::string& in, size_t& pos, std::string& v) {
 }
 static std::string SerializeInner() {
     std::string out = "WKN2";
+    size_t est = 256;
+    for (auto& t : g_tabs) est += t.content.size() * 2 + 256;
+    out.reserve(est);
     PutField(out, std::to_string(g_categories.size()));
     for (auto& c : g_categories) PutField(out, WToU8(c));
     PutField(out, std::to_string(g_tabs.size()));
@@ -598,7 +605,7 @@ static void DefaultTabs() {
     g_tabs.clear(); g_categories = {L"工作", L"代码", L"生活"};
     Tab t; t.title = L"欢迎"; t.category = L"";
     t.content =
-        L"Dj记事本 V1.5.5\r\n"
+        L"Dj记事本 V1.5.6\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -802,8 +809,8 @@ static int EditorLineCount() {
 }
 static void UpdateTitleStatus() {
     Tab* t = Cur();
-    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.5" APP_SUFFIX)
-                           : L"Dj记事本 V1.5.5" APP_SUFFIX;
+    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.6" APP_SUFFIX)
+                           : L"Dj记事本 V1.5.6" APP_SUFFIX;
     SetWindowTextW(g_hwnd, title.c_str());
     InvalidateRect(g_hwnd, &g_statusRect, FALSE);
 }
@@ -2001,6 +2008,8 @@ static bool ParseWkbak(const std::string& file, int& protectedTabs, bool& global
     }
     static const int encMap[4] = {ENC_GBK, ENC_UTF8, ENC_UTF16LE, ENC_UTF16BE};
     std::vector<Tab> tabs;
+    tabs.reserve(tabCount);
+    cats.reserve(catCount);
     for (uint32_t i = 0; i < tabCount; i++) {
         Tab t; uint32_t enc, x1, x2, x3; std::wstring pwHash;
         if (!wstr(t.title) || !wstr(t.category)) return false;
@@ -2200,7 +2209,7 @@ static bool VerifyPasswordDialog(const std::wstring& title, const std::wstring& 
 }
 
 // ---- online update ----
-#define APP_VERSION_A "1.5.5"
+#define APP_VERSION_A "1.5.6"
 static bool g_updating = false;
 static void SpawnCleanup();
 static void ShowAbout();
@@ -2318,6 +2327,7 @@ static void CheckUpdate() {
     SyncFromEditor();
     std::string newBase, dummy;
     SplitExeTail(exeBytes, newBase, dummy);
+    std::string().swap(exeBytes);  // free download buffer before building image
     std::string data = CompressMax(BuildStoredBytes());
     std::string image = newBase + data;
     image.append(TAIL_MAGIC, 8);
@@ -2334,14 +2344,26 @@ static void CheckUpdate() {
     wchar_t suffix[64];
     wsprintfW(suffix, L".old%lu_%lu", GetCurrentProcessId(), GetTickCount());
     std::wstring oldPath = g_exePath + suffix;
+    // new file name carries the version: DjNotepad-V<ver>-A/B.exe
+    std::wstring dir = g_exePath;
+    size_t slash = dir.find_last_of(L"\\/");
+    dir = slash == std::wstring::npos ? L"" : dir.substr(0, slash + 1);
+    std::wstring newPath = dir + L"DjNotepad-V" + U8ToW(newVer) +
+#ifdef DJ_VARIANT_B
+        L"-B.exe";
+#else
+        L"-A.exe";
+#endif
     DeleteFileW(oldPath.c_str());
+    if (newPath != g_exePath) DeleteFileW(newPath.c_str());
     if (!MoveFileW(g_exePath.c_str(), oldPath.c_str()) ||
-        !MoveFileW(tmpPath.c_str(), g_exePath.c_str())) {
+        !MoveFileW(tmpPath.c_str(), newPath.c_str())) {
         MoveFileW(oldPath.c_str(), g_exePath.c_str());
         DeleteFileW(tmpPath.c_str());
         MessageBoxW(g_hwnd, L"替换旧版本失败。", L"在线更新", MB_OK | MB_ICONERROR);
         return;
     }
+    g_exePath = newPath;
     SetFileAttributesW(oldPath.c_str(), FILE_ATTRIBUTE_HIDDEN);
     g_oldExePath = oldPath;
     g_exeBase = newBase;
@@ -2379,7 +2401,7 @@ static LRESULT CALLBACK AboutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static void ShowAbout() {
     int w = S(460), h = S(320);
     RECT pr; GetWindowRect(g_hwnd, &pr);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.5",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.6",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         pr.left + ((pr.right-pr.left)-w)/2, pr.top + ((pr.bottom-pr.top)-h)/2, w, h,
         g_hwnd, nullptr, g_inst, nullptr);
@@ -2390,7 +2412,7 @@ static void ShowAbout() {
         SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
         return c;
     };
-    mkCtl(L"STATIC", L"Dj记事本 V1.5.5", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
+    mkCtl(L"STATIC", L"Dj记事本 V1.5.6", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
     mkCtl(L"STATIC",
           L"支持代码编辑高亮、编码切换、跨标签搜索，\r\n"
           L"以及标签与全局密码保护。\r\n\r\n"
@@ -2885,7 +2907,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         bool unlocked = false;
         while (!unlocked) {
             std::wstring pw;
-            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.5",
+            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.6",
                     L"记事本已设置全局密码，请输入密码：", L"", true, false, pw)) {
                 return 0;
             }
@@ -2906,11 +2928,24 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         DefaultTabs();
     }
     if (g_tabs.empty()) DefaultTabs();
+    for (auto& t : g_tabs) {
+        if (t.title == L"欢迎" &&
+            t.content.rfind(L"Dj记事本 V", 0) == 0 &&
+            t.content.find(L"示例代码高亮") != std::wstring::npos) {
+            std::vector<Tab> keep = g_tabs;
+            int curKeep = g_current;
+            DefaultTabs();
+            t.content = g_tabs[0].content;
+            g_tabs = keep;
+            g_current = curKeep;
+            break;
+        }
+    }
 
     int w = S(1100), h = S(760);
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.5",
+    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.6",
         WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, showCmd);
