@@ -4550,7 +4550,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 // account shuts it again and stays where it is. Mail kept
                 // on this device has no inbox scope of its own, so it
                 // only expands and shuts.
-                Some(account_id) if !open => {
+                Some(_) if !open => {
                     state
                         .collapsed_sidebar_sections
                         .insert(key.to_string());

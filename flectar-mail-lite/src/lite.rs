@@ -401,6 +401,7 @@ pub(crate) fn core_ready(runtime: &tokio::runtime::Handle, core: Arc<Core>, data
     save_file_state();
 
     let runtime = runtime.clone();
+    let watcher_core = Arc::clone(&core);
     runtime.spawn(async move {
         refresh_from_core(&core).await;
         if let Ok(settings) = core.get_settings().await {
@@ -419,7 +420,7 @@ pub(crate) fn core_ready(runtime: &tokio::runtime::Handle, core: Arc<Core>, data
         }
     });
 
-    spawn_mail_watcher(&runtime, core);
+    spawn_mail_watcher(&runtime, watcher_core);
 }
 
 async fn refresh_from_core(core: &Core) {
