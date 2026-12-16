@@ -11,8 +11,8 @@ if ! command -v zig >/dev/null 2>&1; then
   export PATH="/tmp/zig-x86_64-linux-0.14.1:$PATH"
 fi
 VER=$(grep -o 'APP_VERSION_A "[^"]*"' src/main.cpp | head -1 | cut -d'"' -f2)
-A="DjNotepad-V$VER-A.exe"
-B="DjNotepad-V$VER-B.exe"
+A="Dj记事本-v$VER-A.exe"
+B="Dj记事本-v$VER-B.exe"
 LIBS="-lcomctl32 -lgdi32 -luser32 -lkernel32 -ladvapi32 -lbcrypt -lshell32 -lole32 -lcomdlg32 -lcabinet -lwininet -lgdiplus"
 zig c++ -target x86_64-windows-gnu -O2 -s -std=c++17 -municode -DUNICODE -D_UNICODE \
   src/main.cpp src/app.rc -o "$A" -Wl,--subsystem,windows $LIBS
@@ -22,7 +22,7 @@ rm -f ./*.pdb
 # B版在线更新文件（随 workflow 的 git add -A 一起提交）
 SHA=$(sha256sum "$B" | cut -d' ' -f1)
 mkdir -p update
-printf '%s\nhttps://github.com/djbadboy-56959566-qq-com/soft/releases/download/dj-notepad-v%s/DjNotepad-V%s-B.exe\n%s\n' \
+printf '%s\nhttps://github.com/djbadboy-56959566-qq-com/soft/releases/download/dj-notepad-v%s/Dj记事本-v%s-B.exe\n%s\n' \
   "$VER" "$VER" "$VER" "$SHA" > update/version-b.txt
 sha256sum "$A" "$B"
 # 只保留最新一个 Release：删掉旧版本（workflow 环境里有 GH_TOKEN）

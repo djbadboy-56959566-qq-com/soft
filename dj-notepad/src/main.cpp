@@ -1828,12 +1828,324 @@ static std::string BuildPdf(const std::wstring& title, const std::wstring& conte
     return pdf;
 }
 
+// ---------- Excel .xlsx import (zip + inflate + xml, no third-party libs) ----------
+struct BitReader {
+    const uint8_t* p; const uint8_t* end; uint32_t bitbuf = 0; int bitcnt = 0;
+    int Bits(int need) {
+        while (bitcnt < need) {
+            if (p >= end) return -1;
+            bitbuf |= (uint32_t)(*p++) << bitcnt; bitcnt += 8;
+        }
+        int v = (int)(bitbuf & ((1u << need) - 1));
+        bitbuf >>= need; bitcnt -= need; return v;
+    }
+};
+struct Huffman {
+    int counts[16] = {0};
+    std::vector<int> symbols;
+    bool Build(const uint8_t* lengths, int n) {
+        for (int i = 0; i < n; i++) counts[lengths[i]]++;
+        if (counts[0] == n) return false;
+        int left = 1;
+        for (int len = 1; len < 16; len++) {
+            left <<= 1; left -= counts[len];
+            if (left < 0) return false;
+        }
+        int offs[16] = {0};
+        for (int len = 1; len < 15; len++) offs[len + 1] = offs[len] + counts[len];
+        symbols.assign(n, 0);
+        for (int i = 0; i < n; i++)
+            if (lengths[i]) symbols[offs[lengths[i]]++] = i;
+        return true;
+    }
+    int Decode(BitReader& br) const {
+        int code = 0, first = 0, index = 0;
+        for (int len = 1; len < 16; len++) {
+            int b = br.Bits(1); if (b < 0) return -1;
+            code |= b;
+            int count = counts[len];
+            if (code - count < first) return symbols[index + (code - first)];
+            index += count; first = (first + count) << 1; code <<= 1;
+        }
+        return -1;
+    }
+};
+static bool InflateRaw(const uint8_t* src, size_t srcLen, std::string& out, size_t expect) {
+    static const int lenBase[] = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258};
+    static const int lenExtra[] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
+    static const int distBase[] = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577};
+    static const int distExtra[] = {0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13};
+    BitReader br{src, src + srcLen};
+    out.clear(); out.reserve(expect);
+    for (;;) {
+        int bfinal = br.Bits(1), btype = br.Bits(2);
+        if (bfinal < 0 || btype < 0 || btype == 3) return false;
+        if (btype == 0) {
+            br.bitbuf = 0; br.bitcnt = 0;
+            if (br.end - br.p < 4) return false;
+            int len = br.p[0] | (br.p[1] << 8);
+            br.p += 4;
+            if (br.end - br.p < len) return false;
+            out.append((const char*)br.p, len); br.p += len;
+        } else {
+            Huffman lit, dist;
+            if (btype == 1) {
+                uint8_t ll[288], dd[32];
+                for (int i = 0; i < 144; i++) ll[i] = 8;
+                for (int i = 144; i < 256; i++) ll[i] = 9;
+                for (int i = 256; i < 280; i++) ll[i] = 7;
+                for (int i = 280; i < 288; i++) ll[i] = 8;
+                for (int i = 0; i < 32; i++) dd[i] = 5;
+                if (!lit.Build(ll, 288) || !dist.Build(dd, 32)) return false;
+            } else {
+                int hlit = br.Bits(5), hdist = br.Bits(5), hclen = br.Bits(4);
+                if (hlit < 0 || hdist < 0 || hclen < 0) return false;
+                hlit += 257; hdist += 1; hclen += 4;
+                static const int order[] = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15};
+                uint8_t cl[19] = {0};
+                for (int i = 0; i < hclen; i++) {
+                    int v = br.Bits(3); if (v < 0) return false;
+                    cl[order[i]] = (uint8_t)v;
+                }
+                Huffman ch;
+                if (!ch.Build(cl, 19)) return false;
+                uint8_t lengths[288 + 32] = {0};
+                int total = hlit + hdist;
+                for (int i = 0; i < total;) {
+                    int sym = ch.Decode(br);
+                    if (sym < 0) return false;
+                    if (sym < 16) lengths[i++] = (uint8_t)sym;
+                    else if (sym == 16) {
+                        if (i == 0) return false;
+                        int prev = lengths[i - 1], rep = 3 + br.Bits(2);
+                        if (rep < 3 || i + rep > total) return false;
+                        while (rep--) lengths[i++] = (uint8_t)prev;
+                    } else if (sym == 17) {
+                        int rep = 3 + br.Bits(3);
+                        if (rep < 3 || i + rep > total) return false;
+                        i += rep;
+                    } else {
+                        int rep = 11 + br.Bits(7);
+                        if (rep < 11 || i + rep > total) return false;
+                        i += rep;
+                    }
+                }
+                if (!lit.Build(lengths, hlit) || !dist.Build(lengths + hlit, hdist)) return false;
+            }
+            for (;;) {
+                int sym = lit.Decode(br);
+                if (sym < 0) return false;
+                if (sym < 256) out += (char)sym;
+                else if (sym == 256) break;
+                else {
+                    sym -= 257;
+                    if (sym >= 29) return false;
+                    int len = lenBase[sym] + (lenExtra[sym] ? br.Bits(lenExtra[sym]) : 0);
+                    int dsym = dist.Decode(br);
+                    if (dsym < 0 || dsym >= 30) return false;
+                    int d = distBase[dsym] + (distExtra[dsym] ? br.Bits(distExtra[dsym]) : 0);
+                    if (d < 1 || (size_t)d > out.size()) return false;
+                    size_t from = out.size() - d;
+                    for (int i = 0; i < len; i++) out += out[from + i];
+                }
+                if (out.size() > 256u * 1024 * 1024) return false;
+            }
+        }
+        if (bfinal) break;
+    }
+    return true;
+}
+static bool ZipExtract(const std::string& zip, const std::string& name, std::string& out) {
+    auto u16 = [&](size_t o) { return (uint32_t)(uint8_t)zip[o] | ((uint32_t)(uint8_t)zip[o + 1] << 8); };
+    auto u32 = [&](size_t o) { return u16(o) | (u16(o + 2) << 16); };
+    if (zip.size() < 22) return false;
+    size_t eocd = std::string::npos;
+    for (size_t i = zip.size() - 22;; i--) {
+        if (u32(i) == 0x06054b50) { eocd = i; break; }
+        if (i == 0) break;
+    }
+    if (eocd == std::string::npos) return false;
+    uint32_t count = u16(eocd + 10);
+    size_t pos = u32(eocd + 16);
+    for (uint32_t i = 0; i < count; i++) {
+        if (pos + 46 > zip.size() || u32(pos) != 0x02014b50) return false;
+        uint32_t method = u16(pos + 10);
+        uint32_t compSize = u32(pos + 20), rawSize = u32(pos + 24);
+        uint32_t nameLen = u16(pos + 28), extraLen = u16(pos + 30), commentLen = u16(pos + 32);
+        uint32_t localOff = u32(pos + 42);
+        std::string entry = zip.substr(pos + 46, nameLen);
+        if (entry == name) {
+            if (localOff + 30 > zip.size() || u32(localOff) != 0x04034b50) return false;
+            size_t dataOff = localOff + 30 + u16(localOff + 26) + u16(localOff + 28);
+            if (dataOff + compSize > zip.size()) return false;
+            if (method == 0) { out = zip.substr(dataOff, compSize); return true; }
+            if (method == 8)
+                return InflateRaw((const uint8_t*)zip.data() + dataOff, compSize, out, rawSize);
+            return false;
+        }
+        pos += 46 + nameLen + extraLen + commentLen;
+    }
+    return false;
+}
+static std::wstring XmlUnescape(const std::string& s) {
+    std::string o; o.reserve(s.size());
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '&') {
+            size_t semi = s.find(';', i);
+            if (semi != std::string::npos && semi - i < 12) {
+                std::string e = s.substr(i + 1, semi - i - 1);
+                if (e == "amp") { o += '&'; i = semi; continue; }
+                if (e == "lt") { o += '<'; i = semi; continue; }
+                if (e == "gt") { o += '>'; i = semi; continue; }
+                if (e == "quot") { o += '"'; i = semi; continue; }
+                if (e == "apos") { o += '\''; i = semi; continue; }
+                if (e.size() > 1 && e[0] == '#') {
+                    int cp = (e[1] == 'x' || e[1] == 'X')
+                        ? (int)strtol(e.c_str() + 2, nullptr, 16)
+                        : atoi(e.c_str() + 1);
+                    if (cp > 0 && cp < 0x110000) {
+                        char buf[8]; int n = 0;
+                        if (cp < 0x80) buf[n++] = (char)cp;
+                        else if (cp < 0x800) { buf[n++] = (char)(0xC0 | (cp >> 6)); buf[n++] = (char)(0x80 | (cp & 63)); }
+                        else if (cp < 0x10000) { buf[n++] = (char)(0xE0 | (cp >> 12)); buf[n++] = (char)(0x80 | ((cp >> 6) & 63)); buf[n++] = (char)(0x80 | (cp & 63)); }
+                        else { buf[n++] = (char)(0xF0 | (cp >> 18)); buf[n++] = (char)(0x80 | ((cp >> 12) & 63)); buf[n++] = (char)(0x80 | ((cp >> 6) & 63)); buf[n++] = (char)(0x80 | (cp & 63)); }
+                        o.append(buf, n); i = semi; continue;
+                    }
+                }
+            }
+        }
+        o += s[i];
+    }
+    return U8ToW(o);
+}
+static std::wstring XmlAttr(const std::string& tag, const char* attr) {
+    std::string key = std::string(attr) + "=\"";
+    size_t p = tag.find(key);
+    if (p == std::string::npos) return L"";
+    p += key.size();
+    size_t e = tag.find('"', p);
+    if (e == std::string::npos) return L"";
+    return XmlUnescape(tag.substr(p, e - p));
+}
+static std::wstring XmlInnerText(const std::string& xml, size_t from, size_t to, const char* tagName) {
+    // concatenate all <t>...</t> (or given tag) text in range
+    std::wstring out;
+    std::string open = std::string("<") + tagName;
+    std::string close = std::string("</") + tagName + ">";
+    size_t p = from;
+    while (p < to) {
+        size_t a = xml.find(open, p);
+        if (a == std::string::npos || a >= to) break;
+        size_t gt = xml.find('>', a);
+        if (gt == std::string::npos || gt >= to) break;
+        if (gt > a && xml[gt - 1] == '/') { p = gt + 1; continue; }
+        size_t b = xml.find(close, gt);
+        if (b == std::string::npos || b > to) break;
+        out += XmlUnescape(xml.substr(gt + 1, b - gt - 1));
+        p = b + close.size();
+    }
+    return out;
+}
+static bool ImportXlsx(const std::string& bytes, const std::wstring& fileTitle) {
+    std::string workbook;
+    if (!ZipExtract(bytes, "xl/workbook.xml", workbook)) return false;
+    std::vector<std::wstring> shared;
+    std::string ss;
+    if (ZipExtract(bytes, "xl/sharedStrings.xml", ss)) {
+        size_t p = 0;
+        while (true) {
+            size_t a = ss.find("<si>", p);
+            size_t a2 = ss.find("<si ", p);
+            if (a2 < a) a = a2;
+            if (a == std::string::npos) break;
+            size_t b = ss.find("</si>", a);
+            if (b == std::string::npos) break;
+            shared.push_back(XmlInnerText(ss, a, b, "t"));
+            p = b + 5;
+        }
+    }
+    // sheet names in order
+    std::vector<std::wstring> sheetNames;
+    size_t p = 0;
+    while (true) {
+        size_t a = workbook.find("<sheet ", p);
+        if (a == std::string::npos) break;
+        size_t gt = workbook.find('>', a);
+        if (gt == std::string::npos) break;
+        sheetNames.push_back(XmlAttr(workbook.substr(a, gt - a), "name"));
+        p = gt + 1;
+    }
+    if (sheetNames.empty()) sheetNames.push_back(L"Sheet1");
+    int imported = 0;
+    for (size_t si = 0; si < sheetNames.size(); si++) {
+        std::string sheet;
+        std::string entry = "xl/worksheets/sheet" + std::to_string(si + 1) + ".xml";
+        if (!ZipExtract(bytes, entry, sheet)) continue;
+        std::wstring text;
+        size_t rp = 0;
+        while (true) {
+            size_t ra = sheet.find("<row", rp);
+            if (ra == std::string::npos) break;
+            size_t rgt = sheet.find('>', ra);
+            if (rgt == std::string::npos) break;
+            size_t rb = sheet.find("</row>", rgt);
+            size_t rowEnd = (rb == std::string::npos) ? sheet.size() : rb;
+            std::wstring line;
+            int col = 0;
+            size_t cp = rgt;
+            while (true) {
+                size_t ca = sheet.find("<c ", cp);
+                size_t ca2 = sheet.find("<c>", cp);
+                if (ca2 < ca) ca = ca2;
+                if (ca == std::string::npos || ca >= rowEnd) break;
+                size_t cgt = sheet.find('>', ca);
+                if (cgt == std::string::npos || cgt > rowEnd) break;
+                std::string ctag = sheet.substr(ca, cgt - ca);
+                std::wstring ref = XmlAttr(ctag, "r");
+                std::wstring type = XmlAttr(ctag, "t");
+                int cellCol = 0;
+                for (wchar_t ch : ref) {
+                    if (ch >= L'A' && ch <= L'Z') cellCol = cellCol * 26 + (ch - L'A' + 1);
+                    else break;
+                }
+                if (cellCol > 0) {
+                    while (col < cellCol - 1) { line += L"\t"; col++; }
+                }
+                std::wstring val;
+                if (!(cgt > ca && sheet[cgt - 1] == '/')) {
+                    size_t cb = sheet.find("</c>", cgt);
+                    if (cb == std::string::npos || cb > rowEnd) cb = rowEnd;
+                    if (type == L"inlineStr") {
+                        val = XmlInnerText(sheet, cgt, cb, "t");
+                    } else {
+                        val = XmlInnerText(sheet, cgt, cb, "v");
+                        if (type == L"s" && !val.empty()) {
+                            int idx = _wtoi(val.c_str());
+                            val = (idx >= 0 && idx < (int)shared.size()) ? shared[idx] : L"";
+                        }
+                    }
+                    cp = cb + 4;
+                } else cp = cgt + 1;
+                if (col > 0 || !line.empty()) line += L"\t";
+                line += val;
+                col++;
+            }
+            text += line + L"\r\n";
+            rp = (rb == std::string::npos) ? sheet.size() : rb + 6;
+        }
+        std::wstring title = sheetNames[si].empty() ? fileTitle : sheetNames[si];
+        NewTab(title, text, L"", ENC_UTF8);
+        imported++;
+    }
+    return imported > 0;
+}
+
 // ---------- commands ----------
 static void DoOpenFile() {
     wchar_t path[MAX_PATH] = L"";
     OPENFILENAMEW ofn{}; ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_hwnd;
-    ofn.lpstrFilter = L"文本文件 (*.txt;*.md;*.log;*.ini;*.json;*.xml;*.csv)\0*.txt;*.md;*.log;*.ini;*.json;*.xml;*.csv\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFilter = L"文本/Excel (*.txt;*.md;*.log;*.ini;*.json;*.xml;*.csv;*.xlsx)\0*.txt;*.md;*.log;*.ini;*.json;*.xml;*.csv;*.xlsx\0Excel (*.xlsx)\0*.xlsx\0所有文件 (*.*)\0*.*\0";
     ofn.lpstrFile = path; ofn.nMaxFile = MAX_PATH;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
     ofn.lpstrTitle = L"打开文件";
@@ -1841,6 +2153,19 @@ static void DoOpenFile() {
     std::string bytes;
     if (!ReadFileBytes(path, bytes)) {
         MessageBoxW(g_hwnd, L"打开文件失败。", L"提示", MB_OK | MB_ICONERROR); return;
+    }
+    {
+        std::wstring low = ToLowerW(path);
+        if (low.size() > 5 && low.compare(low.size() - 5, 5, L".xlsx") == 0) {
+            std::wstring fn = path;
+            size_t slash = fn.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) fn = fn.substr(slash + 1);
+            size_t dot = fn.find_last_of(L'.');
+            if (dot != std::wstring::npos) fn = fn.substr(0, dot);
+            if (!ImportXlsx(bytes, fn))
+                MessageBoxW(g_hwnd, L"Excel 文件导入失败（仅支持 .xlsx）。", L"提示", MB_OK | MB_ICONERROR);
+            return;
+        }
     }
     int enc; std::wstring text = DecodeBytes(bytes, enc);
     // normalize line endings to CRLF for RichEdit
@@ -2344,11 +2669,11 @@ static void CheckUpdate() {
     wchar_t suffix[64];
     wsprintfW(suffix, L".old%lu_%lu", GetCurrentProcessId(), GetTickCount());
     std::wstring oldPath = g_exePath + suffix;
-    // new file name carries the version: DjNotepad-V<ver>-A/B.exe
+    // new file name carries the version: Dj记事本-v<ver>-A/B.exe
     std::wstring dir = g_exePath;
     size_t slash = dir.find_last_of(L"\\/");
     dir = slash == std::wstring::npos ? L"" : dir.substr(0, slash + 1);
-    std::wstring newPath = dir + L"DjNotepad-V" + U8ToW(newVer) +
+    std::wstring newPath = dir + L"Dj记事本-v" + U8ToW(newVer) +
 #ifdef DJ_VARIANT_B
         L"-B.exe";
 #else
