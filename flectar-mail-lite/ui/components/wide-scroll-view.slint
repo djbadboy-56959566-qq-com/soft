@@ -1,0 +1,52 @@
+// Lite: a ScrollView with a slightly wider, easier-to-grab scrollbar
+// thumb (the fluent style's is 8px). Used by the settings pages; the
+// inner ScrollView's own bar is off and this draws its own, draggable.
+import { ScrollView } from "std-widgets.slint";
+import { AppTheme } from "../design-system.slint";
+
+export component WideScrollView inherits Rectangle {
+    in-out property <length> content-y <=> inner.content-y;
+    in-out property <length> content-width <=> inner.content-width;
+    in-out property <bool> mouse-drag-pan-enabled <=> inner.mouse-drag-pan-enabled;
+    in property <ScrollBarPolicy> horizontal-scrollbar-policy;
+    out property <length> visible-width <=> inner.visible-width;
+    out property <length> visible-height <=> inner.visible-height;
+
+    private property <length> range: max(0px, inner.content-height - inner.visible-height);
+    private property <length> thumb-height: root.range <= 0px ? 0px
+        : max(44px, inner.visible-height * inner.visible-height / inner.content-height);
+    private property <length> start-content-y;
+
+    inner := ScrollView {
+        width: parent.width;
+        height: parent.height;
+        vertical-scrollbar-policy: always-off;
+        horizontal-scrollbar-policy: always-off;
+        @children
+    }
+
+    if root.range > 0px : Rectangle {
+        x: parent.width - self.width - 3px;
+        y: (parent.height - root.thumb-height) * (-root.content-y / root.range);
+        width: 12px;
+        height: root.thumb-height;
+        border-radius: 6px;
+        background: AppTheme.secondary;
+        opacity: thumb-hit.has-hover || thumb-hit.pressed ? 0.95 : 0.55;
+        thumb-hit := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    root.start-content-y = root.content-y;
+                }
+            }
+            moved => {
+                root.content-y = clamp(
+                    root.start-content-y
+                        - (self.mouse-y - self.pressed-y)
+                            / max(1px, root.height - root.thumb-height) * root.range,
+                    -root.range, 0px);
+            }
+        }
+    }
+}

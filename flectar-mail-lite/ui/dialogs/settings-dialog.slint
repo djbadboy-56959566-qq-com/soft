@@ -21,7 +21,8 @@ import { MessageColors } from "../message-colors.slint";
 import { MailAdvancedFields, MailPorts, MailSecurityFields } from "../components/mail-security-fields.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
-import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { WideScrollView } from "../components/wide-scroll-view.slint";
 import { AccountGridRow, AccountProblem, AccountRow, CalendarConnectionRow, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
 import { AccountCalendars } from "../components/account-calendars.slint";
 import { InviteDeviceDialog, JoinDeviceDialog, RecoveryWordsDialog, RedeemCodeDialog, SyncSettingsPage, SyncUi } from "../device-sync.slint";
@@ -1204,7 +1205,7 @@ export component SettingsDialog inherits Rectangle {
                 + (SystemNotifications.availability != "" ? " " + root.notifications-title : "")
             : card == 15 ? (RendererSettings.available ? @tr("Renderer") : "")
             : card == 16 ? (root.download_directory_available ? @tr("Download location") : "")
-            : card == 17 ? @tr("WebDAV sync") + " webdav jianguoyun teracloud 同步 坚果云"
+            : card == 17 ? "" // Lite: WebDAV moved to the Storage page
             : card == 18 ? @tr("New mail push") + " telegram wechat 推送 微信"
             : card == 19 ? @tr("Attachment auto-download") + " attachment download 附件 自动下载"
             : @tr("Keywords and updates") + " keyword update 关键词 更新 到期 续期 账单";
@@ -1289,7 +1290,7 @@ export component SettingsDialog inherits Rectangle {
             : section == "Shortcuts"
             ? @tr("shortcuts keyboard keys compose search archive spam junk trash delete navigation messages reading find zoom caret tabs")
             : section == "Data"
-            ? @tr("storage data usage mail attachments files databases backup snapshot import export delete")
+            ? @tr("storage data usage mail attachments files databases backup snapshot import export delete") + " webdav jianguoyun teracloud 同步 坚果云"
             : section == "Network"
             ? @tr("network proxy socks http connect internet connection firewall tor vpn office no proxy")
             : section == "Agents"
@@ -1874,7 +1875,7 @@ export component SettingsDialog inherits Rectangle {
                     height: parent.height;
                     background: root.surface-raised;
 
-                    if root.settings_tab == "General" : general-scroll := ScrollView {
+                    if root.settings_tab == "General" : general-scroll := WideScrollView {
                         // Another tab, or a search's results, start at the top.
                         property <int> tab: root.general-tab;
                         changed tab => { self.content-y = 0px; }
@@ -1893,18 +1894,6 @@ export component SettingsDialog inherits Rectangle {
 
                             SettingsPageTitle { label: @tr("General"); title-color: root.title-color; }
                             Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Manage appearance, privacy, and synchronization."); color: root.secondary-text; font-size: TypeScale.secondary; wrap: word-wrap; }
-
-                            // Lite: WebDAV sync heads the General page, where
-                            // it is found at once, not buried in System.
-                            if root.general-card-shown(17) : LiteWebdavCard {
-                                compact: root.compact;
-                                surface: root.surface;
-                                border-subtle: root.border-subtle;
-                                heading: root.heading;
-                                body-text: root.body-text;
-                                faint-text: root.faint-text;
-                                error-color: AppTheme.destructive;
-                            }
 
                             // The page's settings in four tabs, one shown at a time. A
                             // search lists what it found on all of them instead.
@@ -2544,54 +2533,6 @@ export component SettingsDialog inherits Rectangle {
                                 accessible-role: tab-panel;
                                 accessible-label: root.general-tab-labels[3];
                                 spacing: 12px;
-                                if root.general-card-shown(12) : Rectangle {
-                                    height: max(root.compact ? 154px : 116px, self.preferred-height);
-                                    background: root.surface;
-                                    border-radius: LayoutMetrics.corner-radius;
-                                    border-width: 1px;
-                                    border-color: root.border-subtle;
-                                    VerticalBox {
-                                        padding-top: 15px;
-                                        padding-right: 20px;
-                                        padding-bottom: 15px;
-                                        padding-left: 20px;
-                                        spacing: 5px;
-                                        Text { text: @tr("Language and time"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
-                                        SettingsSelectRow {
-                                            compact: root.compact;
-                                            title: @tr("Display language");
-                                            description: root.language_mode == "system" ? @tr("Follow your device language when a translation is available.") : @tr("Choose the language used throughout Flectar Mail.");
-                                            choices: root.language-choices;
-                                            selected-index: root.language-index;
-                                            title-color: root.body-text;
-                                            description-color: root.faint-text;
-                                            selected(index, value) => { root.select-language(index); }
-                                        }
-                                        Rectangle { height: 1px; background: root.border-subtle; }
-                                        SettingsSelectRow {
-                                            compact: root.compact;
-                                            title: @tr("Time format");
-                                            description: root.time_format == "automatic" ? @tr("Follow your region, for example {}.", root.time_format_sample) : @tr("Times appear as {}.", root.time_format_sample);
-                                            choices: root.time-format-options;
-                                            selected-index: root.time-format-index;
-                                            title-color: root.body-text;
-                                            description-color: root.faint-text;
-                                            selected(index, value) => { root.select-time-format(index); }
-                                        }
-                                        Rectangle { height: 1px; background: root.border-subtle; }
-                                        SettingsSelectRow {
-                                            compact: root.compact;
-                                            title: @tr("First day of week");
-                                            description: root.first_weekday == "automatic" ? @tr("Follow your region, which starts weeks on {}.", root.regional_first_weekday) : @tr("Weeks start on this day in the calendar, date pickers and message list.");
-                                            choices: root.first-weekday-options;
-                                            selected-index: root.first-weekday-index;
-                                            title-color: root.body-text;
-                                            description-color: root.faint-text;
-                                            selected(index, value) => { root.select-first-weekday(index); }
-                                        }
-                                    }
-                                }
-
                                 if root.integrations_available && root.general-card-shown(13) : Rectangle {
                                     height: self.preferred-height;
                                     background: root.surface;
@@ -2723,6 +2664,54 @@ export component SettingsDialog inherits Rectangle {
                                                     }
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+
+                                if root.general-card-shown(12) : Rectangle {
+                                    height: max(root.compact ? 154px : 116px, self.preferred-height);
+                                    background: root.surface;
+                                    border-radius: LayoutMetrics.corner-radius;
+                                    border-width: 1px;
+                                    border-color: root.border-subtle;
+                                    VerticalBox {
+                                        padding-top: 15px;
+                                        padding-right: 20px;
+                                        padding-bottom: 15px;
+                                        padding-left: 20px;
+                                        spacing: 5px;
+                                        Text { text: @tr("Language and time"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Display language");
+                                            description: root.language_mode == "system" ? @tr("Follow your device language when a translation is available.") : @tr("Choose the language used throughout Flectar Mail.");
+                                            choices: root.language-choices;
+                                            selected-index: root.language-index;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { root.select-language(index); }
+                                        }
+                                        Rectangle { height: 1px; background: root.border-subtle; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Time format");
+                                            description: root.time_format == "automatic" ? @tr("Follow your region, for example {}.", root.time_format_sample) : @tr("Times appear as {}.", root.time_format_sample);
+                                            choices: root.time-format-options;
+                                            selected-index: root.time-format-index;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { root.select-time-format(index); }
+                                        }
+                                        Rectangle { height: 1px; background: root.border-subtle; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("First day of week");
+                                            description: root.first_weekday == "automatic" ? @tr("Follow your region, which starts weeks on {}.", root.regional_first_weekday) : @tr("Weeks start on this day in the calendar, date pickers and message list.");
+                                            choices: root.first-weekday-options;
+                                            selected-index: root.first-weekday-index;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { root.select-first-weekday(index); }
                                         }
                                     }
                                 }
@@ -2938,7 +2927,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Contacts" : contacts-settings-scroll := ScrollView {
+                    if root.settings_tab == "Contacts" : contacts-settings-scroll := WideScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -3135,7 +3124,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Translation" : translation-settings-scroll := ScrollView {
+                    if root.settings_tab == "Translation" : translation-settings-scroll := WideScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -3166,7 +3155,7 @@ export component SettingsDialog inherits Rectangle {
 
                     // Built only while it shows, as each page always built makes
                     // the account view's stack frame bigger.
-                    if root.settings_tab == "AI" : ai-settings-scroll := ScrollView {
+                    if root.settings_tab == "AI" : ai-settings-scroll := WideScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -3193,7 +3182,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    rules-settings-scroll := ScrollView {
+                    rules-settings-scroll := WideScrollView {
                         visible: root.settings_tab == "Rules";
                         width: parent.width;
                         height: parent.height;
@@ -3440,7 +3429,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    accounts-scroll := ScrollView {
+                    accounts-scroll := WideScrollView {
                         visible: root.settings_tab == "Accounts";
                         width: parent.width;
                         height: parent.height;
@@ -3458,102 +3447,6 @@ export component SettingsDialog inherits Rectangle {
                                 text: root.sync_status;
                                 text-color: root.secondary-text;
                                 font-size: TypeScale.secondary;
-                            }
-                            // Lite: accounts as small cards, three to a row,
-                            // one provider's accounts together (the model
-                            // arrives provider-grouped). A card opens that
-                            // account's settings below; its grip drags to
-                            // reorder, as the full card's did.
-                            if root.account_grid.length > 0 : Rectangle {
-                                private property <int> cols: root.compact ? 2 : 3;
-                                private property <length> cell-w: (self.width - (self.cols - 1) * 10px) / self.cols;
-                                height: ((root.account_grid.length + self.cols - 1) / self.cols) * 102px - 10px;
-                                for cell[cell-index] in root.account_grid : DropArea {
-                                    x: mod(cell-index, parent.cols) * (parent.cell-w + 10px);
-                                    y: floor(cell-index / parent.cols) * 102px;
-                                    width: parent.cell-w;
-                                    height: 92px;
-                                    can-drop(event) => root.read_account_transfer(event.data) != "" ? DragAction.move : DragAction.none;
-                                    dropped(event) => {
-                                        let source = root.read_account_transfer(event.data);
-                                        if source == "" {
-                                            return DragAction.none;
-                                        }
-                                        root.reorder_account(source, cell.id, event.position.x > self.width / 2);
-                                        return DragAction.move;
-                                    }
-                                    Rectangle {
-                                        background: parent.has-drag || root.open-account == cell.id ? root.accent-soft : root.surface;
-                                        border-radius: LayoutMetrics.container-radius;
-                                        border-width: parent.has-drag || root.open-account == cell.id ? 2px : 1px;
-                                        border-color: parent.has-drag || root.open-account == cell.id ? root.accent : root.border-subtle;
-                                        TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => {
-                                                root.open-account = root.open-account == cell.id ? -1 : cell.id;
-                                            }
-                                        }
-                                        VerticalLayout {
-                                            padding: 12px;
-                                            spacing: 4px;
-                                            HorizontalLayout {
-                                                spacing: 8px;
-                                                cross-axis-alignment: center;
-                                                Rectangle {
-                                                    width: 30px;
-                                                    height: 30px;
-                                                    border-radius: 15px;
-                                                    background: cell.color;
-                                                    Text {
-                                                        text: cell.initials;
-                                                        color: #ffffff;
-                                                        font-size: TypeScale.secondary;
-                                                        font-weight: 700;
-                                                        horizontal-alignment: center;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-                                                Text {
-                                                    horizontal-stretch: 1;
-                                                    text: root.family-label(cell);
-                                                    color: root.heading;
-                                                    font-size: TypeScale.body;
-                                                    font-weight: 700;
-                                                    overflow: elide;
-                                                    vertical-alignment: center;
-                                                }
-                                                if cell.receive_only : Text {
-                                                    text: @tr("Receive only");
-                                                    color: root.faint-text;
-                                                    font-size: TypeScale.caption;
-                                                    vertical-alignment: center;
-                                                }
-                                                if !root.compact : DragArea {
-                                                    width: 16px;
-                                                    height: 28px;
-                                                    data: root.make_account_transfer(cell.drag_key);
-                                                    allow-move: true;
-                                                    Image {
-                                                        x: 0px;
-                                                        y: (parent.height - self.height) / 2;
-                                                        width: 16px;
-                                                        height: 16px;
-                                                        source: @image-url("../icons/lucide/outline/grip-vertical.svg");
-                                                        colorize: root.muted-text;
-                                                        image-fit: contain;
-                                                        accessible-role: none;
-                                                    }
-                                                }
-                                            }
-                                            Text {
-                                                text: cell.email;
-                                                color: root.secondary-text;
-                                                font-size: TypeScale.caption;
-                                                overflow: elide;
-                                            }
-                                        }
-                                    }
-                                }
                             }
                             Rectangle {
                                 visible: false; // Lite C1: profiles cut
@@ -3885,10 +3778,6 @@ export component SettingsDialog inherits Rectangle {
                                 private property <length> tabs-end: account-tabs.y + account-tabs.height;
                                 private property <length> expanded-height: (root.account-tab == 0 ? lite-section.y + lite-section.height : mail-settings.y + mail-settings.height)
                                     + (root.compact ? 18px : 16px);
-                                // Lite: the small cards above are the account
-                                // list; a full card shows only while its
-                                // account is open (or the only account).
-                                visible: self.expanded;
                                 height: self.expanded ? self.expanded-height : self.collapsed-height;
                                 animate height { duration: 230ms; easing: spring(0); enabled: MotionSettings.movement; }
                                 can-drop(event) => root.read_account_transfer(event.data) != "" ? DragAction.move : DragAction.none;
@@ -4594,7 +4483,7 @@ export component SettingsDialog inherits Rectangle {
                     // Made only while it shows. Slint builds the account view's
                     // elements in one stack frame, which every page always there
                     // makes larger.
-                    if root.settings_tab == "Network" : network-settings-scroll := ScrollView {
+                    if root.settings_tab == "Network" : network-settings-scroll := WideScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -4621,7 +4510,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Data" : data-scroll := ScrollView {
+                    if root.settings_tab == "Data" : data-scroll := WideScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -4656,6 +4545,18 @@ export component SettingsDialog inherits Rectangle {
                                 body-text: root.body-text;
                                 secondary-text: root.secondary-text;
                                 refresh => { root.load_storage_usage(); }
+                            }
+
+                            // Lite: WebDAV sync lives on the Storage page,
+                            // collapsible, status line always visible.
+                            LiteWebdavCard {
+                                compact: root.compact;
+                                surface: root.surface;
+                                border-subtle: root.border-subtle;
+                                heading: root.heading;
+                                body-text: root.body-text;
+                                faint-text: root.faint-text;
+                                error-color: AppTheme.destructive;
                             }
 
                             // Mail kept on this device alone.
@@ -4719,7 +4620,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Notifications" : notifications-scroll := ScrollView {
+                    if root.settings_tab == "Notifications" : notifications-scroll := WideScrollView {
                         width: parent.width; height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
                         content-width: self.visible-width;
@@ -4870,7 +4771,7 @@ export component SettingsDialog inherits Rectangle {
 
                     // Built only while it shows, as each page always built makes
                     // the account view's stack frame bigger.
-                    if root.settings_tab == "Shortcuts" : shortcuts-scroll := ScrollView {
+                    if root.settings_tab == "Shortcuts" : shortcuts-scroll := WideScrollView {
                         width: parent.width; height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
                         content-width: self.visible-width;
@@ -4954,7 +4855,7 @@ export component SettingsDialog inherits Rectangle {
 
                     // Built only while it shows, as each page always built makes
                     // the account view's stack frame bigger.
-                    if root.settings_tab == "Sync" : sync-scroll := ScrollView {
+                    if root.settings_tab == "Sync" : sync-scroll := WideScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -4982,7 +4883,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Agents" : agents-scroll := ScrollView {
+                    if root.settings_tab == "Agents" : agents-scroll := WideScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -5010,7 +4911,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Services" : services-scroll := ScrollView {
+                    if root.settings_tab == "Services" : services-scroll := WideScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -5040,7 +4941,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "About" : about-scroll := ScrollView {
+                    if root.settings_tab == "About" : about-scroll := WideScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -5463,7 +5364,7 @@ export component SettingsDialog inherits Rectangle {
 
                         // Keep the actions reachable when the Android keyboard
                         // shrinks the window or a connection error wraps.
-                        caldav-scroll := ScrollView {
+                        caldav-scroll := WideScrollView {
                             vertical-stretch: 1;
                             min-height: 0px;
                             content-width: self.visible-width;
@@ -5616,7 +5517,7 @@ export component SettingsDialog inherits Rectangle {
 
                         // Keep the actions reachable when the Android keyboard
                         // shrinks the window or a connection error wraps.
-                        carddav-scroll := ScrollView {
+                        carddav-scroll := WideScrollView {
                             vertical-stretch: 1;
                             min-height: 0px;
                             preferred-height: carddav-fields.preferred-height;
@@ -5758,7 +5659,7 @@ export component SettingsDialog inherits Rectangle {
                             IconButton { width: LayoutMetrics.desktop-icon-button-size; height: LayoutMetrics.desktop-icon-button-size; icon: @image-url("../icons/lucide/outline/x.svg"); icon-color: root.secondary-text; idle-background: transparent; hover-background: root.accent-soft; tooltip-text: @tr("Close"); clicked => { root.account_form_open = false; } }
                         }
 
-                        account-scroll := ScrollView {
+                        account-scroll := WideScrollView {
                             vertical-stretch: 1;
                             content-width: self.visible-width;
                             mouse-drag-pan-enabled: root.compact;
@@ -5931,7 +5832,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                         reject
                     }
-                    ScrollView {
+                    WideScrollView {
                         width: parent.width;
                         height: parent.height;
                         content-width: self.visible-width;

@@ -102,66 +102,123 @@ component WebdavServerFields inherits VerticalLayout {
     }
 }
 
-export component LiteWebdavCard inherits LiteCard {
+// Lite: WebDAV sync on the Storage page, collapsible: the title row
+// (with the status line) always shows, the server fields fold away.
+export component LiteWebdavCard inherits Rectangle {
+    in property <bool> compact;
+    in property <color> surface;
+    in property <color> border-subtle;
+    in property <color> heading;
     in property <color> body-text;
     in property <color> faint-text;
     in property <color> error-color;
-    title: @tr("WebDAV sync");
-    description: @tr("Accounts, settings, templates, rules, theme color, account order and colors sync encrypted. Mail itself does not sync. Every server set up is written; the newest copy wins.");
-    WebdavServerFields {
-        label: @tr("Primary · Jianguoyun");
-        label-color: root.body-text;
-        url <=> LiteUi.webdav-primary-url;
-        user <=> LiteUi.webdav-primary-user;
-        password <=> LiteUi.webdav-primary-password;
-    }
-    Rectangle { height: 1px; background: root.border-subtle; }
-    WebdavServerFields {
-        label: @tr("Backup · TeraCloud");
-        label-color: root.body-text;
-        url <=> LiteUi.webdav-backup-url;
-        user <=> LiteUi.webdav-backup-user;
-        password <=> LiteUi.webdav-backup-password;
-    }
-    Rectangle { height: 1px; background: root.border-subtle; }
-    WebdavServerFields {
-        label: @tr("Custom server");
-        label-color: root.body-text;
-        url <=> LiteUi.webdav-custom-url;
-        user <=> LiteUi.webdav-custom-user;
-        password <=> LiteUi.webdav-custom-password;
-    }
-    Rectangle { height: 1px; background: root.border-subtle; }
-    FormField {
-        label: @tr("Sync password (optional)");
-        placeholder: @tr("Empty uses the primary app password");
-        value <=> LiteUi.webdav-sync-password;
-        input-type: InputType.password;
-        label-color: root.body-text;
-        edited(value) => { LiteUi.save(); }
-    }
-    Text {
-        text: @tr("The synced data is encrypted with this password before it leaves the device. Every device must use the same one.");
-        color: root.faint-text;
-        font-size: TypeScale.caption;
-        wrap: word-wrap;
-    }
-    HorizontalLayout {
-        spacing: 12px;
-        Button {
-            width: max(112px, self.content-width);
-            primary: true;
-            text: LiteUi.webdav-syncing ? @tr("Syncing…") : @tr("Sync now");
-            enabled: !LiteUi.webdav-syncing;
-            clicked => { LiteUi.sync-now(); }
+    private property <bool> expanded: false;
+    height: self.preferred-height;
+    background: root.surface;
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: 1px;
+    border-color: root.border-subtle;
+    VerticalBox {
+        padding-top: 15px;
+        padding-right: 20px;
+        padding-bottom: 15px;
+        padding-left: 20px;
+        spacing: 8px;
+        header := Rectangle {
+            height: max(28px, header-row.preferred-height);
+            header-row := HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text {
+                    text: @tr("WebDAV sync");
+                    color: root.heading;
+                    font-size: TypeScale.subtitle;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: LiteUi.webdav-status != "" ? LiteUi.webdav-status
+                        : LiteUi.webdav-sidebar-status;
+                    color: root.faint-text;
+                    font-size: TypeScale.caption;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.expanded ? "▾" : "▸";
+                    color: root.faint-text;
+                    font-size: TypeScale.body;
+                    vertical-alignment: center;
+                }
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.expanded = !root.expanded; }
+            }
         }
-        Text {
-            horizontal-stretch: 1;
-            text: LiteUi.webdav-status;
+        if root.expanded : Text {
+            text: @tr("Accounts, settings, templates, rules, theme color, account order and colors sync encrypted. Mail itself does not sync. Every server set up is written; the newest copy wins.");
+            color: root.heading;
+            opacity: 0.65;
+            font-size: TypeScale.caption;
+            wrap: word-wrap;
+        }
+        if root.expanded : WebdavServerFields {
+            label: @tr("Primary · Jianguoyun");
+            label-color: root.body-text;
+            url <=> LiteUi.webdav-primary-url;
+            user <=> LiteUi.webdav-primary-user;
+            password <=> LiteUi.webdav-primary-password;
+        }
+        if root.expanded : Rectangle { height: 1px; background: root.border-subtle; }
+        if root.expanded : WebdavServerFields {
+            label: @tr("Backup · TeraCloud");
+            label-color: root.body-text;
+            url <=> LiteUi.webdav-backup-url;
+            user <=> LiteUi.webdav-backup-user;
+            password <=> LiteUi.webdav-backup-password;
+        }
+        if root.expanded : Rectangle { height: 1px; background: root.border-subtle; }
+        if root.expanded : WebdavServerFields {
+            label: @tr("Custom server");
+            label-color: root.body-text;
+            url <=> LiteUi.webdav-custom-url;
+            user <=> LiteUi.webdav-custom-user;
+            password <=> LiteUi.webdav-custom-password;
+        }
+        if root.expanded : Rectangle { height: 1px; background: root.border-subtle; }
+        if root.expanded : FormField {
+            label: @tr("Sync password (optional)");
+            placeholder: @tr("Empty uses the primary app password");
+            value <=> LiteUi.webdav-sync-password;
+            input-type: InputType.password;
+            label-color: root.body-text;
+            edited(value) => { LiteUi.save(); }
+        }
+        if root.expanded : Text {
+            text: @tr("The synced data is encrypted with this password before it leaves the device. Every device must use the same one.");
             color: root.faint-text;
             font-size: TypeScale.caption;
-            vertical-alignment: center;
             wrap: word-wrap;
+        }
+        if root.expanded : HorizontalLayout {
+            spacing: 12px;
+            Button {
+                width: max(112px, self.content-width);
+                primary: true;
+                text: LiteUi.webdav-syncing ? @tr("Syncing…") : @tr("Sync now");
+                enabled: !LiteUi.webdav-syncing;
+                clicked => { LiteUi.sync-now(); }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: LiteUi.webdav-status;
+                color: root.faint-text;
+                font-size: TypeScale.caption;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
         }
     }
 }
