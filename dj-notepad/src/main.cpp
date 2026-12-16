@@ -2986,7 +2986,7 @@ static void HandleCommand(int id) {
                 if (g_tabs[i].title == L"欢迎") { found = i; break; }
             if (found >= 0) {
                 if (g_tabs[found].unlocked) g_tabs[found].content = WelcomeText();
-                SwitchTab(found);
+                SelectTab(found, true);
             } else {
                 NewTab(L"欢迎", WelcomeText(), L"", ENC_UTF8);
             }
