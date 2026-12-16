@@ -7,14 +7,20 @@ on:
         description: Release tag to upload packages to
         required: true
         default: flectar-mail-lite-v0.1.0-beta.1
-      run_windows_linux:
-        description: Run id with Windows and Linux artifacts
+      run_win_macx64:
+        description: Run id with Windows x64/arm64 and macOS x64 artifacts
         required: true
-      run_macos_ios:
-        description: Run id with macOS and iOS artifacts
+      run_linux:
+        description: Run id with Linux x64/arm64 artifacts
         required: true
       run_android:
         description: Run id with Android artifact
+        required: true
+      run_ios:
+        description: Run id with iOS artifact
+        required: true
+      run_macarm:
+        description: Run id with macOS arm64 artifact
         required: true
 
 permissions:
@@ -25,38 +31,56 @@ jobs:
   upload:
     runs-on: ubuntu-22.04
     steps:
-      - name: Download Windows and Linux packages
+      - name: Download Windows and macOS x64 packages
         uses: actions/download-artifact@v4
         with:
-          run-id: ${{ inputs.run_windows_linux }}
-          github-token: ${{ github.token }}
-          path: pkg/winlinux
-      - name: Download macOS and iOS packages
+          run-id: ${{ inputs.run_win_macx64 }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: pkg/winmac
+      - name: Download Linux packages
         uses: actions/download-artifact@v4
         with:
-          run-id: ${{ inputs.run_macos_ios }}
-          github-token: ${{ github.token }}
-          path: pkg/macios
+          run-id: ${{ inputs.run_linux }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: pkg/linux
       - name: Download Android package
         uses: actions/download-artifact@v4
         with:
           run-id: ${{ inputs.run_android }}
-          github-token: ${{ github.token }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           name: flectar-mail-android-signed-arm64
           path: pkg/android
-      - name: Rename and upload to release
+      - name: Download iOS package
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_ios }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: flectar-mail-ios-arm64
+          path: pkg/ios
+      - name: Download macOS arm64 package
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_macarm }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: flectar-mail-macos-arm64
+          path: pkg/macarm
+      - name: Rename, verify and upload to release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p out
-          cp pkg/winlinux/flectar-mail-windows-x64/flectar-mail-windows-x64.zip out/flectar-mail-lite-windows-x64.zip
-          cp pkg/winlinux/flectar-mail-windows-arm64/flectar-mail-windows-arm64.zip out/flectar-mail-lite-windows-arm64.zip
-          cp pkg/winlinux/flectar-mail-linux-x64/appimage/flectar-mail.AppImage out/flectar-mail-lite-linux-x64.AppImage
-          cp pkg/winlinux/flectar-mail-linux-arm64/appimage/flectar-mail.AppImage out/flectar-mail-lite-linux-arm64.AppImage
-          cp pkg/macios/flectar-mail-macos-arm64/flectar-mail-macos-arm64.zip out/flectar-mail-lite-macos-arm64.zip
-          cp pkg/macios/flectar-mail-macos-x64/flectar-mail-macos-x64.zip out/flectar-mail-lite-macos-x64.zip
-          cp pkg/macios/flectar-mail-ios-arm64/flectar-mail-ios-arm64.ipa out/flectar-mail-lite-ios-arm64.ipa
+          cp pkg/winmac/flectar-mail-windows-x64/flectar-mail-windows-x64.zip out/flectar-mail-lite-windows-x64.zip
+          cp pkg/winmac/flectar-mail-windows-arm64/flectar-mail-windows-arm64.zip out/flectar-mail-lite-windows-arm64.zip
+          cp pkg/linux/flectar-mail-linux-x64/appimage/flectar-mail.AppImage out/flectar-mail-lite-linux-x64.AppImage
+          cp pkg/linux/flectar-mail-linux-arm64/appimage/flectar-mail.AppImage out/flectar-mail-lite-linux-arm64.AppImage
+          cp pkg/macarm/flectar-mail-macos-arm64.zip out/flectar-mail-lite-macos-arm64.zip
+          cp pkg/winmac/flectar-mail-macos-x64/flectar-mail-macos-x64.zip out/flectar-mail-lite-macos-x64.zip
+          cp pkg/ios/flectar-mail-ios-arm64.ipa out/flectar-mail-lite-ios-arm64.ipa
           cp pkg/android/flectar-mail.apk out/flectar-mail-lite-android-arm64.apk
           ls -la out
+          for z in out/flectar-mail-lite-windows-x64.zip out/flectar-mail-lite-windows-arm64.zip; do
+            echo "== $z"; unzip -l "$z"
+            if unzip -l "$z" | grep -qi pdfium; then echo "pdfium must not be packaged"; exit 1; fi
+          done
           gh release upload "${{ inputs.tag }}" out/* --clobber --repo "${{ github.repository }}"
