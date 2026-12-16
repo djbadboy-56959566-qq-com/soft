@@ -1,0 +1,460 @@
+// Lite's own settings (src/lite.rs): WebDAV sync, Telegram/WeChat
+// push, attachment auto-download, pinned keywords and online update.
+// Shown on the General page's System tab; the per-account switches and
+// proxy live in each account's settings card.
+import { VerticalBox } from "std-widgets.slint";
+import { Button } from "components/button.slint";
+import { LineEdit } from "components/controls.slint";
+import { FormField, SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
+import { Network, NetworkWords, ProxyFields } from "network.slint";
+import { TypeScale } from "typography.slint";
+import { LayoutMetrics } from "design-system.slint";
+
+export global LiteUi {
+    // ---- WebDAV sync ----
+    in-out property <string> webdav-primary-url: "https://dav.jianguoyun.com/dav/";
+    in-out property <string> webdav-primary-user;
+    in-out property <string> webdav-primary-password;
+    in-out property <string> webdav-backup-url: "https://higa.teracloud.jp/dav/";
+    in-out property <string> webdav-backup-user;
+    in-out property <string> webdav-backup-password;
+    in-out property <string> webdav-custom-url;
+    in-out property <string> webdav-custom-user;
+    in-out property <string> webdav-custom-password;
+    in-out property <string> webdav-sync-password;
+    // What the last sync did, in words; the sidebar line is shorter.
+    in property <string> webdav-status;
+    in property <bool> webdav-syncing;
+    in property <bool> webdav-configured;
+    // The sidebar status line above "Add account": its text, and
+    // "ok" | "off" | "error" | "syncing" for its color.
+    in property <string> webdav-sidebar-status: @tr("WebDAV not set up");
+    in property <string> webdav-sidebar-kind: "off";
+    callback sync-now();
+
+    // ---- Push ----
+    in-out property <string> telegram-token;
+    in-out property <string> telegram-chat-id;
+    in-out property <string> wechat-url;
+    in-out property <string> wechat-token;
+    in-out property <bool> push-only-code-or-keyword;
+    in property <string> push-status;
+    callback test-push();
+
+    // ---- Attachments ----
+    in-out property <string> attachment-directory;
+    in-out property <bool> attachment-per-account-folder: true;
+
+    // ---- Keywords + update ----
+    // The pinned keywords, comma-separated as typed.
+    in-out property <string> keywords: "到期, 续期, 账单";
+    in-out property <bool> update-auto: true;
+    in property <string> update-status;
+    in property <bool> update-available;
+    in property <bool> update-busy;
+    callback check-update();
+    callback download-update();
+
+    // Every field above saves through this one callback; Rust reads
+    // the global and writes the settings.
+    callback save();
+}
+
+// A settings card shell matching the General page's other cards.
+component LiteCard inherits Rectangle {
+    in property <bool> compact;
+    in property <color> surface;
+    in property <color> border-subtle;
+    in property <color> heading;
+    in property <string> title;
+    in property <string> description;
+    height: self.preferred-height;
+    background: root.surface;
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: 1px;
+    border-color: root.border-subtle;
+    VerticalBox {
+        padding-top: 15px;
+        padding-right: 20px;
+        padding-bottom: 15px;
+        padding-left: 20px;
+        spacing: 8px;
+        Text { text: root.title; color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+        if root.description != "" : Text { text: root.description; color: root.heading; opacity: 0.65; font-size: TypeScale.caption; wrap: word-wrap; }
+        @children
+    }
+}
+
+// One WebDAV server's three fields.
+component WebdavServerFields inherits VerticalLayout {
+    in property <string> label;
+    in property <color> label-color;
+    in-out property <string> url;
+    in-out property <string> user;
+    in-out property <string> password;
+    spacing: 8px;
+    Text { text: root.label; color: root.label-color; font-size: TypeScale.body; font-weight: 600; wrap: word-wrap; }
+    FormField { label: @tr("Server address"); value <=> root.url; label-color: root.label-color; edited(value) => { LiteUi.save(); } }
+    HorizontalLayout {
+        spacing: 12px;
+        FormField { horizontal-stretch: 1; label: @tr("Account"); value <=> root.user; label-color: root.label-color; edited(value) => { LiteUi.save(); } }
+        FormField { horizontal-stretch: 1; label: @tr("App password"); value <=> root.password; input-type: InputType.password; label-color: root.label-color; edited(value) => { LiteUi.save(); } }
+    }
+}
+
+export component LiteWebdavCard inherits LiteCard {
+    in property <color> body-text;
+    in property <color> faint-text;
+    in property <color> error-color;
+    title: @tr("WebDAV sync");
+    description: @tr("Accounts, settings, templates, rules, theme color, account order and colors sync encrypted. Mail itself does not sync. Every server set up is written; the newest copy wins.");
+    WebdavServerFields {
+        label: @tr("Primary · Jianguoyun");
+        label-color: root.body-text;
+        url <=> LiteUi.webdav-primary-url;
+        user <=> LiteUi.webdav-primary-user;
+        password <=> LiteUi.webdav-primary-password;
+    }
+    Rectangle { height: 1px; background: root.border-subtle; }
+    WebdavServerFields {
+        label: @tr("Backup · TeraCloud");
+        label-color: root.body-text;
+        url <=> LiteUi.webdav-backup-url;
+        user <=> LiteUi.webdav-backup-user;
+        password <=> LiteUi.webdav-backup-password;
+    }
+    Rectangle { height: 1px; background: root.border-subtle; }
+    WebdavServerFields {
+        label: @tr("Custom server");
+        label-color: root.body-text;
+        url <=> LiteUi.webdav-custom-url;
+        user <=> LiteUi.webdav-custom-user;
+        password <=> LiteUi.webdav-custom-password;
+    }
+    Rectangle { height: 1px; background: root.border-subtle; }
+    FormField {
+        label: @tr("Sync password (optional)");
+        placeholder: @tr("Empty uses the primary app password");
+        value <=> LiteUi.webdav-sync-password;
+        input-type: InputType.password;
+        label-color: root.body-text;
+        edited(value) => { LiteUi.save(); }
+    }
+    Text {
+        text: @tr("The synced data is encrypted with this password before it leaves the device. Every device must use the same one.");
+        color: root.faint-text;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Button {
+            width: max(112px, self.content-width);
+            primary: true;
+            text: LiteUi.webdav-syncing ? @tr("Syncing…") : @tr("Sync now");
+            enabled: !LiteUi.webdav-syncing;
+            clicked => { LiteUi.sync-now(); }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: LiteUi.webdav-status;
+            color: root.faint-text;
+            font-size: TypeScale.caption;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component LitePushCard inherits LiteCard {
+    in property <color> body-text;
+    in property <color> faint-text;
+    title: @tr("New mail push");
+    description: @tr("Push new mail to Telegram and WeChat. Each account chooses in its own settings.");
+    HorizontalLayout {
+        spacing: 12px;
+        FormField { horizontal-stretch: 1; label: @tr("Telegram Bot Token"); value <=> LiteUi.telegram-token; input-type: InputType.password; label-color: root.body-text; edited(value) => { LiteUi.save(); } }
+        FormField { horizontal-stretch: 1; label: @tr("Telegram Chat ID"); value <=> LiteUi.telegram-chat-id; label-color: root.body-text; edited(value) => { LiteUi.save(); } }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        FormField { horizontal-stretch: 1; label: @tr("WeChat push address"); placeholder: "https://…/wxsend?token=…"; value <=> LiteUi.wechat-url; label-color: root.body-text; edited(value) => { LiteUi.save(); } }
+        FormField { horizontal-stretch: 1; label: @tr("WeChat push token"); value <=> LiteUi.wechat-token; input-type: InputType.password; label-color: root.body-text; edited(value) => { LiteUi.save(); } }
+    }
+    SettingsSwitchRow {
+        compact: root.compact;
+        title: @tr("Only verification-code or keyword mail");
+        description: @tr("Other new mail is not pushed.");
+        checked <=> LiteUi.push-only-code-or-keyword;
+        title-color: root.body-text;
+        description-color: root.faint-text;
+        toggled(checked) => { LiteUi.save(); }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Button {
+            width: max(112px, self.content-width);
+            text: @tr("Send test push");
+            clicked => { LiteUi.test-push(); }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: LiteUi.push-status;
+            color: root.faint-text;
+            font-size: TypeScale.caption;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component LiteAttachmentCard inherits LiteCard {
+    in property <color> body-text;
+    in property <color> faint-text;
+    title: @tr("Attachment auto-download");
+    description: @tr("Accounts that turn it on save new-mail attachments here as they arrive. A file with the same name is kept; the new one gets a number.");
+    FormField {
+        label: @tr("Attachment folder");
+        placeholder: "D:\\Mail附件\\";
+        value <=> LiteUi.attachment-directory;
+        label-color: root.body-text;
+        edited(value) => { LiteUi.save(); }
+    }
+    SettingsSwitchRow {
+        compact: root.compact;
+        title: @tr("A subfolder per account");
+        description: @tr("Each account's attachments land in a folder named for its address.");
+        checked <=> LiteUi.attachment-per-account-folder;
+        title-color: root.body-text;
+        description-color: root.faint-text;
+        toggled(checked) => { LiteUi.save(); }
+    }
+}
+
+export component LiteKeywordsUpdateCard inherits LiteCard {
+    in property <color> body-text;
+    in property <color> faint-text;
+    title: @tr("Keywords and updates");
+    FormField {
+        label: @tr("Pinned keywords (comma-separated)");
+        value <=> LiteUi.keywords;
+        label-color: root.body-text;
+        edited(value) => { LiteUi.save(); }
+    }
+    Text {
+        text: @tr("Mail whose subject or preview carries a keyword is pinned above the list with a red tag, and is always pushed.");
+        color: root.faint-text;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+    Rectangle { height: 1px; background: root.border-subtle; }
+    SettingsSwitchRow {
+        compact: root.compact;
+        title: @tr("Check for updates automatically");
+        description: @tr("Looks at the Flectar Mail Lite release once a day.");
+        checked <=> LiteUi.update-auto;
+        title-color: root.body-text;
+        description-color: root.faint-text;
+        toggled(checked) => { LiteUi.save(); }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Button {
+            width: max(112px, self.content-width);
+            text: LiteUi.update-busy ? @tr("Checking…") : @tr("Check now");
+            enabled: !LiteUi.update-busy;
+            clicked => { LiteUi.check-update(); }
+        }
+        if LiteUi.update-available : Button {
+            width: max(140px, self.content-width);
+            primary: true;
+            text: @tr("Download and update");
+            enabled: !LiteUi.update-busy;
+            clicked => { LiteUi.download-update(); }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: LiteUi.update-status;
+            color: root.faint-text;
+            font-size: TypeScale.caption;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// The Lite rows inside one account's settings card: its push and
+// attachment switches, its color, and its proxy, shown directly here
+// instead of only on the Network page.
+export component LiteAccountSection inherits VerticalLayout {
+    in property <bool> compact;
+    in property <int> account-id;
+    in property <bool> push-telegram;
+    in property <bool> push-wechat;
+    in property <bool> auto-download;
+    in property <bool> keyword-pin;
+    // 0 the app's proxy, 1 no proxy, 2 its own (as Network reads them).
+    in property <int> proxy-mode-index;
+    in property <string> proxy-label;
+    in property <color> body-text;
+    in property <color> faint-text;
+    in property <color> border-subtle;
+    in property <color> error-color;
+    callback switch-changed(string, bool);
+    callback choose-color(color, bool);
+
+    private property <string> proxy-password: "";
+    private property <bool> proxy-changed: false;
+    spacing: 5px;
+
+    Text { text: @tr("Push and attachments"); color: root.body-text; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+    SettingsSwitchRow {
+        compact: root.compact;
+        title: @tr("Push to Telegram");
+        description: @tr("New mail of this account goes to the Telegram chat in General settings.");
+        checked: root.push-telegram;
+        title-color: root.body-text;
+        description-color: root.faint-text;
+        toggled(checked) => { root.switch-changed("pushTelegram", checked); }
+    }
+    Rectangle { height: 1px; background: root.border-subtle; }
+    SettingsSwitchRow {
+        compact: root.compact;
+        title: @tr("Push to WeChat");
+        description: @tr("New mail of this account goes to the WeChat push address in General settings.");
+        checked: root.push-wechat;
+        title-color: root.body-text;
+        description-color: root.faint-text;
+        toggled(checked) => { root.switch-changed("pushWechat", checked); }
+    }
+    Rectangle { height: 1px; background: root.border-subtle; }
+    SettingsSwitchRow {
+        compact: root.compact;
+        title: @tr("Download attachments automatically");
+        description: @tr("New-mail attachments are saved to the attachment folder in General settings.");
+        checked: root.auto-download;
+        title-color: root.body-text;
+        description-color: root.faint-text;
+        toggled(checked) => { root.switch-changed("autoDownloadAttachments", checked); }
+    }
+    Rectangle { height: 1px; background: root.border-subtle; }
+    SettingsSwitchRow {
+        compact: root.compact;
+        title: @tr("Pin keyword mail");
+        description: @tr("Mail carrying a pinned keyword sits above the list with a red tag.");
+        checked: root.keyword-pin;
+        title-color: root.body-text;
+        description-color: root.faint-text;
+        toggled(checked) => { root.switch-changed("keywordPin", checked); }
+    }
+    Rectangle { height: 1px; background: root.border-subtle; }
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text { text: @tr("Account color"); color: root.body-text; font-size: TypeScale.body; font-weight: 600; wrap: word-wrap; }
+            Text { text: @tr("Marks this account in the sidebar and lists. The last dot restores the provider color."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: center;
+            for dot in [#22c55e, #f97316, #ef4444, #3b82f6, #a855f7, #14b8a6, #eab308, #ec4899] : Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                background: dot;
+                TouchArea { clicked => { root.choose-color(dot, false); } }
+            }
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                border-width: 1px;
+                border-color: root.border-subtle;
+                background: transparent;
+                Text { text: "↺"; color: root.faint-text; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { clicked => { root.choose-color(#22c55e, true); } }
+            }
+        }
+    }
+    Rectangle { height: 1px; background: root.border-subtle; }
+    SettingsSelectRow {
+        compact: root.compact;
+        title: @tr("Account proxy");
+        description: root.proxy-mode-index == 0 ? @tr("Follows the app's proxy in Settings → Network.")
+            : root.proxy-mode-index == 1 ? @tr("Connects directly, without a proxy.")
+            : root.proxy-label != "" ? @tr("Its own proxy, {}.", root.proxy-label)
+            : @tr("Its own proxy.");
+        choices: [@tr("Follow the app"), @tr("Direct"), @tr("Its own proxy")];
+        selected-index: Network.editing-account == root.account-id ? 2 : root.proxy-mode-index;
+        title-color: root.body-text;
+        description-color: root.faint-text;
+        selected(index, value) => {
+            root.proxy-changed = false;
+            Network.choose-account-mode(root.account-id, index);
+        }
+    }
+    if root.proxy-mode-index == 2 && Network.editing-account != root.account-id : HorizontalLayout {
+        alignment: start;
+        Button {
+            width: max(96px, self.content-width);
+            text: @tr("Change proxy");
+            clicked => {
+                root.proxy-changed = false;
+                Network.edit-account(root.account-id);
+            }
+        }
+    }
+    if Network.editing-account == root.account-id : ProxyFields {
+        compact: root.compact;
+        body-text: root.body-text;
+        secondary-text: root.faint-text;
+        faint-text: root.faint-text;
+        password-saved: Network.account-password-saved;
+        kind-index <=> Network.account-kind-index;
+        host <=> Network.account-host;
+        port <=> Network.account-port;
+        user <=> Network.account-user;
+        password <=> root.proxy-password;
+        edited => { root.proxy-changed = true; }
+        remove-password => { Network.remove-account-password(); }
+    }
+    if Network.editing-account == root.account-id : HorizontalLayout {
+        spacing: 12px;
+        Button {
+            width: max(96px, self.content-width);
+            primary: true;
+            text: @tr("Save");
+            enabled: Network.account-state != "saving" && Network.account-state != "checking"
+                && Network.account-host != "" && Network.account-port != "";
+            clicked => {
+                Network.save-account(root.proxy-password);
+                root.proxy-password = "";
+                root.proxy-changed = false;
+            }
+        }
+        Button {
+            width: max(96px, self.content-width);
+            text: @tr("Cancel");
+            clicked => {
+                root.proxy-password = "";
+                root.proxy-changed = false;
+                Network.cancel-account();
+            }
+        }
+        Text {
+            text: NetworkWords.state(Network.account-state, root.proxy-changed);
+            color: root.faint-text;
+            font-size: TypeScale.secondary;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    if Network.editing-account == root.account-id && Network.account-state == "failed" : Text {
+        text: NetworkWords.failure(Network.account-failure, Network.account-failure-detail);
+        color: root.error-color;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+}

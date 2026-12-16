@@ -54,8 +54,8 @@ thread_local! {
     /// The app's language, as `apply_language` chose it, and whether the user
     /// chose it rather than the system.
     static APP_LANGUAGE: RefCell<(String, bool)> = RefCell::new(("en".to_owned(), false));
-    /// Settings' Translate into choices: the language tags, "" first for the
-    /// app's language.
+    /// Settings' Translate into choices: the pool's language tags, in the
+    /// order the dropdown shows them.
     static TARGETS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The settings as last loaded.
     static SETTINGS: RefCell<TranslationSettings> = RefCell::new(TranslationSettings::default());
@@ -183,6 +183,8 @@ pub(super) fn project(reader: &ReaderRef, message: &MailMessage) {
     let ui = reader.global::<Translation>();
     ui.set_language_name("".into());
     ui.set_always(false);
+    ui.set_selection_state("".into());
+    ui.set_selection_text("".into());
     match SHOWN.with_borrow(|shown| shown.get(&id).map(|shown| shown.target.clone())) {
         Some(target) => {
             ui.set_target_name(names::name(&app_language(), &target, "").into());
@@ -199,7 +201,10 @@ pub(super) fn project(reader: &ReaderRef, message: &MailMessage) {
 /// No message is open.
 pub(super) fn clear(reader: &ReaderRef) {
     OPEN.with(|open| open.remove(reader.key()));
-    reader.global::<Translation>().set_state("".into());
+    let ui = reader.global::<Translation>();
+    ui.set_state("".into());
+    ui.set_selection_state("".into());
+    ui.set_selection_text("".into());
 }
 
 /// A reader's window closed.
@@ -375,6 +380,56 @@ fn show_original(reader: &ReaderRef) {
     render_again(reader);
 }
 
+/// Selected text translated on its own (the reader's right-click menu and
+/// selection bar), into the Settings target language through the same free
+/// pool. The result shows in a card above the message; the message itself
+/// is left as it is.
+fn translate_selection(reader: &ReaderRef, text: &str) {
+    let text = text.trim().to_owned();
+    if text.is_empty() {
+        return;
+    }
+    let ui = reader.global::<Translation>();
+    if ui.get_selection_state() == "translating" {
+        return;
+    }
+    ui.set_selection_state("translating".into());
+    ui.set_selection_text("".into());
+    let target = SETTINGS.with_borrow(|settings| {
+        let chosen = settings.target.trim();
+        if chosen.is_empty() {
+            "zh-Hans".to_owned()
+        } else {
+            chosen.to_owned()
+        }
+    });
+    let key = reader.key();
+    ENV.with_borrow(|env| {
+        let Some(env) = env else { return };
+        let Some(core) = core(&env.state) else { return };
+        let weak = env.app.clone();
+        env.runtime.spawn(async move {
+            let result = core.translate_draft_text(text, target).await;
+            let _ = weak.upgrade_in_event_loop(move |_| {
+                let Some(reader) = reader_of(key) else { return };
+                let ui = reader.global::<Translation>();
+                match result {
+                    Ok(translated) => {
+                        ui.set_selection_text(translated.into());
+                        ui.set_selection_state("shown".into());
+                    }
+                    Err(error) => {
+                        let (kind, detail) = failure(&error);
+                        ui.set_selection_failure(kind.into());
+                        ui.set_selection_detail(detail.into());
+                        ui.set_selection_state("failed".into());
+                    }
+                }
+            });
+        });
+    });
+}
+
 fn choose(reader: &ReaderRef, choice: &str) {
     let key = reader.key();
     let Some((message_id, Some(language))) = OPEN.with(|open| {
@@ -514,45 +569,66 @@ fn project_settings(app: &AppWindow) {
     ui.set_never_languages(languages(&settings.never));
 }
 
-/// Settings' Translate into choices: the app's language first, then the
-/// service's languages by name.
+/// Settings' Translate into choices: the pool's languages in pool order
+/// (Simplified Chinese first, then Traditional Chinese, English, Japanese,
+/// Korean and the rest), named in the app's language. There is no
+/// "Automatic": Lite translates into Simplified Chinese unless the user
+/// picks another language here, and the pick is saved.
 fn project_targets(app: &AppWindow, targets: Vec<(String, String)>) {
     let language = app_language();
-    let fallback = reader_languages().fallback_target;
-    let mut named: Vec<(String, String)> = targets
+    let named: Vec<(String, String)> = targets
         .into_iter()
         .map(|(code, name)| {
             let shown = names::menu_name(&language, &code, &name);
             (code, shown)
         })
         .collect();
-    named.sort_by(|a, b| a.1.cmp(&b.1));
-    let first = translated(
-        app,
-        &UiMessage::detail(
-            "Automatic ({})",
-            names::menu_name(&language, &fallback, &fallback),
-        ),
-    );
     let chosen = SETTINGS.with_borrow(|settings| settings.target.clone());
-    let index = named
+    let index = target_index(&named, &chosen);
+    let choices: Vec<SharedString> = named
         .iter()
-        .position(|(code, _)| code.eq_ignore_ascii_case(&chosen))
-        .map_or(0, |index| index + 1);
-    let mut choices: Vec<SharedString> = vec![first];
-    choices.extend(
-        named
-            .iter()
-            .map(|(_, name)| SharedString::from(name.as_str())),
-    );
-    TARGETS.set(
-        std::iter::once(String::new())
-            .chain(named.into_iter().map(|(code, _)| code))
-            .collect(),
-    );
+        .map(|(_, name)| SharedString::from(name.as_str()))
+        .collect();
+    TARGETS.set(named.into_iter().map(|(code, _)| code).collect());
     let ui = app.global::<Translation>();
     ui.set_target_choices(ModelRc::new(VecModel::from(choices)));
     ui.set_target_index(i32::try_from(index).unwrap_or(0));
+}
+
+/// Where `chosen` sits in the Translate into choices: the same tag, else
+/// the same Chinese script (a saved "zh-CN" is Simplified, "zh-TW"
+/// Traditional), else the same language, else Simplified Chinese.
+fn target_index(named: &[(String, String)], chosen: &str) -> usize {
+    let chosen = chosen.trim();
+    let position = |wanted: &str| {
+        named
+            .iter()
+            .position(|(code, _)| code.eq_ignore_ascii_case(wanted))
+    };
+    if let Some(index) = position(chosen) {
+        return index;
+    }
+    let mut parts = chosen.split(['-', '_']);
+    let primary = parts.next().unwrap_or_default().to_ascii_lowercase();
+    if primary == "zh" {
+        let traditional = parts.any(|part| {
+            ["hant", "tw", "hk", "mo"]
+                .iter()
+                .any(|value| part.eq_ignore_ascii_case(value))
+        });
+        if let Some(index) = position(if traditional { "zh-Hant" } else { "zh-Hans" }) {
+            return index;
+        }
+    }
+    named
+        .iter()
+        .position(|(code, _)| {
+            code.split(['-', '_'])
+                .next()
+                .is_some_and(|code| code.eq_ignore_ascii_case(&primary))
+        })
+        .or_else(|| position("zh-Hans"))
+        .unwrap_or(0)
 }
 
 fn refresh() {
@@ -775,6 +851,18 @@ pub(super) fn attach(reader: &ReaderRef) {
         if let Some(message_id) = open_message(reader.key()) {
             translate(&reader, message_id);
         }
+    });
+    let host = reader.host();
+    ui.on_translate_selection(move |text| {
+        let Some(reader) = host.upgrade() else { return };
+        translate_selection(&reader, &text);
+    });
+    let host = reader.host();
+    ui.on_close_selection(move || {
+        let Some(reader) = host.upgrade() else { return };
+        let ui = reader.global::<Translation>();
+        ui.set_selection_state("".into());
+        ui.set_selection_text("".into());
     });
     let host = reader.host();
     ui.on_show_original(move || {

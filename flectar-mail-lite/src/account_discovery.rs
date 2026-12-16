@@ -259,6 +259,11 @@ fn transport(
 }
 
 fn fill(app: &AppWindow, config: &AccountConfig, username: Option<&str>) {
+    // A suggestion without an SMTP server (2925) is receive-only: turn
+    // sending off with it, or the form waits for an SMTP server the
+    // preset deliberately leaves out. A suggestion with one turns it
+    // back on.
+    app.set_account_sends_mail(!config.smtp_host.trim().is_empty());
     app.set_incoming_host(config.incoming_host.as_str().into());
     app.set_incoming_port(config.incoming_port.to_string().into());
     app.set_smtp_host(config.smtp_host.as_str().into());
@@ -303,6 +308,7 @@ fn clear(app: &AppWindow) {
         if protocol == MailProtocol::Jmap {
             app.set_jmap_url("".into());
         } else {
+            app.set_account_sends_mail(true);
             app.set_incoming_host("".into());
             app.set_incoming_port(standard_incoming_port(protocol).into());
             app.set_smtp_host("".into());

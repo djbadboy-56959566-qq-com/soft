@@ -1625,6 +1625,9 @@ msgstr "已复制选中文本"
 msgid "Copied email text"
 msgstr "已复制邮件正文"
 
+msgid "Copied translation"
+msgstr "已复制译文"
+
 #: ui/app.slint:533
 msgid "Copied link"
 msgstr "已复制链接"
@@ -13495,3 +13498,208 @@ msgstr "最大化"
 
 #~ msgid "Reload mail"
 #~ msgstr "重新加载邮件"
+
+#: ui/components/provider-presets.slint
+msgid "Domestic mailboxes"
+msgstr "国内邮箱"
+
+#: ui/components/provider-presets.slint
+msgid "QQ Mail"
+msgstr "QQ邮箱"
+
+#: ui/components/provider-presets.slint
+msgid "163 Mail"
+msgstr "163邮箱"
+
+#: ui/components/provider-presets.slint
+msgid "126 Mail"
+msgstr "126邮箱"
+
+#: ui/components/provider-presets.slint
+msgid "Sina Mail"
+msgstr "新浪邮箱"
+
+#: ui/components/provider-presets.slint
+msgid "2925 Mail · receive only"
+msgstr "2925邮箱 · 仅收信"
+
+#: ui/components/provider-presets.slint
+msgid "Custom domain"
+msgstr "自建域名"
+
+#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
+msgid "Authorization code"
+msgstr "授权码"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Test and add"
+msgstr "测试并添加"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "2925 Mail receives only by default. Enter your address and authorization code; the server is filled in."
+msgstr "2925邮箱默认仅收信。填写邮箱地址和授权码即可，服务器已自动填好。"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Enter your address and authorization code; the servers are filled in."
+msgstr "填写邮箱地址和授权码即可，收发服务器已自动填好。"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "For a mailbox on your own domain: enter its address, authorization code and servers."
+msgstr "自建域名邮箱：填写邮箱地址、授权码和收发服务器。"
+
+#: ui/components/mail-security-fields.slint
+msgid "Account proxy"
+msgstr "账号代理"
+
+#: ui/components/mail-security-fields.slint
+msgid "After adding, give this account its own proxy in Settings → Network, or let it follow the app's proxy."
+msgstr "添加后可在「设置 → 网络」里为这个账号单独设置代理，也可以让它跟随应用代理。"
+
+# Lite: WebDAV sync, push, attachments, keywords, updates, account proxy
+
+msgid "A subfolder per account"
+msgstr "按账号分子文件夹"
+
+msgid "Accounts that turn it on save new-mail attachments here as they arrive. A file with the same name is kept; the new one gets a number."
+msgstr "开启的账号，新邮件附件一到就存到这里。同名文件不覆盖，新文件自动加序号。"
+
+msgid "Accounts, settings, templates, rules, theme color, account order and colors sync encrypted. Mail itself does not sync. Every server set up is written; the newest copy wins."
+msgstr "账号、设置、模板、规则、主题色、账号顺序与颜色加密同步，邮件不同步。配置好的服务器都会写入，读取时以最新的一份为准。"
+
+msgid "Attachment auto-download"
+msgstr "附件自动下载"
+
+msgid "Attachment folder"
+msgstr "附件目录"
+
+msgid "Backup · TeraCloud"
+msgstr "备 · TeraCloud"
+
+msgid "Check for updates automatically"
+msgstr "自动检查更新"
+
+msgid "Checking…"
+msgstr "检查中…"
+
+msgid "Connects directly, without a proxy."
+msgstr "直连，不走代理。"
+
+msgid "Custom server"
+msgstr "自定义服务器"
+
+msgid "Direct"
+msgstr "直连"
+
+msgid "Download and update"
+msgstr "下载并更新"
+
+msgid "Download attachments automatically"
+msgstr "附件自动下载"
+
+msgid "Each account's attachments land in a folder named for its address."
+msgstr "每个账号的附件存到以邮箱命名的子文件夹。"
+
+msgid "Empty uses the primary app password"
+msgstr "留空则用主服务器应用密码"
+
+msgid "Follow the app"
+msgstr "跟随全局"
+
+msgid "Follows the app's proxy in Settings → Network."
+msgstr "跟随「设置 → 网络」里的全局代理。"
+
+msgid "Keywords and updates"
+msgstr "关键词与更新"
+
+msgid "Labels Gmail's label list doesn't show"
+msgstr "Gmail 标签列表不显示的标签"
+
+msgid "Looks at the Flectar Mail Lite release once a day."
+msgstr "每天检查一次 Flectar Mail Lite 发布。"
+
+msgid "Mail carrying a pinned keyword sits above the list with a red tag."
+msgstr "带关键词的邮件置顶显示，并带红色标签。"
+
+msgid "Mail whose subject or preview carries a keyword is pinned above the list with a red tag, and is always pushed."
+msgstr "主题或预览带关键词的邮件置顶显示并带红色标签，且总是推送。"
+
+msgid "Mailboxes kept under More"
+msgstr "收在「更多」里的邮箱"
+
+msgid "Marks this account in the sidebar and lists. The last dot restores the provider color."
+msgstr "在侧边栏和列表里标记这个账号。最后一个圆点恢复厂商色。"
+
+msgid "New mail of this account goes to the Telegram chat in General settings."
+msgstr "这个账号的新邮件推到全局设置里的 Telegram。"
+
+msgid "New mail of this account goes to the WeChat push address in General settings."
+msgstr "这个账号的新邮件推到全局设置里的微信推送地址。"
+
+msgid "New mail push"
+msgstr "新邮件推送"
+
+msgid "New-mail attachments are saved to the attachment folder in General settings."
+msgstr "新邮件附件自动存到全局设置里的附件目录。"
+
+msgid "Only verification-code or keyword mail"
+msgstr "只推验证码和关键词邮件"
+
+msgid "Other new mail is not pushed."
+msgstr "其他新邮件不推送。"
+
+msgid "Pin keyword mail"
+msgstr "关键词置顶"
+
+msgid "Pinned keywords (comma-separated)"
+msgstr "置顶关键词（逗号分隔）"
+
+msgid "Primary · Jianguoyun"
+msgstr "主 · 坚果云"
+
+msgid "Push and attachments"
+msgstr "推送与附件"
+
+msgid "Push new mail to Telegram and WeChat. Each account chooses in its own settings."
+msgstr "新邮件推送到 Telegram 和微信，每个账号在自己的设置里开关。"
+
+msgid "Push to Telegram"
+msgstr "推 Telegram"
+
+msgid "Push to WeChat"
+msgstr "推微信"
+
+msgid "Send test push"
+msgstr "发送测试推送"
+
+msgid "Sync password (optional)"
+msgstr "同步密码（可选）"
+
+msgid "Telegram Bot Token"
+msgstr "Telegram Bot Token"
+
+msgid "Telegram Chat ID"
+msgstr "Telegram Chat ID"
+
+msgid "The synced data is encrypted with this password before it leaves the device. Every device must use the same one."
+msgstr "同步数据离开本机前先用这个密码加密，每台设备必须填同一个。"
+
+msgid "WeChat push address"
+msgstr "微信推送地址"
+
+msgid "WeChat push token"
+msgstr "微信推送 Token"
+
+msgid "WebDAV not set up"
+msgstr "WebDAV 未配置"
+
+msgid "WebDAV sync"
+msgstr "WebDAV 同步"
+
+msgid "Proxy server"
+msgstr "代理服务器"
+
+msgid "Proxy user name"
+msgstr "代理用户名"
+
+msgid "Proxy password"
+msgstr "代理密码"

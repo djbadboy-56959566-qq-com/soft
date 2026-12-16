@@ -258,7 +258,10 @@ fn has_dictionaries() -> bool {
 
 /// Spell checking, once installed.
 pub(crate) fn service() -> Option<Rc<Spelling>> {
-    SPELLING.with(|slot| slot.borrow().clone())
+    // Lite: spell checking is cut (A5), so the composer never underlines
+    // or offers corrections, even if an older version enabled it. The
+    // code stays for upstream merges.
+    None
 }
 
 /// The user's spelling settings, as loaded or changed. Open messages are checked again when

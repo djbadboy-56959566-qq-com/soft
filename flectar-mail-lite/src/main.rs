@@ -1,3 +1,4 @@
+mod account_color;
 mod account_controller;
 mod account_discovery;
 mod account_mail_preferences;
@@ -66,6 +67,7 @@ mod kept_messages;
 mod keyboard_keys;
 mod latest_load;
 mod link_cleaning;
+mod lite;
 mod link_services;
 mod link_warning;
 mod mail;
@@ -648,13 +650,28 @@ struct UiTaskUpdate {
     finishes_oauth: bool,
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, Eq)]
 struct AccountPresentationSettings {
     profiles: Vec<MailProfile>,
     /// The profile whose accounts the mail view shows.
     active_profile: Option<String>,
     show_markers: bool,
     account_colors: HashMap<String, String>,
+    /// Lite: each account's default color by provider family and order
+    /// (src/account_color.rs), refreshed with the account list. Not
+    /// saved; a color in `account_colors` always wins over it.
+    default_colors: HashMap<i64, (u8, u8, u8)>,
+}
+
+// The saved fields only: `default_colors` is derived from the account
+// list, so it must not make the settings look changed.
+impl PartialEq for AccountPresentationSettings {
+    fn eq(&self, other: &Self) -> bool {
+        self.profiles == other.profiles
+            && self.active_profile == other.active_profile
+            && self.show_markers == other.show_markers
+            && self.account_colors == other.account_colors
+    }
 }
 
 impl AccountPresentationSettings {
@@ -664,6 +681,7 @@ impl AccountPresentationSettings {
             active_profile: settings.active_mail_profile.clone(),
             show_markers: settings.show_account_badges,
             account_colors: settings.account_colors.clone(),
+            default_colors: HashMap::new(),
         }
     }
 
@@ -692,16 +710,24 @@ impl AccountPresentationSettings {
     }
 
     fn marker_color(&self, account_id: i64) -> slint::Color {
+        // A color picked for the account itself first, so neither a
+        // profile nor the provider default ever covers it; then the
+        // profile's, then Lite's provider-family shade.
         let configured = self
-            .profile(account_id)
-            .map(|profile| profile.color.as_str())
+            .account_colors
+            .get(&account_id.to_string())
+            .map(String::as_str)
             .or_else(|| {
-                self.account_colors
-                    .get(&account_id.to_string())
-                    .map(String::as_str)
+                self.profile(account_id)
+                    .map(|profile| profile.color.as_str())
             });
         configured
             .and_then(parse_marker_color)
+            .or_else(|| {
+                self.default_colors
+                    .get(&account_id)
+                    .map(|&(red, green, blue)| slint::Color::from_rgb_u8(red, green, blue))
+            })
             .unwrap_or_else(|| fallback_account_color(account_id))
     }
 
@@ -718,6 +744,7 @@ impl AccountPresentationSettings {
             self.active_profile = None;
         }
         self.account_colors.remove(&account_id.to_string());
+        self.default_colors.remove(&account_id);
     }
 }
 
@@ -1704,10 +1731,24 @@ impl InboxState {
     /// stay visible, in which case the caller must reload the message list.
     #[must_use]
     fn set_connected_accounts(&mut self, accounts: Vec<Account>) -> bool {
+        // Lite: default account colors follow provider and this order.
+        self.account_presentation.default_colors = account_color::default_colors(
+            accounts
+                .iter()
+                .map(|account| (account.id, account.email.as_str(), account.provider.as_str())),
+        );
         self.connected_accounts = accounts;
         let previous = self.scope;
         self.set_scope(previous);
         self.scope != previous
+    }
+
+    /// Take the presentation settings from `settings`, keeping the
+    /// default account colors the current account list gives.
+    fn replace_account_presentation(&mut self, settings: &Settings) {
+        let default_colors = std::mem::take(&mut self.account_presentation.default_colors);
+        self.account_presentation = AccountPresentationSettings::from_settings(settings);
+        self.account_presentation.default_colors = default_colors;
     }
 
     fn queue_warm_start_update(&self) {
@@ -4504,9 +4545,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             .open_section(&mut state.collapsed_sidebar_sections, &key);
                     }
                 }
-                // Clicking an account expands it, shuts the others
-                // (accordion), and opens its inbox. Mail kept on this
-                // device has no inbox scope of its own, so it only expands.
+                // Clicking a shut account expands it, shuts the others
+                // (accordion), and opens its inbox. Clicking the open
+                // account shuts it again and stays where it is. Mail kept
+                // on this device has no inbox scope of its own, so it
+                // only expands and shuts.
+                Some(account_id) if !open => {
+                    state
+                        .collapsed_sidebar_sections
+                        .insert(key.to_string());
+                }
                 Some(account_id) => {
                     for mailbox in state.mailboxes.iter().filter(|mailbox| mailbox.is_account) {
                         if mailbox.account_id != account_id {
@@ -5611,8 +5659,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         // The first page already shows the saved profile's
                         // accounts; the scope and sidebar follow them too.
                         if let Some(settings) = settings.as_ref() {
-                            state.account_presentation =
-                                AccountPresentationSettings::from_settings(settings);
+                            state.replace_account_presentation(settings);
                         }
                         let _ = state.sync_profile_accounts();
                         // The startup scope was already validated for these
@@ -5740,6 +5787,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     mail_rules::core_ready(&startup_runtime, core.file_core());
                     network::watch_metered(core.file_core(), app.as_weak(), &startup_runtime);
                     translation::core_ready(core.file_core());
+                    lite::core_ready(
+                        &startup_runtime,
+                        core.file_core(),
+                        &startup_paths_for_ui.data_dir,
+                    );
                     ai_features::core_ready();
                     if !startup_benchmark_disable_background {
                         core.notify_ui_ready();
@@ -6245,6 +6297,20 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     app.on_make_account_transfer(DataTransfer::from);
     app.on_read_account_transfer(|data| data.plain_text().unwrap_or_default());
+
+    // Lite: the sidebar's account drag shares Settings' transfer and
+    // reorder path, so both lists save and show the same order.
+    app.global::<AccountDragApi>()
+        .on_make_transfer(DataTransfer::from);
+    app.global::<AccountDragApi>()
+        .on_read_transfer(|data| data.plain_text().unwrap_or_default());
+    let app_weak_for_sidebar_drag = app.as_weak();
+    app.global::<AccountDragApi>()
+        .on_reorder(move |source, target, after| {
+            if let Some(app) = app_weak_for_sidebar_drag.upgrade() {
+                app.invoke_reorder_account(source, target, after);
+            }
+        });
 
     let app_weak = app.as_weak();
     let state_for_account_order = Rc::clone(&state);
@@ -7497,6 +7563,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     register_settings_preference_callbacks(&app, &state, &runtime);
+    lite::register(&app, &state, &runtime, &platform.paths.data_dir);
     settings_controller::register_update_callbacks(
         &app,
         &state,
@@ -7701,6 +7768,39 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             };
             app.set_sync_status(progress);
+            // Lite: the account form's proxy choice lands on the account.
+            let proxy = match app.get_account_proxy_mode() {
+                1 => flectar_mail_core::net::proxy::AccountProxy::Direct,
+                2 => {
+                    let host = app.get_account_proxy_host().trim().to_owned();
+                    let Some(proxy_port) = port(&app.get_account_proxy_port()) else {
+                        app.set_sync_status(UiMessage::plain(
+                            "Proxy port must be between 1 and 65535.",
+                        ));
+                        return;
+                    };
+                    if host.is_empty() {
+                        app.set_sync_status(UiMessage::plain("Enter the proxy server."));
+                        return;
+                    }
+                    flectar_mail_core::net::proxy::AccountProxy::Own(
+                        flectar_mail_core::net::proxy::ManualProxy {
+                            kind: if app.get_account_proxy_kind() == 1 {
+                                flectar_mail_core::net::proxy::ProxyKind::Http
+                            } else {
+                                flectar_mail_core::net::proxy::ProxyKind::Socks5
+                            },
+                            host,
+                            port: proxy_port,
+                            user: app.get_account_proxy_user().trim().to_owned(),
+                            bypass: String::new(),
+                        },
+                    )
+                }
+                _ => flectar_mail_core::net::proxy::AccountProxy::App,
+            };
+            let proxy_password = Some(app.get_account_proxy_password().to_string())
+                .filter(|password| !password.is_empty());
             let args = AddPasswordAccountArgs {
                 email: email.to_string(),
                 display_name: None,
@@ -7725,6 +7825,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     smtp_login,
                     smtp_username: Some(app.get_smtp_username().trim().to_owned())
                         .filter(|username| !username.is_empty()),
+                    proxy,
                     ..MailConnectionSettings::new(incoming_security, smtp_security)
                 },
             };
@@ -7733,6 +7834,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             runtime_for_account.spawn(async move {
                 let update = match core.add_password_account(args).await {
                     Ok(account) => {
+                        // The proxy password goes to the keyring, never
+                        // into settings JSON.
+                        if proxy_password.is_some() {
+                            let _ = core
+                                .file_core()
+                                .lite_store_account_secrets(
+                                    account.id,
+                                    None,
+                                    None,
+                                    proxy_password,
+                                )
+                                .await;
+                        }
                         // The account actor starts its first sync as soon as it
                         // is created. Waiting for that potentially enormous
                         // mailbox here would only hold the setup UI hostage.

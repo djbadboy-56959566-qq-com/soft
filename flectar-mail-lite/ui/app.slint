@@ -30,6 +30,7 @@ export { AndroidSigning } from "android-signing.slint";
 export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
+export { LiteUi } from "lite.slint";
 export { Shortcuts } from "shortcuts.slint";
 export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agent-access.slint";
 export { Notice } from "notice.slint";
@@ -576,6 +577,7 @@ export global I18n {
         if (key == "Could not save HTML source: {}") { return @tr("Could not save HTML source: {}", argument); }
         if (key == "Copied selected text") { return @tr("Copied selected text"); }
         if (key == "Copied email text") { return @tr("Copied email text"); }
+        if (key == "Copied translation") { return @tr("Copied translation"); }
         if (key == "Copied link") { return @tr("Copied link"); }
         if (key == "Blitz software selection render failed: {}") { return @tr("Blitz software selection render failed: {}", argument); }
         if (key == "Blitz software tile render failed: {}") { return @tr("Blitz software tile render failed: {}", argument); }
@@ -1334,6 +1336,7 @@ export component AppWindow inherits Window {
     callback save_account_subscribed_folders_only(int, bool);
     callback save_account_check_interval(int, string);
     callback save_account_push(int, bool);
+    callback save_account_lite_switch(int, string, bool);
     callback save_account_server_timeout(int, int);
     callback save_account_name(int, string);
     callback save_account_download(int, string);
@@ -1810,6 +1813,13 @@ export component AppWindow inherits Window {
     in-out property <string> smtp_login: "automatic";
     in-out property <string> smtp_username;
     in-out property <string> smtp_password;
+    // Lite: the account form's proxy choice (0 app, 1 direct, 2 own).
+    in-out property <int> account_proxy_mode: 0;
+    in-out property <int> account_proxy_kind: 0;
+    in-out property <string> account_proxy_host;
+    in-out property <string> account_proxy_port;
+    in-out property <string> account_proxy_user;
+    in-out property <string> account_proxy_password;
     in property <string> oauth_authorization_url;
     in property <bool> oauth_browser_error;
     callback retry_oauth_browser();
@@ -2905,6 +2915,12 @@ export component AppWindow inherits Window {
             smtp_login <=> root.smtp_login;
             smtp_username <=> root.smtp_username;
             smtp_password <=> root.smtp_password;
+            account_proxy_mode <=> root.account_proxy_mode;
+            account_proxy_kind <=> root.account_proxy_kind;
+            account_proxy_host <=> root.account_proxy_host;
+            account_proxy_port <=> root.account_proxy_port;
+            account_proxy_user <=> root.account_proxy_user;
+            account_proxy_password <=> root.account_proxy_password;
             oauth_authorization_url: root.oauth_authorization_url;
             oauth_browser_error: root.oauth_browser_error;
             retry_oauth_browser => { root.retry_oauth_browser(); }
@@ -3027,6 +3043,7 @@ export component AppWindow inherits Window {
             save_account_subscribed_folders_only(account-id, enabled) => { root.save_account_subscribed_folders_only(account-id, enabled); }
             save_account_check_interval(account-id, value) => { root.save_account_check_interval(account-id, value); }
             save_account_push(account-id, enabled) => { root.save_account_push(account-id, enabled); }
+            save_account_lite_switch(account-id, kind, enabled) => { root.save_account_lite_switch(account-id, kind, enabled); }
             save_account_server_timeout(account-id, seconds) => { root.save_account_server_timeout(account-id, seconds); }
             save_account_name(account-id, name) => { root.save_account_name(account-id, name); }
             save_account_download(account-id, value) => { root.save_account_download(account-id, value); }
@@ -3499,6 +3516,12 @@ export component AppWindow inherits Window {
         smtp-login <=> root.smtp_login;
         smtp-username <=> root.smtp_username;
         smtp-password <=> root.smtp_password;
+        account-proxy-mode <=> root.account_proxy_mode;
+        account-proxy-kind <=> root.account_proxy_kind;
+        account-proxy-host <=> root.account_proxy_host;
+        account-proxy-port <=> root.account_proxy_port;
+        account-proxy-user <=> root.account_proxy_user;
+        account-proxy-password <=> root.account_proxy_password;
         account-username <=> root.account_username;
         oauth-authorization-url: root.oauth_authorization_url;
         oauth-browser-error: root.oauth_browser_error;

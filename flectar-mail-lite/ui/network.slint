@@ -107,7 +107,8 @@ component Field inherits VerticalLayout {
 }
 
 // The kind, server and sign-in of a proxy typed in.
-component ProxyFields inherits VerticalLayout {
+// Exported for the account card's own proxy section (ui/lite.slint).
+export component ProxyFields inherits VerticalLayout {
     in property <bool> compact;
     in property <color> body-text;
     in property <color> secondary-text;

@@ -1,0 +1,83 @@
+import { TypeScale } from "../typography.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+
+// Lite: the domestic provider presets for adding an account. Choosing
+// one opens the mail account form with its servers filled in, so only
+// the address and its authorization code are left to type. 2925 is
+// receive-only by default; a custom domain starts blank. Gmail and
+// Outlook keep their own sign-in buttons above these.
+component PresetChip inherits Rectangle {
+    in property <string> label;
+    in property <color> dot-color;
+    in property <bool> enabled: true;
+    callback chosen();
+
+    height: 36px;
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: 1px;
+    border-color: AppTheme.border-subtle;
+    background: chip-hit.has-hover && root.enabled ? AppTheme.accent-soft : AppTheme.surface-raised;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.chosen();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            background: root.dot-color;
+        }
+        Text {
+            text: root.label;
+            color: AppTheme.body;
+            font-size: TypeScale.secondary;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    chip-hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.chosen(); }
+    }
+}
+
+export component ProviderPresets inherits VerticalLayout {
+    in property <bool> enabled: true;
+    // "qq", "163", "126", "sina", "2925" or "custom".
+    callback chosen(string);
+
+    spacing: 8px;
+
+    Text {
+        text: @tr("Domestic mailboxes");
+        color: AppTheme.secondary;
+        font-size: TypeScale.caption;
+        font-weight: 700;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        PresetChip { label: @tr("QQ Mail"); dot-color: #d96c00; enabled: root.enabled; chosen => { root.chosen("qq"); } }
+        PresetChip { label: @tr("163 Mail"); dot-color: #a61c1c; enabled: root.enabled; chosen => { root.chosen("163"); } }
+        PresetChip { label: @tr("126 Mail"); dot-color: #0e7c66; enabled: root.enabled; chosen => { root.chosen("126"); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        PresetChip { label: @tr("Sina Mail"); dot-color: #7c3aed; enabled: root.enabled; chosen => { root.chosen("sina"); } }
+        PresetChip { label: @tr("2925 Mail · receive only"); dot-color: #158a3d; enabled: root.enabled; chosen => { root.chosen("2925"); } }
+        PresetChip { label: @tr("Custom domain"); dot-color: #64748b; enabled: root.enabled; chosen => { root.chosen("custom"); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}

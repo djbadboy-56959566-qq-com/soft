@@ -745,7 +745,7 @@ pub(super) fn restore_account_backup(
     })();
 
     let (restore, settings, accounts, configs) = result?;
-    state.borrow_mut().account_presentation = AccountPresentationSettings::from_settings(&settings);
+    state.borrow_mut().replace_account_presentation(&settings);
     // Imported profiles can change which accounts the mail view shows.
     app.invoke_mail_profile_changed();
     update_connected_accounts(app, state, runtime, accounts, configs);

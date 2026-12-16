@@ -1263,17 +1263,18 @@ fn apply_theme(app: &AppWindow, settings: &Settings) {
         }
         .into(),
     );
+    // Lite: an unset custom palette starts from the default green.
     let custom = &settings.custom_theme;
-    theme.set_custom_light_primary(stored_color(&custom.light_primary, "#0969DA"));
-    theme.set_custom_light_page_bg(stored_color(&custom.light_page_background, "#F2F2F0"));
-    theme.set_custom_light_surface(stored_color(&custom.light_surface, "#FFFFFF"));
-    theme.set_custom_light_text(stored_color(&custom.light_text, "#202120"));
-    theme.set_custom_light_border(stored_color(&custom.light_border, "#D9D9D6"));
-    theme.set_custom_dark_primary(stored_color(&custom.dark_primary, "#0969DA"));
-    theme.set_custom_dark_page_bg(stored_color(&custom.dark_page_background, "#111213"));
-    theme.set_custom_dark_surface(stored_color(&custom.dark_surface, "#18191A"));
-    theme.set_custom_dark_text(stored_color(&custom.dark_text, "#F3F3F2"));
-    theme.set_custom_dark_border(stored_color(&custom.dark_border, "#3A3B3C"));
+    theme.set_custom_light_primary(stored_color(&custom.light_primary, "#22C55E"));
+    theme.set_custom_light_page_bg(stored_color(&custom.light_page_background, "#F1F5EF"));
+    theme.set_custom_light_surface(stored_color(&custom.light_surface, "#FCFDFB"));
+    theme.set_custom_light_text(stored_color(&custom.light_text, "#213026"));
+    theme.set_custom_light_border(stored_color(&custom.light_border, "#CCD8C8"));
+    theme.set_custom_dark_primary(stored_color(&custom.dark_primary, "#22C55E"));
+    theme.set_custom_dark_page_bg(stored_color(&custom.dark_page_background, "#101711"));
+    theme.set_custom_dark_surface(stored_color(&custom.dark_surface, "#182019"));
+    theme.set_custom_dark_text(stored_color(&custom.dark_text, "#E9F0E6"));
+    theme.set_custom_dark_border(stored_color(&custom.dark_border, "#344039"));
 }
 
 #[cfg(test)]

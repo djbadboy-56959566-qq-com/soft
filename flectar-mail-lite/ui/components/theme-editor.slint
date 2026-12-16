@@ -548,20 +548,22 @@ export component ThemeEditor inherits Rectangle {
         }
     }
 
+    // Lite: resetting returns to the default green (#22c55e) palette,
+    // the same values the Green preset uses.
     function reset-current-palette() {
         root.begin-edit();
         if root.editing-dark {
-            AppTheme.custom-dark-primary = #0969da;
-            AppTheme.custom-dark-page-bg = #111213;
-            AppTheme.custom-dark-surface = #18191a;
-            AppTheme.custom-dark-text = #f3f3f2;
-            AppTheme.custom-dark-border = #3a3b3c;
+            AppTheme.custom-dark-primary = #22c55e;
+            AppTheme.custom-dark-page-bg = #101711;
+            AppTheme.custom-dark-surface = #182019;
+            AppTheme.custom-dark-text = #e9f0e6;
+            AppTheme.custom-dark-border = #344039;
         } else {
-            AppTheme.custom-light-primary = #0969da;
-            AppTheme.custom-light-page-bg = #f2f2f0;
-            AppTheme.custom-light-surface = #ffffff;
-            AppTheme.custom-light-text = #202120;
-            AppTheme.custom-light-border = #d9d9d6;
+            AppTheme.custom-light-primary = #22c55e;
+            AppTheme.custom-light-page-bg = #f1f5ef;
+            AppTheme.custom-light-surface = #fcfdfb;
+            AppTheme.custom-light-text = #213026;
+            AppTheme.custom-light-border = #ccd8c8;
         }
     }
 

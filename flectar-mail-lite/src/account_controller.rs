@@ -556,6 +556,49 @@ pub(super) fn apply_connected_accounts(
                         .count(),
                 )
                 .unwrap_or(i32::MAX),
+                lite_push_telegram: config.settings.lite.push_telegram,
+                lite_push_wechat: config.settings.lite.push_wechat,
+                lite_auto_download: config.settings.lite.auto_download_attachments,
+                lite_keyword_pin: config.settings.lite.keyword_pin,
+                lite_proxy_mode: match &config.settings.connection.proxy {
+                    flectar_mail_core::net::proxy::AccountProxy::App => 0,
+                    flectar_mail_core::net::proxy::AccountProxy::Direct => 1,
+                    flectar_mail_core::net::proxy::AccountProxy::Own(_) => 2,
+                },
+                lite_proxy_label: match &config.settings.connection.proxy {
+                    flectar_mail_core::net::proxy::AccountProxy::Own(manual)
+                        if manual.is_complete() =>
+                    {
+                        format!("{}:{}", manual.host, manual.port).into()
+                    }
+                    _ => slint::SharedString::default(),
+                },
+                lite_proxy_kind: match &config.settings.connection.proxy {
+                    flectar_mail_core::net::proxy::AccountProxy::Own(manual)
+                        if manual.kind == flectar_mail_core::net::proxy::ProxyKind::Http =>
+                    {
+                        1
+                    }
+                    _ => 0,
+                },
+                lite_proxy_host: match &config.settings.connection.proxy {
+                    flectar_mail_core::net::proxy::AccountProxy::Own(manual) => {
+                        manual.host.clone().into()
+                    }
+                    _ => slint::SharedString::default(),
+                },
+                lite_proxy_port: match &config.settings.connection.proxy {
+                    flectar_mail_core::net::proxy::AccountProxy::Own(manual) if manual.port > 0 => {
+                        manual.port.to_string().into()
+                    }
+                    _ => slint::SharedString::default(),
+                },
+                lite_proxy_user: match &config.settings.connection.proxy {
+                    flectar_mail_core::net::proxy::AccountProxy::Own(manual) => {
+                        manual.user.clone().into()
+                    }
+                    _ => slint::SharedString::default(),
+                },
             })
         })
         .collect::<Vec<_>>();

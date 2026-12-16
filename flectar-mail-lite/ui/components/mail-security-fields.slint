@@ -159,6 +159,14 @@ export component MailAdvancedFields inherits VerticalBox {
     in-out property <string> smtp-login: "automatic";
     in-out property <string> smtp-username;
     in-out property <string> smtp-password;
+    // Lite: the account's own proxy, chosen while adding or editing.
+    // Mode: 0 follow the app, 1 direct, 2 its own; kind 0 SOCKS5, 1 HTTP.
+    in-out property <int> proxy-mode: 0;
+    in-out property <int> proxy-kind: 0;
+    in-out property <string> proxy-host;
+    in-out property <string> proxy-port;
+    in-out property <string> proxy-user;
+    in-out property <string> proxy-password;
     // An edit of an account whose SMTP server has a username of its own. An
     // empty password then keeps the one it signs in with.
     in property <bool> keeps-smtp-password: false;
@@ -270,6 +278,44 @@ export component MailAdvancedFields inherits VerticalBox {
                 }
             }
         }
+        // Lite: the account's proxy, set right here while adding or
+        // editing; the same choice shows in the account's settings card
+        // and on the Network page afterwards.
+        VerticalLayout {
+            spacing: 6px;
+            Text {
+                text: @tr("Account proxy");
+                color: AppTheme.heading;
+                font-size: TypeScale.secondary;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            Select {
+                height: LayoutMetrics.medium-control-height;
+                enabled: root.enabled;
+                model: [@tr("Follow the app"), @tr("Direct"), @tr("Its own proxy")];
+                current-index <=> root.proxy-mode;
+            }
+            if root.proxy-mode == 2 : HorizontalBox {
+                padding: 0px;
+                spacing: 8px;
+                Select {
+                    width: 120px;
+                    height: LayoutMetrics.medium-control-height;
+                    enabled: root.enabled;
+                    model: ["SOCKS5", "HTTP"];
+                    current-index <=> root.proxy-kind;
+                }
+                FormField { horizontal-stretch: 1; label: @tr("Proxy server"); value <=> root.proxy-host; placeholder: "proxy.example.com"; label-color: AppTheme.secondary; }
+                FormField { width: 88px; label: @tr("Port"); value <=> root.proxy-port; placeholder: root.proxy-kind == 0 ? "1080" : "3128"; label-color: AppTheme.secondary; }
+            }
+            if root.proxy-mode == 2 : HorizontalBox {
+                padding: 0px;
+                spacing: 8px;
+                FormField { horizontal-stretch: 1; label: @tr("Proxy user name"); value <=> root.proxy-user; label-color: AppTheme.secondary; }
+                FormField { horizontal-stretch: 1; label: @tr("Proxy password"); value <=> root.proxy-password; input-type: InputType.password; label-color: AppTheme.secondary; }
+            }
+        }
         HorizontalBox {
             height: 58px;
             min-width: 0px;
@@ -325,7 +371,7 @@ export component MailAdvancedFields inherits VerticalBox {
             placeholder: root.smtp-username == "" ? @tr("Same as the account's")
                 : root.keeps-smtp-password ? @tr("Leave blank to keep the current one")
                 : @tr("Leave blank to use the account's");
-            input-type: password;
+            input-type: InputType.password;
             label-color: AppTheme.secondary;
         }
     }

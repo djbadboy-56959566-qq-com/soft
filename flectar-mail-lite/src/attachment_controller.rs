@@ -43,6 +43,7 @@ pub(crate) fn clear(reader: &ReaderRef) {
     ui.invoke_command("close".into(), "".into());
     ui.set_rows(ModelRc::default());
     ui.set_names(ModelRc::default());
+    ui.set_auto_download_note("".into());
 }
 pub(crate) fn project(reader: &ReaderRef, email: &MailMessage, same: bool) {
     let previous = same.then(|| {
@@ -71,6 +72,14 @@ pub(crate) fn project(reader: &ReaderRef, email: &MailMessage, same: bool) {
     let names: Vec<slint::SharedString> = rows.iter().map(|row| row.name.clone()).collect();
     ui.set_names(ModelRc::new(VecModel::from(names)));
     ui.set_rows(ModelRc::new(VecModel::from(rows)));
+    // Lite: say so when this message's files already landed on disk.
+    let file_ids: Vec<i64> = email
+        .attachments
+        .iter()
+        .filter(|attachment| !attachment.in_body)
+        .map(|attachment| attachment.id)
+        .collect();
+    ui.set_auto_download_note(crate::lite::attachment_note(&file_ids).into());
     for id in thumbnail_ids {
         ui.invoke_command("thumbnail".into(), id);
     }

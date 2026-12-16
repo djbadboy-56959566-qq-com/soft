@@ -13,6 +13,7 @@ import { AppIcon } from "../app-icon.slint";
 import { DefaultEmailApp } from "../default-email-app.slint";
 import { SystemNotifications } from "../system-notifications.slint";
 import { Updates } from "../updates.slint";
+import { LiteAccountSection, LiteAttachmentCard, LiteKeywordsUpdateCard, LitePushCard, LiteWebdavCard } from "../lite.slint";
 import { AgentAccess } from "../agent-access.slint";
 import { AgentAccessPage } from "../components/agent-access-page.slint";
 import { AppIconPicker } from "../components/app-icon-picker.slint";
@@ -34,6 +35,7 @@ import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
 import { AccountDiscovery, AccountDiscoveryNotice, DavLookup, DavLookupNotice } from "../account-discovery.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { ProviderButton } from "../components/provider-button.slint";
+import { ProviderPresets } from "../components/provider-presets.slint";
 import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsPickerRow, SettingsSelectRow, SettingsSidebarViewRow, SettingsSwitchRow, SettingsTextRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { SidebarGroupLabel, SidebarSearch } from "../components/sidebar-controls.slint";
@@ -674,6 +676,12 @@ export component SettingsDialog inherits Rectangle {
     in-out property <string> smtp_login: "automatic";
     in-out property <string> smtp_username;
     in-out property <string> smtp_password;
+    in-out property <int> account_proxy_mode: 0;
+    in-out property <int> account_proxy_kind: 0;
+    in-out property <string> account_proxy_host;
+    in-out property <string> account_proxy_port;
+    in-out property <string> account_proxy_user;
+    in-out property <string> account_proxy_password;
     private property <bool> account_advanced_open: false;
     private property <bool> keeps_smtp_password: false;
     in property <string> oauth_authorization_url;
@@ -697,6 +705,10 @@ export component SettingsDialog inherits Rectangle {
     in-out property <bool> custom_oauth_open: false;
     in-out property <bool> account_form_open: false;
     private property <bool> account_editing: false;
+    // Lite: the provider preset the new account form was opened from
+    // ("qq", "163", "126", "sina", "2925", "custom"), for its hint and
+    // authorization-code label. Empty for a plain new account or an edit.
+    private property <string> account_preset: "";
     // An edit left without a password keeps the saved one, unless the
     // account has to sign in again: its server refused that password, or
     // this device has none yet, as after a restore.
@@ -850,6 +862,8 @@ export component SettingsDialog inherits Rectangle {
     callback save_account_subscribed_folders_only(int, bool);
     callback save_account_check_interval(int, string);
     callback save_account_push(int, bool);
+    // Lite: one of the account's own switches (push/attachments/pin).
+    callback save_account_lite_switch(int, string, bool);
     callback save_account_server_timeout(int, int);
     callback save_account_name(int, string);
     callback save_account_download(int, string);
@@ -1173,7 +1187,11 @@ export component SettingsDialog inherits Rectangle {
             : card == 14 ? @tr("Sync and notifications") + " " + @tr("Check for new mail")
                 + (SystemNotifications.availability != "" ? " " + root.notifications-title : "")
             : card == 15 ? (RendererSettings.available ? @tr("Renderer") : "")
-            : (root.download_directory_available ? @tr("Download location") : "");
+            : card == 16 ? (root.download_directory_available ? @tr("Download location") : "")
+            : card == 17 ? @tr("WebDAV sync") + " webdav jianguoyun teracloud 同步 坚果云"
+            : card == 18 ? @tr("New mail push") + " telegram wechat 推送 微信"
+            : card == 19 ? @tr("Attachment auto-download") + " attachment download 附件 自动下载"
+            : @tr("Keywords and updates") + " keyword update 关键词 更新 到期 续期 账单";
     }
 
     // The tab a card of the General page is on.
@@ -1196,7 +1214,9 @@ export component SettingsDialog inherits Rectangle {
                 || root.general-card-matches(8)
             : tab == 2 ? root.general-card-matches(9) || root.general-card-matches(10) || root.general-card-matches(11)
             : root.general-card-matches(12) || root.general-card-matches(13) || root.general-card-matches(14)
-                || root.general-card-matches(15) || root.general-card-matches(16);
+                || root.general-card-matches(15) || root.general-card-matches(16)
+                || root.general-card-matches(17) || root.general-card-matches(18)
+                || root.general-card-matches(19) || root.general-card-matches(20);
     }
 
     // Whether a search found any card of the General page, rather than the
@@ -1466,13 +1486,21 @@ export component SettingsDialog inherits Rectangle {
             root.smtp_password = "";
             root.keeps_smtp_password = account.smtp_username != "";
             // Advanced settings show when the account uses any of them.
+            root.account_proxy_mode = account.lite_proxy_mode;
+            root.account_proxy_kind = account.lite_proxy_kind;
+            root.account_proxy_host = account.lite_proxy_host;
+            root.account_proxy_port = account.lite_proxy_port;
+            root.account_proxy_user = account.lite_proxy_user;
+            root.account_proxy_password = "";
             root.account_advanced_open = account.receive_only
                 || account.incoming_login != "automatic"
                 || account.smtp_login != "automatic"
-                || account.smtp_username != "";
+                || account.smtp_username != ""
+                || account.lite_proxy_mode != 0;
             root.account_password = "";
             root.keeps_account_password = account.status != "needs_reauth";
             root.account_editing = true;
+            root.account_preset = "";
             root.show_account_status = false;
             root.account_form_open = true;
         } else if root.sign-in-ready(account.provider) {
@@ -1536,9 +1564,42 @@ export component SettingsDialog inherits Rectangle {
         root.smtp_username = "";
         root.smtp_password = "";
         root.keeps_smtp_password = false;
+        root.account_proxy_mode = 0;
+        root.account_proxy_kind = 0;
+        root.account_proxy_host = "";
+        root.account_proxy_port = "";
+        root.account_proxy_user = "";
+        root.account_proxy_password = "";
         root.account_advanced_open = false;
+        root.account_preset = "";
         root.show_account_status = false;
         root.account_form_open = true;
+    }
+
+    // Lite: a new account from a provider preset, its servers filled in
+    // (the same servers the address's domain would suggest). 2925 only
+    // receives by default, so its form opens with sending off.
+    function open-preset-account(preset: string) {
+        root.open_new_mail_account();
+        root.account_preset = preset;
+        if preset == "qq" {
+            root.incoming_host = "imap.qq.com";
+            root.smtp_host = "smtp.qq.com";
+        } else if preset == "163" {
+            root.incoming_host = "imap.163.com";
+            root.smtp_host = "smtp.163.com";
+        } else if preset == "126" {
+            root.incoming_host = "imap.126.com";
+            root.smtp_host = "smtp.126.com";
+        } else if preset == "sina" {
+            root.incoming_host = "imap.sina.com";
+            root.smtp_host = "smtp.sina.com";
+        } else if preset == "2925" {
+            root.incoming_host = "imap.2925.com";
+            root.smtp_host = "";
+            root.account_sends_mail = false;
+            root.account_advanced_open = true;
+        }
     }
 
     // A new profile, starting with `account-id` checked, or none for -1. Each
@@ -2817,6 +2878,42 @@ export component SettingsDialog inherits Rectangle {
                                         }
                                     }
                                 }
+
+                                // Lite: WebDAV sync, push, attachment
+                                // auto-download, keywords and updates.
+                                if root.general-card-shown(17) : LiteWebdavCard {
+                                    compact: root.compact;
+                                    surface: root.surface;
+                                    border-subtle: root.border-subtle;
+                                    heading: root.heading;
+                                    body-text: root.body-text;
+                                    faint-text: root.faint-text;
+                                    error-color: AppTheme.destructive;
+                                }
+                                if root.general-card-shown(18) : LitePushCard {
+                                    compact: root.compact;
+                                    surface: root.surface;
+                                    border-subtle: root.border-subtle;
+                                    heading: root.heading;
+                                    body-text: root.body-text;
+                                    faint-text: root.faint-text;
+                                }
+                                if root.general-card-shown(19) : LiteAttachmentCard {
+                                    compact: root.compact;
+                                    surface: root.surface;
+                                    border-subtle: root.border-subtle;
+                                    heading: root.heading;
+                                    body-text: root.body-text;
+                                    faint-text: root.faint-text;
+                                }
+                                if root.general-card-shown(20) : LiteKeywordsUpdateCard {
+                                    compact: root.compact;
+                                    surface: root.surface;
+                                    border-subtle: root.border-subtle;
+                                    heading: root.heading;
+                                    body-text: root.body-text;
+                                    faint-text: root.faint-text;
+                                }
                             }
 
                         }
@@ -3478,14 +3575,17 @@ export component SettingsDialog inherits Rectangle {
                                 }
                             }
                             Rectangle {
-                                height: root.compact ? (root.oauth_in_progress ? 260px : 208px) : (root.oauth_in_progress ? 152px : 92px);
+                                height: root.compact ? (root.oauth_in_progress ? 372px : 320px) : (root.oauth_in_progress ? 264px : 204px);
                                 background: root.surface;
                                 border-radius: LayoutMetrics.container-radius;
                                 border-width: 1px;
                                 border-color: root.border-subtle;
 
-                                if !root.compact : HorizontalBox {
+                                if !root.compact : VerticalBox {
                                     padding: 20px;
+                                    spacing: 14px;
+                                    HorizontalBox {
+                                    padding: 0px;
                                     spacing: 10px;
                                     ProviderButton {
                                         horizontal-stretch: 1;
@@ -3531,6 +3631,11 @@ export component SettingsDialog inherits Rectangle {
                                         text: @tr("Cancel sign-in");
                                         clicked => { root.cancel_oauth(); }
                                     }
+                                    }
+                                    ProviderPresets {
+                                        enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
+                                        chosen(preset) => { root.open-preset-account(preset); }
+                                    }
                                 }
                                 if root.compact : VerticalBox {
                                     padding: 14px;
@@ -3539,6 +3644,10 @@ export component SettingsDialog inherits Rectangle {
                                     ProviderButton { text: @tr("Add Outlook"); icon: @image-url("../icons/brand/outlook.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.microsoft_oauth_available; tooltip-text: root.microsoft_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("microsoft"); } }
                                     ProviderButton { text: @tr("Add mail account"); icon: @image-url("../icons/lucide/outline/mail.svg"); colorize-icon: true; enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.open_new_mail_account(); } }
                                     if root.oauth_in_progress : Button { height: LayoutMetrics.touch-target; text: @tr("Cancel sign-in"); clicked => { root.cancel_oauth(); } }
+                                    ProviderPresets {
+                                        enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
+                                        chosen(preset) => { root.open-preset-account(preset); }
+                                    }
                                 }
                             }
                             // Touch screens show no tooltips, so say where Gmail
@@ -3659,7 +3768,7 @@ export component SettingsDialog inherits Rectangle {
                                 private property <length> contacts-end: contacts-row.y + contacts-row.height - self.plain-end;
                                 // Where the tabs end, and the settings of the chosen one.
                                 private property <length> tabs-end: account-tabs.y + account-tabs.height;
-                                private property <length> expanded-height: (root.account-tab == 0 ? calendars.y + calendars.height : mail-settings.y + mail-settings.height)
+                                private property <length> expanded-height: (root.account-tab == 0 ? lite-section.y + lite-section.height : mail-settings.y + mail-settings.height)
                                     + (root.compact ? 18px : 16px);
                                 height: self.expanded ? self.expanded-height : self.collapsed-height;
                                 animate height { duration: 230ms; easing: spring(0); enabled: MotionSettings.movement; }
@@ -4319,6 +4428,30 @@ export component SettingsDialog inherits Rectangle {
                                                 edit(connection) => { root.edit-caldav(account, connection); }
                                                 remove(connection) => { root.confirm-calendar-removal(account, connection); }
                                                 set-enabled(connection-id, enabled) => { root.set_calendar_connection_enabled(connection-id, enabled); }
+                                            }
+                                            // Lite: the account's push/attachment/pin
+                                            // switches, its color and its proxy, shown
+                                            // directly in its card. It starts where the
+                                            // cut contacts/profile rows would have.
+                                            lite-section := LiteAccountSection {
+                                                x: drop-target.content-x;
+                                                y: drop-target.shared-end + drop-target.gap;
+                                                width: parent.width - self.x - 16px;
+                                                height: self.preferred-height;
+                                                compact: root.compact;
+                                                account-id: account.id;
+                                                push-telegram: account.lite_push_telegram;
+                                                push-wechat: account.lite_push_wechat;
+                                                auto-download: account.lite_auto_download;
+                                                keyword-pin: account.lite_keyword_pin;
+                                                proxy-mode-index: account.lite_proxy_mode;
+                                                proxy-label: account.lite_proxy_label;
+                                                body-text: root.body-text;
+                                                faint-text: root.faint-text;
+                                                border-subtle: root.border-subtle;
+                                                error-color: AppTheme.destructive;
+                                                switch-changed(kind, checked) => { root.save_account_lite_switch(account.id, kind, checked); }
+                                                choose-color(color, generated) => { root.save_account_color(account.id, color, generated); }
                                             }
                                         }
                                     }
@@ -5500,7 +5633,7 @@ export component SettingsDialog inherits Rectangle {
                                 padding: 0px;
                                 spacing: 2px;
                                 Text { text: root.account_editing ? @tr("Edit {}", root.account_email) : @tr("Connect a mail account"); color: root.title-color; font-size: TypeScale.heading; font-weight: 700; overflow: elide; }
-                                Text { text: root.account_protocol == "jmap" ? @tr("Uses JMAP for mail sync and sending, with automatic discovery.") : root.account_protocol == "pop3" ? @tr("Downloads mail from a POP3 server to this device and sends through SMTP.") : @tr("Uses separate IMAP and SMTP servers for mail sync and sending."); color: root.faint-text; font-size: TypeScale.caption; overflow: elide; }
+                                Text { text: root.account_preset == "2925" ? @tr("2925 Mail receives only by default. Enter your address and authorization code; the server is filled in.") : root.account_preset != "" && root.account_preset != "custom" ? @tr("Enter your address and authorization code; the servers are filled in.") : root.account_preset == "custom" ? @tr("For a mailbox on your own domain: enter its address, authorization code and servers.") : root.account_protocol == "jmap" ? @tr("Uses JMAP for mail sync and sending, with automatic discovery.") : root.account_protocol == "pop3" ? @tr("Downloads mail from a POP3 server to this device and sends through SMTP.") : @tr("Uses separate IMAP and SMTP servers for mail sync and sending."); color: root.faint-text; font-size: TypeScale.caption; overflow: elide; }
                             }
                             Rectangle { horizontal-stretch: 1; }
                             IconButton { width: LayoutMetrics.desktop-icon-button-size; height: LayoutMetrics.desktop-icon-button-size; icon: @image-url("../icons/lucide/outline/x.svg"); icon-color: root.secondary-text; idle-background: transparent; hover-background: root.accent-soft; tooltip-text: @tr("Close"); clicked => { root.account_form_open = false; } }
@@ -5534,7 +5667,7 @@ export component SettingsDialog inherits Rectangle {
                                     FormField { enabled: !root.account_setup_in_progress; height: 57px; label: @tr("Username"); value <=> root.account_username; placeholder: @tr("Usually your email address"); label-color: root.secondary-text; }
                                 }
                                 if !root.account_editing && AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account_setup_in_progress; text-color: root.secondary-text; }
-                                FormField { enabled: !root.account_setup_in_progress; height: 57px; label: root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : @tr("Password or app password"); value <=> root.account_password; placeholder: root.keeps_account_password ? @tr("Leave blank to keep the current one") : @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; }
+                                FormField { enabled: !root.account_setup_in_progress; height: 57px; label: root.account_preset != "" ? @tr("Authorization code") : root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : @tr("Password or app password"); value <=> root.account_password; placeholder: root.keeps_account_password ? @tr("Leave blank to keep the current one") : @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; }
                                 // POP3 mail exists only on this device, so an account
                                 // never switches to or from POP3.
                                 if !(root.account_editing && root.account_protocol == "pop3") : HorizontalBox {
@@ -5588,6 +5721,12 @@ export component SettingsDialog inherits Rectangle {
                                     smtp-login <=> root.smtp_login;
                                     smtp-username <=> root.smtp_username;
                                     smtp-password <=> root.smtp_password;
+                                    proxy-mode <=> root.account_proxy_mode;
+                                    proxy-kind <=> root.account_proxy_kind;
+                                    proxy-host <=> root.account_proxy_host;
+                                    proxy-port <=> root.account_proxy_port;
+                                    proxy-user <=> root.account_proxy_user;
+                                    proxy-password <=> root.account_proxy_password;
                                     keeps-smtp-password: root.keeps_smtp_password;
                                     enabled: !root.account_setup_in_progress;
                                 }
@@ -5624,7 +5763,7 @@ export component SettingsDialog inherits Rectangle {
                                 col: parent.stacked ? 0 : root.compact ? 1 : 2;
                                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                 label-overflow: elide;
-                                text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account");
+                                text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Test and add");
                                 primary: true;
                                 enabled: root.account_form_valid && !root.account_setup_in_progress;
                                 clicked => {

@@ -32,6 +32,7 @@ mod http_body;
 pub mod imap;
 mod invitation_card;
 pub mod jmap;
+pub mod lite;
 pub mod link_safety;
 pub mod links;
 pub mod mail_import;
@@ -2010,6 +2011,137 @@ impl Core {
         // An empty MailUpdated is the core's existing global-view invalidation
         // signal and lets every host refresh that structure immediately.
         self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
+        Ok(())
+    }
+
+    /// Lite: set the whole account order at once, as a WebDAV sync
+    /// applying another device's order does. Accounts missing from
+    /// `ids` keep their relative order after the named ones.
+    pub async fn lite_set_account_order(&self, ids: Vec<i64>) -> Result<()> {
+        self.db
+            .write(move |conn| {
+                let mut current = {
+                    let mut stmt = conn.prepare(
+                        "SELECT id FROM accounts WHERE mail_protocol <> 'local' \
+                         ORDER BY sort_order, id",
+                    )?;
+                    let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                let mut ordered: Vec<i64> = ids
+                    .into_iter()
+                    .filter(|id| current.contains(id))
+                    .collect();
+                ordered.dedup();
+                current.retain(|id| !ordered.contains(id));
+                ordered.extend(current);
+                let tx = conn.transaction()?;
+                for (position, account_id) in ordered.into_iter().enumerate() {
+                    tx.execute(
+                        "UPDATE accounts SET sort_order = ?2 WHERE id = ?1",
+                        rusqlite::params![account_id, position as i64],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
+        Ok(())
+    }
+
+    /// Lite: one of the account's own switches (`pushTelegram`,
+    /// `pushWechat`, `autoDownloadAttachments`, `keywordPin`).
+    pub async fn set_account_lite_switch(
+        &self,
+        account_id: i64,
+        kind: &str,
+        enabled: bool,
+    ) -> Result<()> {
+        let kind = kind.to_owned();
+        self.update_sync_settings(account_id, move |settings| match kind.as_str() {
+            "pushTelegram" => settings.lite.push_telegram = enabled,
+            "pushWechat" => settings.lite.push_wechat = enabled,
+            "autoDownloadAttachments" => {
+                settings.lite.auto_download_attachments = enabled
+            }
+            "keywordPin" => settings.lite.keyword_pin = enabled,
+            _ => {}
+        })
+        .await
+    }
+
+    /// Lite: replace an account's settings whole, as a WebDAV sync
+    /// applying another device's copy does.
+    pub async fn lite_replace_account_settings(
+        &self,
+        account_id: i64,
+        settings: models::AccountSettings,
+    ) -> Result<()> {
+        self.update_sync_settings(account_id, move |current| *current = settings)
+            .await
+    }
+
+    /// Lite: the account's password, separate SMTP password and own
+    /// proxy password, for the encrypted WebDAV payload. `None` where
+    /// none is saved (OAuth accounts, or a device that never signed
+    /// in). Callers must never log these.
+    pub async fn lite_account_secrets(
+        &self,
+        account_id: i64,
+    ) -> (Option<String>, Option<String>, Option<String>) {
+        let load = |slot: Slot| {
+            let credentials = self.credentials.clone();
+            async move {
+                credentials::load_async(credentials, account_id, slot)
+                    .await
+                    .ok()
+                    .filter(|secret| !secret.is_empty())
+            }
+        };
+        (
+            load(Slot::Password).await,
+            load(Slot::SmtpPassword).await,
+            load(Slot::ProxyPassword).await,
+        )
+    }
+
+    /// Lite: store passwords a WebDAV sync brought from another
+    /// device. Empty values leave what is saved alone.
+    pub async fn lite_store_account_secrets(
+        &self,
+        account_id: i64,
+        password: Option<String>,
+        smtp_password: Option<String>,
+        proxy_password: Option<String>,
+    ) -> Result<()> {
+        if let Some(password) = password.filter(|value| !value.is_empty()) {
+            credentials::store_async(
+                self.credentials.clone(),
+                account_id,
+                Slot::Password,
+                password,
+            )
+            .await?;
+        }
+        if let Some(password) = smtp_password.filter(|value| !value.is_empty()) {
+            credentials::store_async(
+                self.credentials.clone(),
+                account_id,
+                Slot::SmtpPassword,
+                password,
+            )
+            .await?;
+        }
+        if let Some(password) = proxy_password.filter(|value| !value.is_empty()) {
+            credentials::store_async(
+                self.credentials.clone(),
+                account_id,
+                Slot::ProxyPassword,
+                password,
+            )
+            .await?;
+        }
         Ok(())
     }
 

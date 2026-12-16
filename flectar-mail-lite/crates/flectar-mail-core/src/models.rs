@@ -636,6 +636,39 @@ pub struct AccountSettings {
     /// in before it was kept have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub microsoft_tenant: Option<String>,
+    /// Lite per-account switches (push, attachment auto-download, keyword
+    /// pinning), set in the account's own settings card.
+    #[serde(default)]
+    pub lite: LiteAccountSettings,
+}
+
+/// Lite switches one account carries. They sync over WebDAV with the
+/// account; the credentials they act on stay in [`LiteSettings`] on each
+/// device and are never part of the synced payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LiteAccountSettings {
+    /// Push new mail of this account to Telegram.
+    pub push_telegram: bool,
+    /// Push new mail of this account to WeChat.
+    pub push_wechat: bool,
+    /// Save this account's new-mail attachments to the attachment folder
+    /// as they arrive.
+    pub auto_download_attachments: bool,
+    /// Pin this account's keyword mail （到期/续期/账单 by default) above
+    /// the list with a red tag.
+    pub keyword_pin: bool,
+}
+
+impl Default for LiteAccountSettings {
+    fn default() -> Self {
+        Self {
+            push_telegram: true,
+            push_wechat: true,
+            auto_download_attachments: false,
+            keyword_pin: true,
+        }
+    }
 }
 
 /// The tenant of every personal Microsoft account (Outlook.com, Hotmail),
@@ -704,6 +737,7 @@ impl AccountSettings {
             copies: AutomaticCopies::default(),
             identity_copies: std::collections::BTreeMap::new(),
             microsoft_tenant: None,
+            lite: LiteAccountSettings::default(),
         }
     }
 
@@ -4163,6 +4197,161 @@ pub struct Settings {
     /// The proxy the app's connections go through (#250).
     #[serde(default)]
     pub proxy: crate::net::proxy::ProxySettings,
+    /// Lite settings: WebDAV sync, Telegram/WeChat push, attachment
+    /// auto-download and the pinned keywords. The credentials inside are
+    /// typed in Settings on this device only; they are stripped from the
+    /// WebDAV payload before it is encrypted and sent.
+    #[serde(default)]
+    pub lite: LiteSettings,
+}
+
+/// One WebDAV place Lite syncs to. The password is the service's app
+/// password, typed in Settings; it never leaves this device except as
+/// the Basic-auth header of requests to that server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LiteWebdavServer {
+    /// The DAV root, such as `https://dav.jianguoyun.com/dav/`.
+    pub url: String,
+    pub username: String,
+    pub password: String,
+}
+
+impl Default for LiteWebdavServer {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            username: String::new(),
+            password: String::new(),
+        }
+    }
+}
+
+impl LiteWebdavServer {
+    pub fn configured(&self) -> bool {
+        !self.url.trim().is_empty() && !self.username.trim().is_empty() && !self.password.is_empty()
+    }
+}
+
+/// Lite's own settings, shown on the General page's System tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LiteSettings {
+    /// Primary WebDAV （坚果云 preset), backup （备 TeraCloud preset) and a
+    /// custom server. Every configured one is written; the newest copy
+    /// found on any of them wins.
+    pub webdav_primary: LiteWebdavServer,
+    pub webdav_backup: LiteWebdavServer,
+    pub webdav_custom: LiteWebdavServer,
+    /// The password the synced payload is encrypted with. Empty derives
+    /// the key from the primary server's app password instead, so one
+    /// password fewer to type; a dedicated sync password is stronger
+    /// because the DAV server never sees it.
+    pub webdav_sync_password: String,
+    /// Telegram bot token and the chat pushes go to, typed in Settings.
+    pub telegram_bot_token: String,
+    pub telegram_chat_id: String,
+    /// WeChat push (WXPush style): POST to this address with the token.
+    pub wechat_push_url: String,
+    pub wechat_push_token: String,
+    /// Push only mail carrying a verification code or a pinned keyword.
+    pub push_only_code_or_keyword: bool,
+    /// Where auto-downloaded attachments land. Empty is the default
+    /// folder (`D:\Mail附件\` on Windows).
+    pub attachment_directory: String,
+    /// A subfolder per account inside the attachment folder.
+    pub attachment_per_account_folder: bool,
+    /// Words whose mail is pinned with a red tag and always pushed.
+    pub keywords: Vec<String>,
+}
+
+impl Default for LiteSettings {
+    fn default() -> Self {
+        Self {
+            webdav_primary: LiteWebdavServer {
+                url: "https://dav.jianguoyun.com/dav/".into(),
+                ..Default::default()
+            },
+            webdav_backup: LiteWebdavServer {
+                url: "https://higa.teracloud.jp/dav/".into(),
+                ..Default::default()
+            },
+            webdav_custom: LiteWebdavServer::default(),
+            webdav_sync_password: String::new(),
+            telegram_bot_token: String::new(),
+            telegram_chat_id: String::new(),
+            wechat_push_url: String::new(),
+            wechat_push_token: String::new(),
+            push_only_code_or_keyword: false,
+            attachment_directory: String::new(),
+            attachment_per_account_folder: true,
+            keywords: vec!["到期".into(), "续期".into(), "账单".into()],
+        }
+    }
+}
+
+impl LiteSettings {
+    /// The configured WebDAV servers, primary first.
+    pub fn webdav_servers(&self) -> Vec<(&'static str, &LiteWebdavServer)> {
+        [
+            ("主", &self.webdav_primary),
+            ("备", &self.webdav_backup),
+            ("自定义", &self.webdav_custom),
+        ]
+        .into_iter()
+        .filter(|(_, server)| server.configured())
+        .collect()
+    }
+
+    pub fn webdav_configured(&self) -> bool {
+        !self.webdav_servers().is_empty()
+    }
+
+    /// The password the payload key is derived from: the dedicated sync
+    /// password when set, else the first configured server's app
+    /// password. Every device must agree on it to read each other's
+    /// payloads.
+    pub fn sync_password(&self) -> Option<String> {
+        if !self.webdav_sync_password.is_empty() {
+            return Some(self.webdav_sync_password.clone());
+        }
+        self.webdav_servers()
+            .first()
+            .map(|(_, server)| server.password.clone())
+    }
+
+    pub fn telegram_configured(&self) -> bool {
+        !self.telegram_bot_token.trim().is_empty() && !self.telegram_chat_id.trim().is_empty()
+    }
+
+    pub fn wechat_configured(&self) -> bool {
+        !self.wechat_push_url.trim().is_empty()
+    }
+
+    /// This settings copy with every credential blanked, for the synced
+    /// payload: another device keeps its own WebDAV/push credentials and
+    /// its own attachment folder.
+    pub fn without_secrets(&self) -> Self {
+        let blank = |server: &LiteWebdavServer| LiteWebdavServer {
+            url: server.url.clone(),
+            username: String::new(),
+            password: String::new(),
+        };
+        Self {
+            webdav_primary: blank(&self.webdav_primary),
+            webdav_backup: blank(&self.webdav_backup),
+            webdav_custom: blank(&self.webdav_custom),
+            webdav_sync_password: String::new(),
+            telegram_bot_token: String::new(),
+            telegram_chat_id: self.telegram_chat_id.clone(),
+            wechat_push_url: self.wechat_push_url.clone(),
+            wechat_push_token: String::new(),
+            push_only_code_or_keyword: self.push_only_code_or_keyword,
+            attachment_directory: String::new(),
+            attachment_per_account_folder: self.attachment_per_account_folder,
+            keywords: self.keywords.clone(),
+        }
+    }
 }
 
 /// The AI server (#241): any server with the OpenAI chat API, on this
@@ -4213,7 +4402,8 @@ pub struct TranslationSettings {
     /// or "" while none is set up.
     pub service: String,
     /// The language messages are translated into, as a language tag such as
-    /// "de" or "pt-BR". "" follows the app's language.
+    /// "zh-Hans" or "pt-BR". Lite defaults to Simplified Chinese; "" (saved
+    /// by an older version) means the same.
     pub target: String,
     /// Offer to translate a message in a language the user doesn't read.
     pub offer: bool,
@@ -4232,7 +4422,7 @@ impl Default for TranslationSettings {
     fn default() -> Self {
         TranslationSettings {
             service: String::new(),
-            target: String::new(),
+            target: "zh-Hans".to_owned(),
             offer: true,
             always: Vec::new(),
             never: Vec::new(),
@@ -4506,6 +4696,7 @@ impl Default for Settings {
             translation: TranslationSettings::default(),
             ai: AiSettings::default(),
             proxy: crate::net::proxy::ProxySettings::default(),
+            lite: LiteSettings::default(),
         }
     }
 }

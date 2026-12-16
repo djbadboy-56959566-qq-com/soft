@@ -1,7 +1,7 @@
 import { SavedSearchUi } from "../saved-searches.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
-import { AccountProblem, AccountStatus, MailboxRole, MailDragApi, SidebarViewChoice, SidebarVisibility } from "../models.slint";
+import { AccountDragApi, AccountProblem, AccountStatus, MailboxRole, MailDragApi, SidebarViewChoice, SidebarVisibility } from "../models.slint";
 import { AccountStatusPanel, AccountStatusText } from "account-status.slint";
 import { ActivitySpinner } from "activity-spinner.slint";
 import { Avatar } from "avatar.slint";
@@ -438,6 +438,12 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     in property <bool> has-avatar: false;
     // The account's avatar color (Avatar's color-tone).
     in property <int> avatar-tone: -1;
+    // Lite: the account's own color for its avatar, and the account a
+    // drag of this heading reorders (-1: not an account heading).
+    in property <color> avatar-color;
+    in property <bool> has-avatar-color: false;
+    in property <int> account-id: -1;
+    in property <bool> draggable-account: false;
     in property <bool> open: true;
     in property <color> sidebar-background;
     in property <color> body-color;
@@ -467,8 +473,10 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     private property <bool> marked: root.status.marked && root.status.problem != AccountProblem.none;
     private property <length> status-width: !(root.status.checking || root.marked) ? 0px
         : root.touch-mode ? LayoutMetrics.touch-target : 24px;
-    private property <length> status-x: (root.count == "" ? root.width - 4px : count-badge.x - 2px) - root.status-width;
-    private property <length> trailing: (root.count == "" ? 8px : count-badge.width + 12px) + root.status-width;
+    // The drag grip's room at the trailing end, for account headings.
+    private property <length> grip-width: root.draggable-account ? 18px : 0px;
+    private property <length> status-x: (root.count == "" ? root.width - 4px - root.grip-width : count-badge.x - 2px) - root.status-width;
+    private property <length> trailing: (root.count == "" ? 8px : count-badge.width + 12px) + root.status-width + root.grip-width;
     private property <string> problem-title: AccountStatusText.problem(root.status.problem);
     private property <bool> status-from-keyboard: false;
     private property <string> last-checked: AccountStatusText.last-checked(root.status.checked_day, root.status.checked_at);
@@ -507,6 +515,8 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
         has-source: root.has-avatar-image;
         fallback: root.avatar;
         color-tone: root.avatar-tone;
+        custom-color: root.avatar-color;
+        has-custom-color: root.has-avatar-color;
         background-color: root.has-avatar-image ? #ffffff : root.hover-background;
         foreground-color: root.body-color;
     }
@@ -547,7 +557,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
 
 
     count-badge := Badge {
-        x: parent.width - self.width - 6px;
+        x: parent.width - self.width - 6px - root.grip-width;
         y: (parent.height - self.height) / 2;
         width: min(52px, self.preferred-width);
         visible: root.count != "";
@@ -686,6 +696,57 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
         enabled: root.interactive && root.opens-on-drag;
         opens: root.opens-on-drag && !root.open;
         open => { root.toggled(true); }
+    }
+
+    // Lite: another account dragged onto this heading lands before or
+    // after it, by which half it is let go on. Mail drags carry no
+    // account id, so the two drop areas never both take a drag.
+    if root.draggable-account : account-drop := DropArea {
+        width: parent.width;
+        height: parent.height;
+        can-drop(event) => {
+            let source = AccountDragApi.read-transfer(event.data);
+            return source != "" && source != "" + root.account-id
+                ? DragAction.move : DragAction.none;
+        }
+        dropped(event) => {
+            let source = AccountDragApi.read-transfer(event.data);
+            if source == "" || source == "" + root.account-id {
+                return DragAction.none;
+            }
+            AccountDragApi.reorder(source, root.account-id, event.position.y > self.height / 2);
+            return DragAction.move;
+        }
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: LayoutMetrics.corner-radius;
+            border-width: account-drop.has-drag ? 2px : 0px;
+            border-color: AppTheme.accent;
+            background: account-drop.has-drag ? AppTheme.accent.with-alpha(0.12) : transparent;
+        }
+    }
+
+    // The grip an account heading is dragged by, as in Settings. It sits
+    // above the row's own pointer area, so a press on it drags instead
+    // of toggling the account open or shut.
+    if root.draggable-account : DragArea {
+        x: parent.width - 18px;
+        y: (parent.height - 32px) / 2;
+        width: 16px;
+        height: 32px;
+        data: AccountDragApi.make-transfer("" + root.account-id);
+        allow-move: true;
+        Image {
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            source: @image-url("../icons/lucide/outline/grip-vertical.svg");
+            colorize: root.muted-color;
+            image-fit: contain;
+            accessible-role: none;
+        }
     }
 }
 

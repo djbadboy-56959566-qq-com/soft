@@ -35,6 +35,14 @@ export global Translation {
     in property <string> detail;
     callback translate();
     callback show-original();
+    // Selected text translated on its own, shown in a card above the
+    // message: "" for no card, "translating", "shown" or "failed".
+    in property <string> selection-state;
+    in property <string> selection-text;
+    in property <string> selection-failure;
+    in property <string> selection-detail;
+    callback translate-selection(string);
+    callback close-selection();
     // Put the message's language on a list: "always", "never" or "ask".
     callback choose(string);
     callback open-settings();
@@ -214,6 +222,95 @@ export component TranslationBar {
     }
 }
 
+// The translation of the selected text, in a card above the message where
+// the AI summary card used to sit (Lite cut AI; this is the free pool).
+export component SelectionTranslationCard inherits Rectangle {
+    in property <bool> compact;
+    in property <color> surface;
+    in property <color> border;
+    in property <color> heading;
+    in property <color> body-text;
+    in property <color> secondary-text;
+    in property <color> error-color;
+    // Copy the translated text; the reader owns the clipboard.
+    callback copy();
+    callback keyboard-entered();
+
+    height: content.preferred-height;
+    background: root.surface;
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: 1px;
+    border-color: root.border;
+    accessible-role: groupbox;
+    accessible-label: @tr("Translation");
+
+    content := VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            Image {
+                width: LayoutMetrics.icon-size;
+                height: LayoutMetrics.icon-size;
+                y: (parent.height - self.height) / 2;
+                source: @image-url("icons/lucide/outline/languages.svg");
+                colorize: root.secondary-text;
+                image-fit: contain;
+                accessible-role: none;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: @tr("Translation");
+                color: root.heading;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if Translation.selection-state == "shown" : Button {
+                width: max(80px, self.content-width);
+                text: @tr("Copy");
+                clicked => { root.copy(); }
+                changed focus-visible => {
+                    if self.focus-visible {
+                        root.keyboard-entered();
+                    }
+                }
+            }
+            ToolbarIconButton {
+                compact: root.compact;
+                icon: @image-url("icons/lucide/outline/x.svg");
+                icon-color: root.secondary-text;
+                tooltip-text: @tr("Close");
+                clicked => { Translation.close-selection(); }
+                changed focus-visible => {
+                    if self.focus-visible {
+                        root.keyboard-entered();
+                    }
+                }
+            }
+        }
+
+        if Translation.selection-state == "translating" : Text {
+            text: @tr("Translating…");
+            color: root.secondary-text;
+            wrap: word-wrap;
+        }
+
+        if Translation.selection-state == "failed" : Text {
+            text: TranslationWords.failure(Translation.selection-failure, Translation.selection-detail, Translation.target-name, false);
+            color: root.error-color;
+            wrap: word-wrap;
+        }
+
+        if Translation.selection-state == "shown" : Text {
+            text: Translation.selection-text;
+            color: root.body-text;
+            wrap: word-wrap;
+        }
+    }
+}
+
 // The languages on one of the lists, each with a way to take it off.
 component LanguageList inherits VerticalLayout {
     in property <string> heading;
@@ -262,6 +359,14 @@ export component TranslationPage inherits VerticalLayout {
     // server, so nothing here opens it.
     callback open-ai();
 
+    // The settings dialog builds this page only while its tab shows, so
+    // `shown` is already true at birth and `changed shown` never fires;
+    // without the init refresh the Translate into dropdown stayed empty.
+    init => {
+        if self.shown {
+            Translation.refresh();
+        }
+    }
     changed shown => {
         if self.shown {
             Translation.refresh();
@@ -271,7 +376,7 @@ export component TranslationPage inherits VerticalLayout {
     spacing: 14px;
 
     Text {
-        text: "把其他语言的邮件翻译成简体中文。翻译时文本会发送到下面的免费接口，不翻译不发送。";
+        text: "把其他语言的邮件翻译成下方选择的目标语言，默认简体中文。翻译时文本会发送到下面的免费接口，不翻译不发送。";
         color: root.secondary-text;
         font-size: TypeScale.secondary;
         wrap: word-wrap;
@@ -314,7 +419,7 @@ export component TranslationPage inherits VerticalLayout {
             }
             Rectangle { height: 1px; background: root.border-subtle; }
             Text {
-                text: "目标语言：简体中文（可在下方修改）";
+                text: "目标语言在下方选择，默认简体中文，选择后自动保存。";
                 color: root.secondary-text;
                 font-size: TypeScale.secondary;
                 wrap: word-wrap;

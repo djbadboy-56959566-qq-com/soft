@@ -339,6 +339,19 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
     );
     let statuses = crate::account_status::statuses(&state);
     for mailbox in mailboxes.iter_mut().filter(|mailbox| mailbox.is_account) {
+        // Lite: the account's color on its avatar — its provider-family
+        // shade, or the color picked for it. Mail kept on this device
+        // is not an account and keeps its folders icon.
+        if state
+            .connected_accounts
+            .iter()
+            .any(|account| account.id == i64::from(mailbox.account_id))
+        {
+            mailbox.color = state
+                .account_presentation
+                .marker_color(i64::from(mailbox.account_id));
+            mailbox.has_custom_color = true;
+        }
         if let Some(status) = statuses.get(&mailbox.account_id) {
             mailbox.status = status.clone();
         }

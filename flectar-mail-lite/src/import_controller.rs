@@ -835,8 +835,7 @@ fn refresh_accounts(
 ) {
     match runtime.block_on(core.load_settings()) {
         Ok(settings) => {
-            state.borrow_mut().account_presentation =
-                AccountPresentationSettings::from_settings(&settings);
+            state.borrow_mut().replace_account_presentation(&settings);
         }
         Err(error) => tracing::warn!(%error, "reloading settings after import failed"),
     }

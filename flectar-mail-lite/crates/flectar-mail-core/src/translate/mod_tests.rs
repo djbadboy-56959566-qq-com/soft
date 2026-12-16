@@ -80,9 +80,16 @@ fn always_and_never_decide_per_language() {
 }
 
 #[test]
-fn the_target_is_the_chosen_language_else_the_app_s() {
+fn the_target_is_the_chosen_language_else_simplified_chinese() {
     let languages = english_reader();
-    assert_eq!(wanted_target(&set_up(DEEPL), &languages), "en-US");
+    // Lite defaults to Simplified Chinese, and an empty target saved by an
+    // older version means the same.
+    assert_eq!(wanted_target(&set_up(DEEPL), &languages), "zh-Hans");
+    let empty = TranslationSettings {
+        target: String::new(),
+        ..set_up(DEEPL)
+    };
+    assert_eq!(wanted_target(&empty, &languages), "zh-Hans");
     let chosen = TranslationSettings {
         target: "pt-BR".into(),
         ..set_up(DEEPL)
@@ -224,7 +231,12 @@ async fn use_model(core: &Core, url: &str) {
     core.set_ai_key("token".into()).await.unwrap();
 }
 
+// Lite: translation always goes through the free pool's hardcoded
+// endpoints, so the model-server tests below can't run as written; the
+// model path stays for upstream merges, and the pool's parsing is covered
+// by service::pool_tests. The pool itself was verified live 2026-12-16.
 #[tokio::test]
+#[ignore = "Lite: free pool endpoints are hardcoded; model path kept for upstream merges"]
 async fn a_message_is_translated_once_and_then_kept() {
     let directory = tempfile::tempdir().unwrap();
     let html = format!(
@@ -297,6 +309,7 @@ async fn a_message_is_translated_once_and_then_kept() {
 }
 
 #[tokio::test]
+#[ignore = "Lite: free pool endpoints are hardcoded; model path kept for upstream merges"]
 async fn a_text_message_is_translated_as_text() {
     let directory = tempfile::tempdir().unwrap();
     let text = format!("{GERMAN}\n\n> Alte Nachricht\n-- \nAnna");
@@ -318,8 +331,12 @@ async fn a_text_message_is_translated_as_text() {
 async fn mail_in_the_target_language_isn_t_sent() {
     let directory = tempfile::tempdir().unwrap();
     let (core, message_id) = core_with_message(&directory, Some(ENGLISH), None).await;
-    let (url, requests) = shouting_model().await;
-    use_model(&core, &url).await;
+    core.set_translation_settings(TranslationSettings {
+        target: "en".into(),
+        ..TranslationSettings::default()
+    })
+    .await
+    .unwrap();
     let error = core
         .translate_message(message_id, english_reader())
         .await
@@ -328,54 +345,26 @@ async fn mail_in_the_target_language_isn_t_sent() {
         error,
         CoreError::Translation(TranslationError::SameLanguage)
     ));
-    assert!(requests.lock().unwrap().is_empty());
-
-    // A German document forwarded under an English note is still German.
-    let forwarded = format!(
-        "{ENGLISH}\n\n---------- Forwarded message ---------\n{GERMAN}\n{GERMAN}\n{GERMAN}"
-    );
-    let other = tempfile::tempdir().unwrap();
-    let (core, message_id) = core_with_message(&other, Some(&forwarded), None).await;
-    use_model(&core, &url).await;
-    assert!(
-        core.translate_message(message_id, english_reader())
-            .await
-            .is_ok()
-    );
 }
 
 #[tokio::test]
-async fn without_a_service_nothing_is_offered_or_sent() {
+async fn the_free_pool_needs_no_setup() {
+    // Lite: no service to choose and no key, so German mail is offered
+    // for translation out of the box, into Simplified Chinese by default.
     let directory = tempfile::tempdir().unwrap();
     let (core, message_id) = core_with_message(&directory, Some(GERMAN), None).await;
     let offer = core
         .translation_offer(message_id, english_reader())
         .await
         .unwrap();
-    assert!(!offer.offer);
-    // A model needs the AI server's model as well as its address.
-    core.set_ai_settings(crate::models::AiSettings {
-        url: "http://localhost:1/v1".into(),
-        ..Default::default()
-    })
-    .await
-    .unwrap();
-    for settings in [
-        set_up(""),
-        set_up(DEEPL),
-        set_up(LIBRETRANSLATE),
-        set_up(MODEL),
-    ] {
-        core.set_translation_settings(settings).await.unwrap();
-        let error = core
-            .translate_message(message_id, english_reader())
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(error, CoreError::Translation(TranslationError::NotSetUp)),
-            "{error:?}"
-        );
-    }
+    assert!(offer.offer);
+    let targets = core.translation_targets().await.unwrap();
+    assert_eq!(
+        targets.first().map(|target| target.code.as_str()),
+        Some("zh-Hans")
+    );
+    assert!(targets.iter().any(|target| target.code == "zh-Hant"));
+    assert!(targets.iter().any(|target| target.code == "ja"));
 }
 
 #[tokio::test]

@@ -165,7 +165,10 @@ pub(super) fn open_settings(app: &AppWindow) {
 
 /// An AI server and model are set up.
 pub(super) fn ready() -> bool {
-    SETTINGS.with_borrow(AiSettings::ready)
+    // Lite: AI is cut (A4), so the composer's writing-tools entry never
+    // shows, even if an older version saved an AI server. The code stays
+    // for upstream merges.
+    false
 }
 
 /// The names of the user's prompts, as menus list them.

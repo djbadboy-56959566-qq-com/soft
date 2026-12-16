@@ -314,6 +314,9 @@ pub(super) fn register_renderer_input_callbacks(
                 "Copied email text" => host
                     .app()
                     .set_render_status(UiMessage::plain("Copied email text")),
+                "Copied translation" => host
+                    .app()
+                    .set_render_status(UiMessage::plain("Copied translation")),
                 "Copied link" => host
                     .app()
                     .set_render_status(UiMessage::plain("Copied link")),

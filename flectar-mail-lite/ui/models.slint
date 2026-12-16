@@ -35,6 +35,16 @@ export global MailDragApi {
     callback drop-on-mailbox(data-transfer, string, int, int) -> bool;
 }
 
+// Lite: dragging an account in the sidebar to reorder it, the same move
+// Settings → Accounts offers; both save through the one reorder path, so
+// the two lists always agree. The transfer carries the account id.
+export global AccountDragApi {
+    pure callback make-transfer(string) -> data-transfer;
+    pure callback read-transfer(data-transfer) -> string;
+    // The dragged account lands before or after the target account.
+    callback reorder(string, int, bool);
+}
+
 // What stops an account's mail checks.
 export enum AccountProblem {
     none,
@@ -482,6 +492,18 @@ export struct AccountRow {
     // The shared mailboxes that open with this account's sign-in, which go
     // when it's removed.
     shared_mailbox_count: int,
+    // Lite per-account switches and proxy, shown in the account card.
+    lite_push_telegram: bool,
+    lite_push_wechat: bool,
+    lite_auto_download: bool,
+    lite_keyword_pin: bool,
+    // 0 the app's proxy, 1 no proxy, 2 its own.
+    lite_proxy_mode: int,
+    lite_proxy_label: string,
+    lite_proxy_kind: int,
+    lite_proxy_host: string,
+    lite_proxy_port: string,
+    lite_proxy_user: string,
 }
 
 export struct EmailLink {
@@ -842,5 +864,8 @@ export global MailAttachments {
     in-out property <int> page: 0;
     in-out property <int> pages: 0;
     in-out property <int> revision: 0;
+    // Lite: "downloaded automatically to …" under the reader's
+    // attachment heading, or empty when these files were not.
+    in-out property <string> auto-download-note;
     callback command(string, string);
 }

@@ -186,12 +186,16 @@ fn key_slot(service: &str) -> Result<KeySlot> {
 }
 
 /// The language to translate into: the one Settings names, else the app's.
-fn wanted_target(settings: &TranslationSettings, languages: &ReaderLanguages) -> String {
-    [settings.target.trim(), languages.fallback_target.trim()]
-        .into_iter()
-        .find(|tag| !tag.is_empty())
-        .unwrap_or("en")
-        .to_owned()
+fn wanted_target(settings: &TranslationSettings, _languages: &ReaderLanguages) -> String {
+    // Lite: Simplified Chinese unless the user picked another target in
+    // Settings → Translation. An empty target saved by an older version
+    // (when the choice could not be made) also means Simplified Chinese.
+    let chosen = settings.target.trim();
+    if chosen.is_empty() {
+        "zh-Hans".to_owned()
+    } else {
+        chosen.to_owned()
+    }
 }
 
 fn offer_for(

@@ -323,8 +323,12 @@ export component EmailTemplates inherits Rectangle {
                     body-edit.focus();
                 }
 
+                // Lite: template placeholders are cut (C9); templates
+                // stay plain text. The row is kept, hidden, for upstream
+                // merges.
                 HorizontalLayout {
-                    height: 32px;
+                    visible: false;
+                    height: 0px;
 
                     Rectangle {
                         width: placeholder-button.width;

@@ -9,6 +9,7 @@ import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
 import { AccountDiscovery, AccountDiscoveryNotice } from "../account-discovery.slint";
 import { LineEdit, TextLink } from "../components/controls.slint";
 import { ProviderButton } from "../components/provider-button.slint";
+import { ProviderPresets } from "../components/provider-presets.slint";
 import { OAuthSetupDialog } from "../dialogs/oauth-setup-dialog.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -50,6 +51,12 @@ export component OnboardingView inherits Rectangle {
     in-out property <string> smtp-login: "automatic";
     in-out property <string> smtp-username;
     in-out property <string> smtp-password;
+    in-out property <int> account-proxy-mode: 0;
+    in-out property <int> account-proxy-kind: 0;
+    in-out property <string> account-proxy-host;
+    in-out property <string> account-proxy-port;
+    in-out property <string> account-proxy-user;
+    in-out property <string> account-proxy-password;
     private property <bool> advanced-open: false;
     in-out property <string> account-username;
     in property <string> status: "";
@@ -70,6 +77,8 @@ export component OnboardingView inherits Rectangle {
     in-out property <string> smtp-port: "465";
     in-out property <bool> account-form-open: false;
     private property <bool> show-account-status: false;
+    // Lite: the provider preset the form was opened from, as in Settings.
+    private property <string> account-preset: "";
     callback add-password-account(string, string, string, string, string, string, string, string, string);
     callback suggest-account-settings(string);
     callback start-oauth(string);
@@ -110,8 +119,34 @@ export component OnboardingView inherits Rectangle {
         root.smtp-username = "";
         root.smtp-password = "";
         root.advanced-open = false;
+        root.account-preset = "";
         root.show-account-status = false;
         root.account-form-open = true;
+    }
+
+    // Lite: a provider preset with its servers filled in; 2925 only
+    // receives by default. Mirrors Settings → Accounts.
+    function open-preset-account(preset: string) {
+        root.open-new-mail-account();
+        root.account-preset = preset;
+        if preset == "qq" {
+            root.incoming-host = "imap.qq.com";
+            root.smtp-host = "smtp.qq.com";
+        } else if preset == "163" {
+            root.incoming-host = "imap.163.com";
+            root.smtp-host = "smtp.163.com";
+        } else if preset == "126" {
+            root.incoming-host = "imap.126.com";
+            root.smtp-host = "smtp.126.com";
+        } else if preset == "sina" {
+            root.incoming-host = "imap.sina.com";
+            root.smtp-host = "smtp.sina.com";
+        } else if preset == "2925" {
+            root.incoming-host = "imap.2925.com";
+            root.smtp-host = "";
+            root.account-sends-mail = false;
+            root.advanced-open = true;
+        }
     }
 
     function choose-protocol(protocol: string) {
@@ -221,6 +256,10 @@ export component OnboardingView inherits Rectangle {
                     hover-surface: root.hover-surface;
                     button-border: root.ui-border;
                     clicked => { root.open-new-mail-account(); }
+                }
+                ProviderPresets {
+                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving;
+                    chosen(preset) => { root.open-preset-account(preset); }
                 }
                 if !root.google-available : Text {
                     text: @tr("For Gmail with an app password, use Connect another provider.");
@@ -364,11 +403,11 @@ export component OnboardingView inherits Rectangle {
                 FormField {
                     enabled: !root.account-setup-in-progress;
                     height: 60px;
-                    label: root.account-protocol == "jmap" ? @tr("Password, app password, or API token") : @tr("Password or app password");
+                    label: root.account-preset != "" ? @tr("Authorization code") : root.account-protocol == "jmap" ? @tr("Password, app password, or API token") : @tr("Password or app password");
                     label-color: root.muted-text;
                     value <=> root.account-password;
                     input-type: password;
-                    placeholder: root.account-protocol == "jmap" ? @tr("Password, app password, or API token") : @tr("Password or app password");
+                    placeholder: root.account-preset != "" ? @tr("Authorization code") : root.account-protocol == "jmap" ? @tr("Password, app password, or API token") : @tr("Password or app password");
                 }
                 HorizontalBox {
                     height: root.button-height;
@@ -478,6 +517,12 @@ export component OnboardingView inherits Rectangle {
                     smtp-login <=> root.smtp-login;
                     smtp-username <=> root.smtp-username;
                     smtp-password <=> root.smtp-password;
+                    proxy-mode <=> root.account-proxy-mode;
+                    proxy-kind <=> root.account-proxy-kind;
+                    proxy-host <=> root.account-proxy-host;
+                    proxy-port <=> root.account-proxy-port;
+                    proxy-user <=> root.account-proxy-user;
+                    proxy-password <=> root.account-proxy-password;
                     enabled: !root.account-setup-in-progress;
                 }
                 Rectangle { height: 2px; }

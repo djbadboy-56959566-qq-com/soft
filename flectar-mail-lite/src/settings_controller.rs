@@ -15,7 +15,7 @@ pub(super) fn apply_account_presentation_settings(
     runtime: &tokio::runtime::Handle,
     settings: &flectar_mail_core::models::Settings,
 ) {
-    state.borrow_mut().account_presentation = AccountPresentationSettings::from_settings(settings);
+    state.borrow_mut().replace_account_presentation(settings);
     refresh_connected_accounts(app, state);
     refresh_rows_only(app, state, runtime);
     // A profile change can change which accounts the mail view shows.

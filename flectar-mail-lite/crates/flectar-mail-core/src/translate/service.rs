@@ -565,10 +565,15 @@ fn quoted_after(html: &str, markers: &[&str]) -> Option<String> {
 }
 
 /// IG, IID and the abuse-prevention key and token from the translator
-/// page: `IG:"…"`, `IID:"…"`, `params_AbusePreventionHelper = [key,"token",…]`.
+/// page: `IG:"…"`, `data-iid="translator.…"`,
+/// `params_AbusePreventionHelper = [key,"token",…]`. Verified against the
+/// live page 2026-12-16: there is no `IID:"…"` on it, only `data-iid`.
 fn bing_page_values(html: &str) -> Option<(String, String, String, String)> {
     let ig = quoted_after(html, &["IG:\"", "IG=\"", "IG = \"", "\"IG\":\""])?;
-    let iid = quoted_after(html, &["IID:\"", "IID=\"", "IID = \"", "\"IID\":\""])?;
+    let iid = quoted_after(
+        html,
+        &["data-iid=\"", "IID:\"", "IID=\"", "IID = \"", "\"IID\":\""],
+    )?;
     let rest = html.split("params_AbusePreventionHelper").nth(1)?;
     let rest = &rest[rest.find('[')? + 1..];
     let rest = rest.trim_start();
@@ -577,7 +582,16 @@ fn bing_page_values(html: &str) -> Option<(String, String, String, String)> {
     if key.is_empty() {
         return None;
     }
-    let token = quoted_after(&rest[key_end..], &["\""])?;
+    // The token is the quoted string after the key: [key,"token",…].
+    // (quoted_after can't take it: splitting on the opening quote leaves
+    // the token with no closing quote to find.)
+    let after_key = &rest[key_end..];
+    let open = after_key.find('"')?;
+    let token = after_key[open + 1..]
+        .split('"')
+        .next()
+        .filter(|t| !t.is_empty())?;
+    let token = token.to_owned();
     Some((ig, iid, key.to_owned(), token))
 }
 
@@ -623,12 +637,12 @@ async fn fetch_bing_session() -> Result<BingSession, TranslationError> {
         let (ig, iid, key, token) = bing_page_values(&body).ok_or_else(|| {
             TranslationError::Service("Bing's translator page gave no token.".into())
         })?;
-        let host = match url.host_str() {
-            // Not redirected: the POST still goes to cn.bing.com, as the
-            // page's own script would from there.
-            Some("www.bing.com") | None => "cn.bing.com".to_owned(),
-            Some(host) => host.to_owned(),
-        };
+        // The POST goes to the host the page came from. Verified live
+        // 2026-12-16: posting a www.bing.com page's token to cn.bing.com
+        // only earns a 301 back to www with an empty body, while the same
+        // POST to www.bing.com answers with the translation. Where Bing
+        // redirects the page itself to cn.bing.com, that host is kept.
+        let host = url.host_str().unwrap_or("www.bing.com").to_owned();
         return Ok(BingSession {
             host,
             ig,
@@ -664,6 +678,11 @@ async fn bing_session(fresh: bool) -> Result<BingSession, TranslationError> {
 /// Bing's answer for one text. A missing or stale token comes back as
 /// `{"statusCode":205}` with a 200.
 fn parse_bing(body: &str) -> Result<(String, Option<String>), TranslationError> {
+    if body.trim().is_empty() {
+        return Err(TranslationError::Service(
+            "Bing sent an empty answer.".into(),
+        ));
+    }
     let value = parse_json(body)?;
     if let Some(code) = value["statusCode"].as_u64() {
         return Err(TranslationError::Service(format!(
@@ -1275,7 +1294,9 @@ mod pool_tests {
 
     #[test]
     fn bing_page_values_come_off_the_translator_page() {
-        let html = r#"var IG:"ABC123",IID:"translator.5023";
+        // As the live page has it: IG in a script, the IID only as a
+        // data-iid attribute.
+        let html = r#"var IG:"ABC123";<div data-iid="translator.5023"></div>
             var params_AbusePreventionHelper = [1735689600000,"tok-en_1",3600000];"#;
         assert_eq!(
             bing_page_values(html),
