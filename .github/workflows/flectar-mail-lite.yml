@@ -252,6 +252,10 @@ jobs:
             Add-Content $env:GITHUB_PATH $llvm
           }
 
+      - name: Stamp the build time for Lite online update
+        shell: bash
+        run: python -c "import os,time; open(os.environ['GITHUB_ENV'],'a').write('FLECTAR_LITE_BUILD_STAMP=%d\n' % int(time.time()*1000))"
+
       - name: Build release executable
         shell: bash
         env:
