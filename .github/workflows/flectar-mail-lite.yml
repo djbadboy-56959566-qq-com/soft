@@ -325,7 +325,7 @@ jobs:
       matrix:
         include:
           - name: Apple silicon
-            runner: macos-14
+            runner: macos-15
             architecture: arm64
     runs-on: ${{ matrix.runner }}
     env:
