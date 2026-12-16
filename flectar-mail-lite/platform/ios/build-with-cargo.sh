@@ -11,7 +11,7 @@ if [[ "${CONFIGURATION:-Debug}" != "Debug" ]]; then
 fi
 
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH:$HOME/.cargo/bin"
-export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-1}"
+export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-0}"
 export CARGO_TARGET_DIR="${DERIVED_FILE_DIR:?}/cargo"
 
 is_simulator=0

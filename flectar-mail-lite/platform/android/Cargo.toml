@@ -24,11 +24,14 @@ jmap-client = { path = "../../crates/jmap-client" }
 web_atoms = { path = "../../crates/web_atoms" }
 
 [profile.release]
-opt-level = 3
-lto = "thin"
+# Lite: smallest package, same as the desktop profile.
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
 panic = "unwind"
 strip = "symbols"
+debug = false
+incremental = false
 
 [package]
 name = "flectar-mail-android"
