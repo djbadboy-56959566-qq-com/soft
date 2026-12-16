@@ -3729,15 +3729,25 @@ export component AppWindow inherits Window {
 
     // Lite: the name and version, always shown at the top bar's
     // trailing end, left of the palette button.
-    if root.top-bar : Text {
+    if root.top-bar : Rectangle {
         x: root.content-x + root.content-width - WindowChrome.trailing-width - 52px - self.width;
         y: root.safe-area-insets.top + (WindowChrome.band-height - self.height) / 2;
+        width: 196px;
+        height: 26px;
         z: 41000;
-        text: "Flectar Mail Lite 0.1.0-beta.1";
-        color: root.secondary-text;
-        font-size: TypeScale.caption;
-        font-weight: 600;
-        vertical-alignment: center;
+        background: root.tab-strip-bg;
+        border-radius: 13px;
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Flectar Mail Lite 0.1.0-beta.1";
+            color: root.secondary-text;
+            font-size: TypeScale.caption;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: clip;
+        }
     }
 
     // Lite: the palette button at the top bar's trailing end, in the drag
