@@ -248,6 +248,10 @@ export struct EmailRow {
     // the same code spelled out for screen readers.
     verification_code: string,
     verification_code_spelled: string,
+    // Lite: the pinned keyword (到期/续期/账单) the subject or preview
+    // carries, shown as a red tag; empty for ordinary mail. Rows with a
+    // tag are pinned above the date sections (src/mail_groups.rs).
+    keyword_tag: string,
     // The conversation's first file, and how many files it holds.
     attachment: ListAttachment,
     attachment_total: int,

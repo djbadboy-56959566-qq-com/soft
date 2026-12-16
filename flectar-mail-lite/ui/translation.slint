@@ -1,10 +1,9 @@
 import { VerticalBox } from "std-widgets.slint";
 import { Button } from "components/button.slint";
-import { LineEdit, ToolbarIconButton } from "components/controls.slint";
+import { ToolbarIconButton } from "components/controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
 import { LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
-import { Ai } from "ai.slint";
 import { PopupMenu } from "components/popup-menu.slint";
 
 // A language on the Always or Never list, or one to translate into.
@@ -42,7 +41,9 @@ export global Translation {
 
     // ---- Settings → Translation ----
 
-    // 0 for none, 1 DeepL, 2 LibreTranslate, 3 a model on a server.
+    // Kept for the Rust side, which still projects the old settings; the
+    // page no longer renders a service choice or a key field, as
+    // translation always goes through the free rotation pool.
     in-out property <int> service-index;
     in-out property <string> libretranslate-url;
     // The chosen service's key is saved.
@@ -213,31 +214,6 @@ export component TranslationBar {
     }
 }
 
-// A field with its name above it, which stays when the field is filled.
-component Field inherits VerticalLayout {
-    in property <string> label;
-    in property <string> placeholder;
-    in property <bool> secret: false;
-    in property <color> label-color;
-    in-out property <string> text;
-    callback edited();
-    spacing: 4px;
-    Text {
-        text: root.label;
-        color: root.label-color;
-        font-size: TypeScale.caption;
-        wrap: word-wrap;
-    }
-    LineEdit {
-        height: LayoutMetrics.medium-control-height;
-        text <=> root.text;
-        input-label: root.label;
-        placeholder-text: root.placeholder;
-        input-type: root.secret ? InputType.password : InputType.text;
-        edited => { root.edited(); }
-    }
-}
-
 // The languages on one of the lists, each with a way to take it off.
 component LanguageList inherits VerticalLayout {
     in property <string> heading;
@@ -268,7 +244,8 @@ component LanguageList inherits VerticalLayout {
     }
 }
 
-// Settings → Translation: the service, then what is translated into what.
+// Settings → Translation: the free rotation pool, then what is translated
+// into what. There is no service to choose and no key to fill in.
 export component TranslationPage inherits VerticalLayout {
     in property <bool> compact: false;
     // The page shows, which brings what it lists up to date.
@@ -281,11 +258,9 @@ export component TranslationPage inherits VerticalLayout {
     in property <color> faint-text;
     in property <color> error-color;
 
-    private property <string> key: "";
-    private property <bool> needs-key: Translation.service-index == 1;
-    // Opens Settings → AI, where a model's server is set up.
+    // Kept because the settings dialog binds it; the pool needs no AI
+    // server, so nothing here opens it.
     callback open-ai();
-    private property <bool> service-changed: false;
 
     changed shown => {
         if self.shown {
@@ -296,127 +271,58 @@ export component TranslationPage inherits VerticalLayout {
     spacing: 14px;
 
     Text {
-        text: @tr("Translate messages in other languages with a service you choose. Nothing is sent until you translate a message, or ask for a language to be translated always.");
+        text: "把其他语言的邮件翻译成简体中文。翻译时文本会发送到下面的免费接口，不翻译不发送。";
         color: root.secondary-text;
         font-size: TypeScale.secondary;
         wrap: word-wrap;
     }
 
     Rectangle {
-        height: max(120px, service-box.preferred-height);
+        height: max(120px, pool-box.preferred-height);
         background: root.surface;
         border-radius: LayoutMetrics.corner-radius;
         border-width: 1px;
         border-color: root.border-subtle;
-        service-box := VerticalBox {
+        pool-box := VerticalBox {
             padding-top: 15px;
             padding-right: 20px;
             padding-bottom: 15px;
             padding-left: 20px;
             spacing: 8px;
 
-            Text { text: @tr("Service"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
-            SettingsSelectRow {
-                compact: root.compact;
-                title: @tr("Translate with");
-                description: Translation.service-index == 1
-                    ? @tr("DeepL translates with your API key. With a free key, DeepL's terms let it keep the text and don't allow personal data, which mail usually holds. With a paid key, DeepL keeps the text only as long as it needs to translate it and doesn't use it to improve its services.")
-                    : Translation.service-index == 2
-                    ? @tr("Your LibreTranslate server, or libretranslate.com with a key, receives the text you translate.")
-                    : Translation.service-index == 3
-                    ? @tr("The AI server in Settings → AI translates, and receives the text you translate. Ollama or LM Studio on this computer keeps it here.")
-                    : @tr("Messages aren't translated.");
-                choices: [@tr("None"), "DeepL", "LibreTranslate", @tr("AI model")];
-                selected-index <=> Translation.service-index;
-                title-color: root.body-text;
-                description-color: root.faint-text;
-                selected(index, value) => {
-                    root.key = "";
-                    Translation.choose-service(index);
-                }
+            Text { text: "翻译轮换池（免费免钥匙）"; color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+            Text {
+                text: "依次使用三个免费接口，一个失败自动换下一个，不用选服务、不用填钥匙。";
+                color: root.faint-text;
+                font-size: TypeScale.secondary;
+                wrap: word-wrap;
             }
-
-            if Translation.service-index == 2 : Field {
-                label: @tr("Server address");
-                placeholder: "https://libretranslate.com";
-                label-color: root.secondary-text;
-                text <=> Translation.libretranslate-url;
-                edited => { root.service-changed = true; }
-            }
-            // A model is the AI server's, set up in its own section.
-            if Translation.service-index == 3 : HorizontalLayout {
+            HorizontalLayout {
                 spacing: 12px;
-                Text {
-                    text: Ai.ready ? @tr("Translates with {} on {}.", Ai.model, Ai.url)
-                        : @tr("Set up an AI server to translate with a model.");
-                    color: root.body-text;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                }
-                Button {
-                    width: max(96px, self.content-width);
-                    text: @tr("AI settings");
-                    clicked => { root.open-ai(); }
-                }
+                Text { text: "1"; width: 24px; color: root.heading; font-weight: 700; vertical-alignment: center; }
+                Text { text: "Bing 翻译"; color: root.body-text; vertical-alignment: center; }
             }
-            if Translation.service-index > 0 && Translation.service-index < 3 && Translation.key-saved : HorizontalLayout {
+            HorizontalLayout {
                 spacing: 12px;
-                Text {
-                    text: @tr("A key is saved.");
-                    color: root.body-text;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                }
-                Button {
-                    width: max(80px, self.content-width);
-                    text: @tr("Remove key");
-                    clicked => { Translation.remove-key(); }
-                }
+                Text { text: "2"; width: 24px; color: root.heading; font-weight: 700; vertical-alignment: center; }
+                Text { text: "Edge 翻译"; color: root.body-text; vertical-alignment: center; }
             }
-            if Translation.service-index > 0 && Translation.service-index < 3 && !Translation.key-saved : Field {
-                label: root.needs-key ? @tr("API key") : @tr("API key, if the server asks for one");
-                placeholder: "";
-                secret: true;
-                label-color: root.secondary-text;
-                text <=> root.key;
-                edited => { root.service-changed = true; }
-            }
-            if Translation.service-index > 0 && Translation.service-index < 3 : HorizontalLayout {
+            HorizontalLayout {
                 spacing: 12px;
-                alignment: start;
-                Button {
-                    width: max(96px, self.content-width);
-                    primary: true;
-                    text: @tr("Save");
-                    enabled: Translation.settings-state != "saving"
-                        && (Translation.service-index != 1 || Translation.key-saved || root.key != "")
-                        && (Translation.service-index != 2 || Translation.libretranslate-url != "");
-                    clicked => {
-                        Translation.save(root.key);
-                        root.key = "";
-                        root.service-changed = false;
-                    }
-                }
-                Text {
-                    text: Translation.settings-state == "saving" ? @tr("Checking the service…")
-                        : Translation.settings-state == "ready" && !root.service-changed ? @tr("The service is ready.")
-                        : "";
-                    color: root.faint-text;
-                    font-size: TypeScale.secondary;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                }
+                Text { text: "3"; width: 24px; color: root.heading; font-weight: 700; vertical-alignment: center; }
+                Text { text: "Google 翻译"; color: root.body-text; vertical-alignment: center; }
             }
-            if Translation.settings-state == "failed" : Text {
-                text: TranslationWords.failure(Translation.settings-failure, Translation.settings-detail, "", true);
-                color: root.error-color;
-                font-size: TypeScale.caption;
+            Rectangle { height: 1px; background: root.border-subtle; }
+            Text {
+                text: "目标语言：简体中文（可在下方修改）";
+                color: root.secondary-text;
+                font-size: TypeScale.secondary;
                 wrap: word-wrap;
             }
         }
     }
 
-    if Translation.service-index > 0 : Rectangle {
+    Rectangle {
         height: max(120px, messages-box.preferred-height);
         background: root.surface;
         border-radius: LayoutMetrics.corner-radius;

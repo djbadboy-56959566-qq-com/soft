@@ -476,6 +476,14 @@ export component MailListPane inherits FocusScope {
     in property <string> selected_scope: "Unified Inbox";
     in property <string> scope_title: selected_scope;
     in property <bool> trash_view: false;
+    // Lite: the first shown message carrying a verification code, for the
+    // card above the list; empty when none does. Rust finds it in the
+    // projection (show_pinned_verification_code), as Slint cannot search
+    // the list model.
+    in property <string> pinned-verification-code: "";
+    in property <string> pinned-verification-code-spelled: "";
+    in property <string> pinned-verification-sender: "";
+    in property <int> pinned-verification-email-id: -1;
     in-out property <string> search_query: "";
     in property <string> search_filter: "All mail";
     // The list shows its oldest mail first.
@@ -538,6 +546,13 @@ export component MailListPane inherits FocusScope {
     callback open-mail-history();
     callback set_email_checked(int, bool);
     callback set_all_emails_checked(bool);
+    // Lite: the action bar above the list. Mark all as read takes the shown
+    // scope and its name, as the sidebar's row menu passes them; emptying
+    // the trash takes an account id, 0 for every account and -1 for the
+    // trash in view. The palette button opens Settings on Appearance.
+    callback request_mark_all_read(string, string);
+    callback request_empty_trash(int);
+    callback open-appearance-settings();
 
     out property <int> keyboard-email-id: -1;
     out property <bool> keyboard-focused: list-keyboard.has-focus;
@@ -981,6 +996,8 @@ export component MailListPane inherits FocusScope {
     }
 
     pure function group-title(kind: string) -> string {
+        // Lite: the pinned keyword section; its title is not translated yet.
+        if kind == "keyword" { return "置顶提醒"; }
         if kind == "today" { return @tr("Today"); }
         if kind == "yesterday" { return @tr("Yesterday"); }
         if kind == "this-week" { return @tr("This week"); }
@@ -1085,6 +1102,172 @@ export component MailListPane inherits FocusScope {
                                 tips := SearchTips {
                                     width: parent.width;
                                     room: max(160px, root.height - search-tips-popup.y - 16px);
+                                }
+                            }
+                        }
+                    }
+
+                    // Lite: mark-all-read and empty-trash where they can be
+                    // seen, in the theme accent. Emptying takes the trash in
+                    // view (-1) while it shows, and every account's (0)
+                    // otherwise; the confirmation names which. On compact
+                    // screens the palette button ends the bar, the list
+                    // being the whole window there.
+                    Rectangle {
+                        height: 40px;
+                        background: root.surface;
+
+                        HorizontalLayout {
+                            padding-left: root.compact ? LayoutMetrics.compact-inset : LayoutMetrics.content-inset;
+                            padding-right: root.compact ? LayoutMetrics.compact-inset : LayoutMetrics.content-inset;
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+
+                            mark-all-read-button := MailListChip {
+                                height: 28px;
+                                width: mark-all-read-label.preferred-width + 24px;
+                                touch: root.compact;
+                                chip-border-color: root.accent;
+                                hover-background: root.accent-soft;
+                                pressed-background: root.accent-soft;
+                                focus-color: root.accent;
+                                accessible-label: @tr("Mark all as read");
+                                accessible-id: "mail-mark-all-read-button";
+                                activated(pointer) => {
+                                    root.request_mark_all_read(root.selected_scope, root.scope_title);
+                                }
+                                mark-all-read-label := Text {
+                                    x: 12px;
+                                    height: parent.height;
+                                    text: @tr("Mark all as read");
+                                    color: root.accent;
+                                    font-size: TypeScale.secondary;
+                                    font-weight: 650;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+                            }
+                            empty-trash-button := MailListChip {
+                                height: 28px;
+                                width: empty-trash-label.preferred-width + 24px;
+                                touch: root.compact;
+                                chip-border-color: root.accent;
+                                hover-background: root.accent-soft;
+                                pressed-background: root.accent-soft;
+                                focus-color: root.accent;
+                                accessible-label: @tr("Empty Trash");
+                                accessible-id: "mail-empty-trash-button";
+                                activated(pointer) => {
+                                    root.request_empty_trash(root.trash_view ? -1 : 0);
+                                }
+                                empty-trash-label := Text {
+                                    x: 12px;
+                                    height: parent.height;
+                                    text: @tr("Empty Trash");
+                                    color: root.accent;
+                                    font-size: TypeScale.secondary;
+                                    font-weight: 650;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            if root.compact : ToolbarIconButton {
+                                compact: true;
+                                icon: @image-url("../icons/lucide/outline/contrast.svg");
+                                icon-color: root.accent;
+                                hover-background: root.accent-soft;
+                                tooltip-text: @tr("Theme");
+                                accessible-id: "mail-palette-button";
+                                clicked => { root.open-appearance-settings(); }
+                            }
+                        }
+                        Rectangle {
+                            y: parent.height - self.height;
+                            width: parent.width;
+                            height: LayoutMetrics.divider-width;
+                            background: root.border-subtle;
+                            accessible-role: none;
+                        }
+                    }
+
+                    // Lite: the first shown verification code, large, with
+                    // its sender and a copy button using the row chip's
+                    // clipboard bridge.
+                    if root.pinned-verification-code != "" : Rectangle {
+                        height: 72px;
+                        background: root.surface;
+
+                        Rectangle {
+                            x: root.compact ? LayoutMetrics.compact-inset : LayoutMetrics.content-inset;
+                            y: 8px;
+                            width: max(0px, parent.width - 2 * self.x);
+                            height: 56px;
+                            border-radius: LayoutMetrics.container-radius;
+                            border-width: 1px;
+                            border-color: root.border-subtle;
+                            background: root.accent-soft;
+                            accessible-role: text;
+                            accessible-label: @tr("Verification code {}", root.pinned-verification-code-spelled)
+                                + ", " + root.pinned-verification-sender;
+
+                            Image {
+                                x: 14px;
+                                y: (parent.height - self.height) / 2;
+                                width: 20px;
+                                height: 20px;
+                                source: @image-url("../icons/lucide/filled/key.svg");
+                                colorize: MailIconPalette.verification-code;
+                                image-fit: contain;
+                                accessible-role: none;
+                            }
+                            Text {
+                                x: 44px;
+                                y: 7px;
+                                width: max(0px, parent.width - self.x - copy-code-button.width - 22px);
+                                text: root.pinned-verification-sender;
+                                color: root.secondary-text;
+                                font-size: TypeScale.caption;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+                            Text {
+                                x: 44px;
+                                y: 24px;
+                                width: max(0px, parent.width - self.x - copy-code-button.width - 22px);
+                                text: root.pinned-verification-code;
+                                color: root.heading;
+                                font-size: TypeScale.title;
+                                font-weight: 750;
+                                letter-spacing: 2px;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+                            copy-code-button := MailListChip {
+                                x: parent.width - self.width - 12px;
+                                y: (parent.height - self.height) / 2;
+                                height: 32px;
+                                width: copy-code-label.preferred-width + 28px;
+                                touch: root.compact;
+                                chip-border-color: root.accent;
+                                hover-background: root.surface;
+                                pressed-background: root.surface;
+                                focus-color: root.accent;
+                                accessible-label: @tr("Copy verification code {}", root.pinned-verification-code-spelled);
+                                accessible-id: "mail-copy-verification-code-button";
+                                activated(pointer) => {
+                                    root.copy-code(root.pinned-verification-email-id, root.pinned-verification-code, root.pinned-verification-code-spelled);
+                                }
+                                copy-code-label := Text {
+                                    x: 14px;
+                                    height: parent.height;
+                                    text: root.copied-code-email-id == root.pinned-verification-email-id
+                                        ? @tr("Copied") : @tr("Copy");
+                                    color: root.accent;
+                                    font-size: TypeScale.secondary;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
                                 }
                             }
                         }
@@ -1393,7 +1576,8 @@ export component MailListPane inherits FocusScope {
                                         + (mail-data.has_attachments ? ", " + @tr("Has attachments") : "")
                                         + (mail-data.has_replied ? ", " + @tr("Replied") : "")
                                         + (mail-data.reply_due ? ", " + @tr("No reply yet") : "")
-                                        + (mail-data.high_importance ? ", " + @tr("High importance") : "");
+                                        + (mail-data.high_importance ? ", " + @tr("High importance") : "")
+                                        + (mail-data.keyword_tag == "" ? "" : ", " + mail-data.keyword_tag);
                                     accessible-id: "mail-row-" + mail-data.id;
                                     accessible-item-index: entry.email_index;
                                     accessible-item-selectable: true;
@@ -1547,9 +1731,14 @@ export component MailListPane inherits FocusScope {
                                                 // The subject keeps its own length, up to most of the
                                                 // line, and the preview follows it.
                                                 property <length> dense-subject-room: max(0px, self.dense-account-x - self.dense-subject-x - 2px);
-                                                property <length> dense-subject-width: min(subject-label.preferred-width,
-                                                    max(min(260px, self.dense-subject-room), self.dense-subject-room * 0.6));
-                                                property <length> dense-detail-x: self.dense-subject-x + self.dense-subject-width + 12px;
+                                                // Lite: the keyword tag sits after the subject, so
+                                                // both give it room.
+                                                property <length> dense-subject-width: min(min(subject-label.preferred-width,
+                                                    max(min(260px, self.dense-subject-room), self.dense-subject-room * 0.6)),
+                                                    max(0px, self.dense-subject-room
+                                                        - (keyword-tag.width > 0px ? keyword-tag.width + 4px : 0px)));
+                                                property <length> dense-detail-x: self.dense-subject-x + self.dense-subject-width + 12px
+                                                    + (keyword-tag.width > 0px ? keyword-tag.width + 4px : 0px);
                                                 // Beside the subject, the chips take at most this much.
                                                 property <length> inline-detail-width: max(0px, self.width * 0.45);
                                                 // Quick actions take the place of the time.
@@ -1679,8 +1868,10 @@ export component MailListPane inherits FocusScope {
                                                     y: root.dense ? 0px : root.sender-line + root.line-gap;
                                                     width: root.dense ? message-content.dense-subject-width
                                                         : root.inline-detail
-                                                            ? max(0px, parent.width - detail-row.preferred-width - (detail-row.preferred-width > 0px ? 8px : 0px))
-                                                        : parent.width;
+                                                            ? max(0px, parent.width - detail-row.preferred-width - (detail-row.preferred-width > 0px ? 8px : 0px)
+                                                                - (keyword-tag.width > 0px ? keyword-tag.width + 6px : 0px))
+                                                        : max(0px, parent.width
+                                                            - (keyword-tag.width > 0px ? keyword-tag.width + 6px : 0px));
                                                     height: root.dense ? 44px : root.subject-line;
                                                     text: mail-data.subject == "" ? @tr("(No subject)") : mail-data.subject;
                                                     color: root.body-text;
@@ -1688,6 +1879,35 @@ export component MailListPane inherits FocusScope {
                                                     font-weight: mail-data.unread ? 700 : 400;
                                                     overflow: elide;
                                                     vertical-alignment: center;
+                                                }
+                                                // Lite: the pinned keyword as a red tag beside the
+                                                // subject. The red is fixed, not themed.
+                                                keyword-tag := Rectangle {
+                                                    visible: mail-data.keyword_tag != "";
+                                                    x: root.dense ? message-content.dense-subject-x + message-content.dense-subject-width + 4px
+                                                        : root.inline-detail
+                                                            ? max(0px, parent.width - detail-row.preferred-width
+                                                                - (detail-row.preferred-width > 0px ? 8px : 0px) - self.width)
+                                                        : parent.width - self.width;
+                                                    y: root.dense ? (44px - self.height) / 2
+                                                        : subject-label.y + (root.subject-line - self.height) / 2;
+                                                    width: mail-data.keyword_tag == "" ? 0px
+                                                        : keyword-tag-label.preferred-width + 12px;
+                                                    height: max(18px, keyword-tag-label.preferred-height + 2px);
+                                                    border-radius: LayoutMetrics.small-radius;
+                                                    background: #d92d20;
+                                                    accessible-role: none;
+
+                                                    keyword-tag-label := Text {
+                                                        x: 6px;
+                                                        height: parent.height;
+                                                        text: mail-data.keyword_tag;
+                                                        color: #ffffff;
+                                                        font-size: TypeScale.caption;
+                                                        font-weight: 700;
+                                                        vertical-alignment: center;
+                                                        accessible-role: none;
+                                                    }
                                                 }
                                                 // Without a preview, the account moves up beside the
                                                 // time, and the subject and chips get the line below.

@@ -1044,13 +1044,19 @@ impl Tabs {
         self.closed(closed);
     }
 
-    /// The inbox as the window names it: by its account when it shows only
-    /// one.
+    /// The first shown account's inbox, or the unified inbox while no
+    /// account is shown: the sidebar has no unified mailboxes.
     fn home(&self) -> Place {
         let state = self.context.state.borrow();
         Place {
             location: Location::Mail {
-                scope: Scope::UNIFIED_INBOX.visible_for(&state.mail_accounts()),
+                scope: state
+                    .mail_accounts()
+                    .first()
+                    .map_or(Scope::UNIFIED_INBOX, |account| Scope::Account {
+                        account_id: account.id,
+                        mailbox: StandardMailbox::Inbox,
+                    }),
                 query: String::new(),
                 filter: default_filter(),
                 conversation: None,
@@ -1881,9 +1887,20 @@ fn sync_rows(model: &VecModel<TabRow>, rows: impl Iterator<Item = TabRow>) {
 /// profile leaves out is not shown either.
 fn available_scope(scope: Scope, state: &InboxState) -> Option<Scope> {
     match scope {
-        Scope::Unified(_) | Scope::Important | Scope::Other | Scope::Snoozed | Scope::Scheduled => {
-            Some(scope)
+        // A tab saved on a unified mailbox reopens on the same mailbox of
+        // the first shown account; the sidebar has no unified mailboxes.
+        Scope::Unified(mailbox) => {
+            Some(
+                state
+                    .mail_accounts()
+                    .first()
+                    .map_or(scope, |account| Scope::Account {
+                        account_id: account.id,
+                        mailbox,
+                    }),
+            )
         }
+        Scope::Important | Scope::Other | Scope::Snoozed | Scope::Scheduled => Some(scope),
         // A label can move between sections, e.g. when it becomes automatic.
         Scope::Label { id, .. } => state
             .labels
@@ -3290,19 +3307,30 @@ mod tests {
         );
         assert_eq!(available_scope(sent(1), &state), None);
         assert_eq!(available_scope(sent(2), &state), Some(sent(2)));
+        // A unified tab reopens on the profile's first account's mailbox.
         assert_eq!(
             available_scope(Scope::UNIFIED_INBOX, &state),
-            Some(Scope::UNIFIED_INBOX)
+            Some(Scope::Account {
+                account_id: 2,
+                mailbox: StandardMailbox::Inbox,
+            })
         );
 
-        // The selection moves to the profile's same mailbox.
+        // The selection moves to the profile's same mailbox: there are no
+        // unified mailboxes to land on.
         state.set_scope(sent(1));
-        assert_eq!(state.scope, Scope::Unified(StandardMailbox::Sent));
+        assert_eq!(state.scope, sent(2));
         state.set_scope(Scope::Folder(7));
-        assert_eq!(state.scope, Scope::UNIFIED_INBOX);
+        assert_eq!(
+            state.scope,
+            Scope::Account {
+                account_id: 2,
+                mailbox: StandardMailbox::Inbox,
+            }
+        );
         state.set_scope(Scope::Folder(8));
         assert_eq!(state.scope, Scope::Folder(8));
-        // With one account shown, the unified mailboxes are that account's.
+        // With one account shown, they are that account's.
         state.profile_accounts = Some(vec![3]);
         state.set_scope(sent(1));
         assert_eq!(state.scope, sent(3));

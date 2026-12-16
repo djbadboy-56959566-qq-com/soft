@@ -182,7 +182,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
         spacing: 8px;
 
         // The phone drawer opens on the profile, once there are profiles.
-        if root.show-profiles && root.touch-mode && root.profiles.length > 0 : SidebarProfileSwitcher {
+        if false && root.show-profiles && root.touch-mode && root.profiles.length > 0 : SidebarProfileSwitcher {
             width: parent.width;
             profiles: root.profiles;
             active: root.active-profile;
@@ -212,7 +212,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
 
         // A desktop sidebar stands in for the top bar's pill, which is always
         // there, below the sidebar's main action.
-        if root.show-profiles && !root.touch-mode : SidebarProfileSwitcher {
+        if false && root.show-profiles && !root.touch-mode : SidebarProfileSwitcher {
             width: parent.width;
             profiles: root.profiles;
             active: root.active-profile;

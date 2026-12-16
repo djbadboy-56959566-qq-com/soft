@@ -421,11 +421,8 @@ fn choose(reader: &ReaderRef, choice: &str) {
 /// A translation service is set up, so the composer offers to translate: a
 /// model needs the AI server set up too.
 pub(super) fn ready() -> bool {
-    SETTINGS.with_borrow(|settings| match settings.service.as_str() {
-        "" => false,
-        flectar_mail_core::translate::MODEL => crate::ai_features::ready(),
-        _ => true,
-    })
+    // Lite: the free translation pool needs no setup.
+    true
 }
 
 /// The composer's Translate dialog's choices: the service's languages by name,
@@ -574,9 +571,7 @@ fn refresh() {
                     .await
                     .unwrap_or(false)
             };
-            let targets = if settings.service.is_empty() {
-                Vec::new()
-            } else {
+            let targets = {
                 core.translation_targets()
                     .await
                     .map(|targets| {

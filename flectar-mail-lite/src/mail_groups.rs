@@ -89,6 +89,10 @@ pub(super) fn mail_group_key(
 /// The list's rows with the date sections of `order` around them, for weeks
 /// that start on `first_weekday`. The sections run from the list's start, so
 /// oldest first they begin with the older mail and end with today's.
+///
+/// Lite: rows carrying a keyword tag （到期/续期/账单） are lifted out of
+/// their date sections into a pinned section at the list's start, in their
+/// original order, whether or not the list groups by date.
 pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
     messages: &[M],
     rows: &[EmailRow],
@@ -99,6 +103,73 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
     first_weekday: Weekday,
 ) -> Vec<MailListEntry> {
     debug_assert_eq!(messages.len(), rows.len());
+    let pinned = rows
+        .iter()
+        .filter(|row| !row.keyword_tag.is_empty())
+        .collect::<Vec<_>>();
+    if pinned.is_empty() {
+        return project_grouped(
+            messages,
+            rows,
+            groups,
+            group_by_date,
+            order,
+            now,
+            first_weekday,
+        );
+    }
+    let (rest_messages, rest_rows): (Vec<_>, Vec<_>) = messages
+        .iter()
+        .zip(rows)
+        .filter(|(_, row)| row.keyword_tag.is_empty())
+        .map(|(message, row)| (std::borrow::Borrow::borrow(message), row.clone()))
+        .unzip();
+    let mut rest = project_grouped(
+        &rest_messages,
+        &rest_rows,
+        groups,
+        group_by_date,
+        order,
+        now,
+        first_weekday,
+    );
+    // The pinned rows lead the list, so the rest count from after them,
+    // collapsed or not, as a closed date section's rows still count.
+    let offset = i32::try_from(pinned.len()).unwrap_or(i32::MAX);
+    for entry in &mut rest {
+        if !entry.is_header {
+            entry.email_index = entry.email_index.saturating_add(offset);
+        }
+    }
+    let collapsed = groups.collapsed.contains("keyword");
+    let mut entries = Vec::with_capacity(rest.len() + pinned.len() + 1);
+    entries.push(MailListEntry {
+        is_header: true,
+        group_key: "keyword".into(),
+        group_kind: "keyword".into(),
+        group_count: offset,
+        expanded: !collapsed,
+        email_index: -1,
+        email: EmailRow::default(),
+    });
+    if !collapsed {
+        for (index, row) in pinned.into_iter().enumerate() {
+            entries.push(message_entry(row, index, "keyword"));
+        }
+    }
+    entries.extend(rest);
+    entries
+}
+
+fn project_grouped<M: std::borrow::Borrow<MailMessage>>(
+    messages: &[M],
+    rows: &[EmailRow],
+    groups: &MailGroupState,
+    group_by_date: bool,
+    order: ListOrder,
+    now: DateTime<Local>,
+    first_weekday: Weekday,
+) -> Vec<MailListEntry> {
     if !group_by_date {
         return rows
             .iter()
@@ -550,5 +621,62 @@ mod tests {
             expanded.iter().filter(|entry| !entry.is_header).count(),
             dates.len()
         );
+    }
+
+    #[test]
+    fn keyword_rows_pin_above_the_date_sections() {
+        let now = local_day(2026, 1, 5);
+        let mut messages = vec![crate::mail::fixture_messages()[0].clone(); 3];
+        for (index, message) in messages.iter_mut().enumerate() {
+            message.id = index as i32;
+            message.date_ms = now.timestamp_millis();
+        }
+        let mut rows = messages
+            .iter()
+            .map(|message| EmailRow {
+                id: message.id,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        rows[2].keyword_tag = "账单".into();
+
+        for group_by_date in [true, false] {
+            let entries = project_mail_list(
+                &messages,
+                &rows,
+                &MailGroupState::default(),
+                group_by_date,
+                ListOrder::NewestFirst,
+                now,
+                Weekday::Mon,
+            );
+            assert_eq!(entries[0].group_kind, "keyword");
+            assert_eq!(entries[0].group_count, 1);
+            assert!(entries[0].expanded);
+            // The pinned row leads, and the rest count from after it.
+            let shown = entries
+                .iter()
+                .filter(|entry| !entry.is_header)
+                .map(|entry| (entry.email.id, entry.email_index))
+                .collect::<Vec<_>>();
+            assert_eq!(shown, [(2, 0), (0, 1), (1, 2)]);
+        }
+
+        // Closing the pinned section hides its rows; indices still count them.
+        let mut groups = MailGroupState::default();
+        groups.toggle("keyword");
+        let closed = project_mail_list(
+            &messages,
+            &rows,
+            &groups,
+            true,
+            ListOrder::NewestFirst,
+            now,
+            Weekday::Mon,
+        );
+        assert_eq!(closed[0].group_kind, "keyword");
+        assert!(!closed[0].expanded);
+        assert_eq!(closed[2].email.id, 0);
+        assert_eq!(closed[2].email_index, 1);
     }
 }

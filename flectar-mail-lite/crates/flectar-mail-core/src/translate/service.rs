@@ -15,6 +15,12 @@
 //! A model behind the OpenAI chat API: a fixed instruction, the pieces as
 //! JSON with ids, and a JSON answer whose ids are checked here. Batches that
 //! come back incomplete are tried again in halves and then one by one.
+//!
+//! The free pool (Flectar Mail Lite): three keyless web endpoints tried in
+//! turn for each batch — Bing's `ttranslatev3` (its page's IG/IID and
+//! abuse-prevention token, cached about an hour), Edge's `translatetext`,
+//! then Google's `gtx` — so one failing or rate-limiting falls through to
+//! the next. Plain text, like LibreTranslate.
 
 use super::{Piece, TranslationError};
 use crate::http_body;
@@ -30,10 +36,16 @@ const LIBRE_TEXTS: usize = 25;
 /// is 4,096 tokens, and the answer has to fit too.
 const MODEL_CHARS: usize = 3_000;
 const MODEL_TEXTS: usize = 40;
+/// Characters of text in one batch to the free pool. Bing takes about
+/// 3,000 characters a request; some room is left.
+const POOL_CHARS: usize = 2_500;
 const RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const RETRIES: u32 = 3;
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
 
+// DeepL, LibreTranslate and Model are kept for upstream merges; Lite
+// always picks the pool, so nothing constructs them.
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) enum Service {
     DeepL {
@@ -50,6 +62,8 @@ pub(crate) enum Service {
         model: String,
         key: String,
     },
+    /// The free rotation pool: Bing, then Edge, then Google, no key.
+    Pool,
 }
 
 /// A language a service translates into.
@@ -70,6 +84,7 @@ pub(crate) struct Translated {
 }
 
 impl Service {
+    #[allow(dead_code)]
     pub(crate) fn deepl(key: String) -> Self {
         let base = if key.trim_end().ends_with(":fx") {
             "https://api-free.deepl.com"
@@ -85,7 +100,7 @@ impl Service {
     /// Whether the service keeps the numbered tags around words, so links
     /// and bold text keep their place in a sentence.
     pub(crate) fn keeps_tags(&self) -> bool {
-        !matches!(self, Service::LibreTranslate { .. })
+        !matches!(self, Service::LibreTranslate { .. } | Service::Pool)
     }
 
     /// A short name for the cache, so a translation from one service isn't
@@ -95,6 +110,7 @@ impl Service {
             Service::DeepL { .. } => "deepl".to_owned(),
             Service::LibreTranslate { url, .. } => format!("libretranslate {url}"),
             Service::Model { url, model, .. } => format!("model {url} {model}"),
+            Service::Pool => "free-pool".to_owned(),
         }
     }
 
@@ -163,6 +179,43 @@ impl Service {
                     .await?;
                 }
             }
+            Service::Pool => {
+                // Each piece in parts the pool takes, and which piece each
+                // part is of, as for LibreTranslate; parts then go in
+                // batches of at most POOL_CHARS characters, and a batch is
+                // what falls through Bing → Edge → Google.
+                let mut parts: Vec<String> = Vec::new();
+                let mut owners: Vec<usize> = Vec::new();
+                for &index in &wanted {
+                    let plain = super::document::unescape(&pieces[index].text);
+                    let cut = cut(&plain, POOL_CHARS);
+                    owners.extend(std::iter::repeat_n(index, cut.len()));
+                    parts.extend(cut);
+                }
+                let mut start = 0;
+                while start < parts.len() {
+                    let mut end = start;
+                    let mut chars = 0;
+                    while end < parts.len() {
+                        let length = parts[end].chars().count();
+                        if end > start && chars + length > POOL_CHARS {
+                            break;
+                        }
+                        chars += length;
+                        end += 1;
+                    }
+                    let (translated, source) = pool_translate(&parts[start..end], target).await?;
+                    for (&owner, text) in owners[start..end].iter().zip(translated) {
+                        let joined = &mut out.texts[owner];
+                        if !joined.is_empty() {
+                            joined.push(' ');
+                        }
+                        super::document::escape_piece(text.trim(), joined);
+                    }
+                    out.source = out.source.or(source);
+                    start = end;
+                }
+            }
         }
         Ok(out)
     }
@@ -173,6 +226,7 @@ impl Service {
             Service::DeepL { key, base } => deepl_targets(base, key).await,
             Service::LibreTranslate { url, .. } => libre_targets(url).await,
             Service::Model { .. } => Ok(Vec::new()),
+            Service::Pool => Ok(pool_targets()),
         }
     }
 }
@@ -332,6 +386,481 @@ fn parse_json(body: &str) -> Result<Value, TranslationError> {
     serde_json::from_str(body).map_err(|_| {
         TranslationError::Service("The service sent an answer that isn't JSON.".into())
     })
+}
+
+// ---- The free pool ----------------------------------------------------------
+
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+    (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const EDGE_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+    (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+/// How long Bing's page token is reused. The page gives it about an hour.
+const BING_TOKEN_KEPT_FOR: Duration = Duration::from_secs(55 * 60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PoolProvider {
+    Bing,
+    Edge,
+    Google,
+}
+
+impl PoolProvider {
+    fn name(self) -> &'static str {
+        match self {
+            PoolProvider::Bing => "Bing",
+            PoolProvider::Edge => "Edge",
+            PoolProvider::Google => "Google",
+        }
+    }
+}
+
+/// The code a pool provider takes for `target`, whatever tag it arrives as:
+/// Chinese by script for Bing and Edge (`zh-Hans`/`zh-Hant`), by region for
+/// Google (`zh-CN`/`zh-TW`), other languages by their primary subtag.
+fn pool_target(provider: PoolProvider, target: &str) -> String {
+    let mut primary = String::new();
+    let mut script = None;
+    let mut region = None;
+    for (index, part) in target.trim().split(['-', '_']).enumerate() {
+        match (index, part.len()) {
+            (0, _) => primary = part.to_ascii_lowercase(),
+            (_, 4) if part.chars().all(|c| c.is_ascii_alphabetic()) => {
+                script = Some(part.to_ascii_lowercase())
+            }
+            (_, 2) | (_, 3) => region = Some(part.to_ascii_uppercase()),
+            _ => {}
+        }
+    }
+    match primary.as_str() {
+        "zh" => {
+            let traditional = script.as_deref() == Some("hant")
+                || matches!(region.as_deref(), Some("TW" | "HK" | "MO"));
+            match (provider, traditional) {
+                (PoolProvider::Google, true) => "zh-TW".to_owned(),
+                (PoolProvider::Google, false) => "zh-CN".to_owned(),
+                (_, true) => "zh-Hant".to_owned(),
+                (_, false) => "zh-Hans".to_owned(),
+            }
+        }
+        "pt" if provider == PoolProvider::Google && region.as_deref() == Some("BR") => {
+            "pt-BR".to_owned()
+        }
+        "nb" | "nn" | "no" if provider == PoolProvider::Google => "no".to_owned(),
+        "nb" | "nn" | "no" => "nb".to_owned(),
+        "fil" if provider == PoolProvider::Google => "tl".to_owned(),
+        "tl" if provider != PoolProvider::Google => "fil".to_owned(),
+        _ => primary,
+    }
+}
+
+/// The languages the pool offers, Simplified Chinese first. The providers
+/// know more; these are the ones worth listing, and `pool_target` maps any
+/// other tag the same way.
+fn pool_targets() -> Vec<Target> {
+    [
+        ("zh-Hans", "Simplified Chinese"),
+        ("zh-Hant", "Traditional Chinese"),
+        ("en", "English"),
+        ("ja", "Japanese"),
+        ("ko", "Korean"),
+        ("de", "German"),
+        ("fr", "French"),
+        ("es", "Spanish"),
+        ("pt", "Portuguese"),
+        ("ru", "Russian"),
+        ("ar", "Arabic"),
+        ("hi", "Hindi"),
+        ("it", "Italian"),
+        ("nl", "Dutch"),
+        ("vi", "Vietnamese"),
+        ("th", "Thai"),
+        ("id", "Indonesian"),
+    ]
+    .into_iter()
+    .map(|(code, name)| Target {
+        code: code.to_owned(),
+        name: name.to_owned(),
+    })
+    .collect()
+}
+
+/// One request to a pool provider, with the same response-size cap as the
+/// other services. No retries here: the next provider is the retry.
+async fn pool_send(
+    request: reqwest::RequestBuilder,
+) -> Result<(u16, reqwest::header::HeaderMap, String), TranslationError> {
+    let response = request.send().await.map_err(|error| {
+        if error.is_connect() || error.is_timeout() {
+            TranslationError::Unreachable
+        } else {
+            TranslationError::Service(error.to_string())
+        }
+    })?;
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let text = http_body::text(response, RESPONSE_BYTES, "translation response")
+        .await
+        .map_err(|error| TranslationError::Service(error.to_string()))?;
+    Ok((status, headers, text))
+}
+
+/// A batch through the pool: Bing, then Edge, then Google, the first that
+/// answers wins.
+async fn pool_translate(
+    texts: &[String],
+    target: &str,
+) -> Result<(Vec<String>, Option<String>), TranslationError> {
+    let mut failures = Vec::new();
+    for provider in [PoolProvider::Bing, PoolProvider::Edge, PoolProvider::Google] {
+        let code = pool_target(provider, target);
+        let result = match provider {
+            PoolProvider::Bing => bing_translate(texts, &code).await,
+            PoolProvider::Edge => edge_translate(texts, &code).await,
+            PoolProvider::Google => google_translate(texts, &code).await,
+        };
+        match result {
+            Ok(translated) => return Ok(translated),
+            Err(error) => failures.push(format!("{}: {error}", provider.name())),
+        }
+    }
+    Err(TranslationError::Service(format!(
+        "all free translation services failed ({})",
+        failures.join("; ")
+    )))
+}
+
+// Bing: the translator page's IG, IID and abuse-prevention key and token,
+// then one form POST a text.
+
+#[derive(Clone)]
+struct BingSession {
+    /// The host the page came from (`cn.bing.com` where Bing sends there),
+    /// which is where the POST goes too.
+    host: String,
+    ig: String,
+    iid: String,
+    key: String,
+    token: String,
+    cookie: String,
+    fetched: std::time::Instant,
+}
+
+fn bing_cache() -> &'static std::sync::Mutex<Option<BingSession>> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<Option<BingSession>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+    &CACHE
+}
+
+/// The quoted value after the first of `markers` found in the page.
+fn quoted_after(html: &str, markers: &[&str]) -> Option<String> {
+    for marker in markers {
+        if let Some(rest) = html.split(marker).nth(1)
+            && let Some(end) = rest.find('"')
+            && end > 0
+        {
+            return Some(rest[..end].to_owned());
+        }
+    }
+    None
+}
+
+/// IG, IID and the abuse-prevention key and token from the translator
+/// page: `IG:"…"`, `IID:"…"`, `params_AbusePreventionHelper = [key,"token",…]`.
+fn bing_page_values(html: &str) -> Option<(String, String, String, String)> {
+    let ig = quoted_after(html, &["IG:\"", "IG=\"", "IG = \"", "\"IG\":\""])?;
+    let iid = quoted_after(html, &["IID:\"", "IID=\"", "IID = \"", "\"IID\":\""])?;
+    let rest = html.split("params_AbusePreventionHelper").nth(1)?;
+    let rest = &rest[rest.find('[')? + 1..];
+    let rest = rest.trim_start();
+    let key_end = rest.find(|c: char| !c.is_ascii_digit())?;
+    let key = &rest[..key_end];
+    if key.is_empty() {
+        return None;
+    }
+    let token = quoted_after(&rest[key_end..], &["\""])?;
+    Some((ig, iid, key.to_owned(), token))
+}
+
+async fn fetch_bing_session() -> Result<BingSession, TranslationError> {
+    let client = client()?;
+    // The shared client doesn't follow redirects, so Bing's jump to
+    // cn.bing.com is followed here, cookies and all.
+    let mut url = url::Url::parse("https://www.bing.com/translator")
+        .map_err(|_| TranslationError::BadAddress)?;
+    let mut cookies: Vec<String> = Vec::new();
+    for _ in 0..4 {
+        let mut request = client
+            .get(url.clone())
+            .header(reqwest::header::USER_AGENT, BROWSER_UA)
+            .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
+            .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
+            .timeout(Duration::from_secs(15));
+        if !cookies.is_empty() {
+            request = request.header(reqwest::header::COOKIE, cookies.join("; "));
+        }
+        let (status, headers, body) = pool_send(request).await?;
+        for value in headers.get_all(reqwest::header::SET_COOKIE) {
+            if let Ok(value) = value.to_str()
+                && let Some(pair) = value.split(';').next()
+                && pair.contains('=')
+            {
+                cookies.push(pair.trim().to_owned());
+            }
+        }
+        if matches!(status, 301 | 302 | 303 | 307 | 308)
+            && let Some(location) = headers
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+        {
+            url = url
+                .join(location)
+                .map_err(|_| TranslationError::Service("Bing sent a bad redirect.".into()))?;
+            continue;
+        }
+        if status != 200 {
+            return Err(status_error(status, &body));
+        }
+        let (ig, iid, key, token) = bing_page_values(&body).ok_or_else(|| {
+            TranslationError::Service("Bing's translator page gave no token.".into())
+        })?;
+        let host = match url.host_str() {
+            // Not redirected: the POST still goes to cn.bing.com, as the
+            // page's own script would from there.
+            Some("www.bing.com") | None => "cn.bing.com".to_owned(),
+            Some(host) => host.to_owned(),
+        };
+        return Ok(BingSession {
+            host,
+            ig,
+            iid,
+            key,
+            token,
+            cookie: cookies.join("; "),
+            fetched: std::time::Instant::now(),
+        });
+    }
+    Err(TranslationError::Service(
+        "Bing's translator page kept redirecting.".into(),
+    ))
+}
+
+async fn bing_session(fresh: bool) -> Result<BingSession, TranslationError> {
+    if !fresh
+        && let Some(session) = bing_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|session| session.fetched.elapsed() < BING_TOKEN_KEPT_FOR)
+    {
+        return Ok(session.clone());
+    }
+    let session = fetch_bing_session().await?;
+    *bing_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session.clone());
+    Ok(session)
+}
+
+/// Bing's answer for one text. A missing or stale token comes back as
+/// `{"statusCode":205}` with a 200.
+fn parse_bing(body: &str) -> Result<(String, Option<String>), TranslationError> {
+    let value = parse_json(body)?;
+    if let Some(code) = value["statusCode"].as_u64() {
+        return Err(TranslationError::Service(format!(
+            "Bing answered statusCode {code}."
+        )));
+    }
+    let first = value
+        .as_array()
+        .and_then(|list| list.first())
+        .ok_or_else(|| TranslationError::Service("Bing sent no translation.".into()))?;
+    let text = first["translations"][0]["text"]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| TranslationError::Service("Bing sent no translation.".into()))?;
+    let source = first["detectedLanguage"]["language"]
+        .as_str()
+        .map(super::detect::primary);
+    Ok((text.to_owned(), source))
+}
+
+async fn bing_translate_with(
+    session: &BingSession,
+    texts: &[String],
+    target: &str,
+) -> Result<(Vec<String>, Option<String>), TranslationError> {
+    let client = client()?;
+    let mut out = Vec::with_capacity(texts.len());
+    let mut source = None;
+    for text in texts {
+        let mut url = url::Url::parse(&format!("https://{}/ttranslatev3", session.host))
+            .map_err(|_| TranslationError::BadAddress)?;
+        url.query_pairs_mut()
+            .append_pair("isVertical", "1")
+            .append_pair("IG", &session.ig)
+            .append_pair("IID", &session.iid)
+            .append_pair("ref", "TThis");
+        let mut request = client
+            .post(url)
+            .header(reqwest::header::USER_AGENT, BROWSER_UA)
+            .header(
+                reqwest::header::REFERER,
+                format!("https://{}/translator", session.host),
+            )
+            .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
+            .form(&[
+                ("fromLang", "auto-detect"),
+                ("to", target),
+                ("text", text.as_str()),
+                ("token", session.token.as_str()),
+                ("key", session.key.as_str()),
+                ("tryFetchingGenderDebiasedTranslations", "true"),
+            ])
+            .timeout(Duration::from_secs(30));
+        if !session.cookie.is_empty() {
+            request = request.header(reqwest::header::COOKIE, &session.cookie);
+        }
+        let (status, _, body) = pool_send(request).await?;
+        if status != 200 {
+            return Err(status_error(status, &body));
+        }
+        let (translated, found) = parse_bing(&body)?;
+        out.push(translated);
+        source = source.or(found);
+    }
+    Ok((out, source))
+}
+
+async fn bing_translate(
+    texts: &[String],
+    target: &str,
+) -> Result<(Vec<String>, Option<String>), TranslationError> {
+    // A token that has gone stale is fetched once more before giving up
+    // on Bing for this batch.
+    for attempt in 0..2 {
+        let session = bing_session(attempt > 0).await?;
+        match bing_translate_with(&session, texts, target).await {
+            Ok(translated) => return Ok(translated),
+            Err(error) => {
+                let stale = matches!(error, TranslationError::KeyRefused)
+                    || matches!(&error, TranslationError::Service(message)
+                        if message.contains("statusCode 205"));
+                if attempt == 0 && stale {
+                    *bing_cache()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                    continue;
+                }
+                return Err(error);
+            }
+        }
+    }
+    unreachable!("the second attempt returns")
+}
+
+// Edge: one POST of a JSON string array, no key. `from` must be empty —
+// `from=auto` is a 400 — and the answer is Azure-shaped, a translation a
+// text.
+
+fn parse_edge(
+    body: &str,
+    expected: usize,
+) -> Result<(Vec<String>, Option<String>), TranslationError> {
+    let value = parse_json(body)?;
+    let list = value
+        .as_array()
+        .filter(|list| list.len() == expected)
+        .ok_or_else(|| {
+            TranslationError::Service("Edge sent a different number of texts.".into())
+        })?;
+    let mut out = Vec::with_capacity(expected);
+    for item in list {
+        let text = item["translations"][0]["text"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| TranslationError::Service("Edge sent no translation.".into()))?;
+        out.push(text.to_owned());
+    }
+    let source = list
+        .iter()
+        .find_map(|item| item["detectedLanguage"]["language"].as_str())
+        .map(super::detect::primary);
+    Ok((out, source))
+}
+
+async fn edge_translate(
+    texts: &[String],
+    target: &str,
+) -> Result<(Vec<String>, Option<String>), TranslationError> {
+    let mut url = url::Url::parse("https://edge.microsoft.com/translate/translatetext")
+        .map_err(|_| TranslationError::BadAddress)?;
+    url.query_pairs_mut()
+        .append_pair("from", "")
+        .append_pair("to", target);
+    let request = client()?
+        .post(url)
+        .header(reqwest::header::USER_AGENT, EDGE_UA)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .json(texts)
+        .timeout(Duration::from_secs(30));
+    let (status, _, body) = pool_send(request).await?;
+    if status != 200 {
+        return Err(status_error(status, &body));
+    }
+    parse_edge(&body, texts.len())
+}
+
+// Google's keyless `gtx` endpoint, last because it rate-limits (429) the
+// soonest. One GET a text; the answer's first element is the translation
+// in segments, the third the language it found.
+
+fn parse_google(body: &str) -> Result<(String, Option<String>), TranslationError> {
+    let value = parse_json(body)?;
+    let segments = value[0]
+        .as_array()
+        .ok_or_else(|| TranslationError::Service("Google sent no translation.".into()))?;
+    let text: String = segments
+        .iter()
+        .filter_map(|segment| segment[0].as_str())
+        .collect();
+    if text.is_empty() {
+        return Err(TranslationError::Service(
+            "Google sent no translation.".into(),
+        ));
+    }
+    let source = value[2].as_str().map(super::detect::primary);
+    Ok((text, source))
+}
+
+async fn google_translate(
+    texts: &[String],
+    target: &str,
+) -> Result<(Vec<String>, Option<String>), TranslationError> {
+    let client = client()?;
+    let mut out = Vec::with_capacity(texts.len());
+    let mut source = None;
+    for text in texts {
+        let mut url = url::Url::parse("https://translate.googleapis.com/translate_a/single")
+            .map_err(|_| TranslationError::BadAddress)?;
+        url.query_pairs_mut()
+            .append_pair("client", "gtx")
+            .append_pair("sl", "auto")
+            .append_pair("tl", target)
+            .append_pair("dt", "t")
+            .append_pair("q", text);
+        let request = client
+            .get(url)
+            .header(reqwest::header::USER_AGENT, BROWSER_UA)
+            .timeout(Duration::from_secs(30));
+        let (status, _, body) = pool_send(request).await?;
+        if status != 200 {
+            return Err(status_error(status, &body));
+        }
+        let (translated, found) = parse_google(&body)?;
+        out.push(translated);
+        source = source.or(found);
+    }
+    Ok((out, source))
 }
 
 // ---- DeepL ----------------------------------------------------------------
@@ -710,3 +1239,94 @@ async fn model_translate(
 #[cfg(test)]
 #[path = "service_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+
+    #[test]
+    fn pool_targets_map_chinese_by_script_and_region() {
+        for (target, bing, google) in [
+            ("zh-Hans", "zh-Hans", "zh-CN"),
+            ("zh-CN", "zh-Hans", "zh-CN"),
+            ("zh", "zh-Hans", "zh-CN"),
+            ("zh_Hant", "zh-Hant", "zh-TW"),
+            ("zh-TW", "zh-Hant", "zh-TW"),
+            ("zh-HK", "zh-Hant", "zh-TW"),
+            ("en-US", "en", "en"),
+            ("ja", "ja", "ja"),
+            ("pt-BR", "pt", "pt-BR"),
+            ("nb", "nb", "no"),
+        ] {
+            assert_eq!(pool_target(PoolProvider::Bing, target), bing, "{target}");
+            assert_eq!(pool_target(PoolProvider::Edge, target), bing, "{target}");
+            assert_eq!(
+                pool_target(PoolProvider::Google, target),
+                google,
+                "{target}"
+            );
+        }
+        let targets = pool_targets();
+        assert_eq!(targets[0].code, "zh-Hans");
+        assert!(targets.iter().any(|target| target.code == "en"));
+        assert!(!Service::Pool.keeps_tags());
+        assert_eq!(Service::Pool.id(), "free-pool");
+    }
+
+    #[test]
+    fn bing_page_values_come_off_the_translator_page() {
+        let html = r#"var IG:"ABC123",IID:"translator.5023";
+            var params_AbusePreventionHelper = [1735689600000,"tok-en_1",3600000];"#;
+        assert_eq!(
+            bing_page_values(html),
+            Some((
+                "ABC123".to_owned(),
+                "translator.5023".to_owned(),
+                "1735689600000".to_owned(),
+                "tok-en_1".to_owned()
+            ))
+        );
+        assert_eq!(bing_page_values("<html></html>"), None);
+    }
+
+    #[test]
+    fn bing_answers_parse_and_a_stale_token_is_an_error() {
+        let body = r#"[{"detectedLanguage":{"language":"en","score":1.0},
+            "translations":[{"text":"你好","to":"zh-Hans"}]}]"#;
+        assert_eq!(
+            parse_bing(body).unwrap(),
+            ("你好".to_owned(), Some("en".to_owned()))
+        );
+        assert!(matches!(
+            parse_bing(r#"{"statusCode":205,"errorMessage":""}"#),
+            Err(TranslationError::Service(message)) if message.contains("205")
+        ));
+    }
+
+    #[test]
+    fn edge_answers_parse_a_text_each() {
+        let body = r#"[{"detectedLanguage":{"language":"de","score":1.0},
+                "translations":[{"text":"你好","to":"zh-Hans"}]},
+            {"detectedLanguage":{"language":"de","score":1.0},
+                "translations":[{"text":"世界","to":"zh-Hans"}]}]"#;
+        assert_eq!(
+            parse_edge(body, 2).unwrap(),
+            (
+                vec!["你好".to_owned(), "世界".to_owned()],
+                Some("de".to_owned())
+            )
+        );
+        assert!(parse_edge(body, 1).is_err());
+    }
+
+    #[test]
+    fn google_answers_join_their_segments() {
+        let body = r#"[[["你好，","Hello, ",null,null,3],["世界。","world.",null,null,3]],
+            null,"en",null,null,null,null,[]]"#;
+        assert_eq!(
+            parse_google(body).unwrap(),
+            ("你好，世界。".to_owned(), Some("en".to_owned()))
+        );
+        assert!(parse_google("[[],null,\"en\"]").is_err());
+    }
+}

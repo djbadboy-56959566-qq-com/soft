@@ -3858,7 +3858,9 @@ pub struct Settings {
     /// The same for Junk.
     #[serde(default)]
     pub empty_junk_after_days: u32,
-    /// Named application palette: "default" | "teal" | "green" | "purple" | "custom".
+    /// Named application palette: "green" (Lite default) | "teal" | "purple"
+    /// | "custom". A legacy stored "default" or unknown value is migrated
+    /// to "green" when the theme is applied.
     #[serde(default = "default_theme_preset")]
     pub theme_preset: String,
     #[serde(default)]

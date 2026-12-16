@@ -60,8 +60,6 @@ import { BlockSender } from "../block-sender.slint";
 import { MailRules } from "../rules.slint";
 import { RuleEditor } from "../components/rule-editor.slint";
 import { Badge } from "../components/badge.slint";
-import { EventReminderSettings } from "../components/event-reminder-settings.slint";
-import { EventReminders } from "../event-reminders.slint";
 
 // Use the same focusable controls in both account-card layouts.
 component AccountActions inherits HorizontalLayout {
@@ -2207,7 +2205,7 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
 
-                                if root.general-card-shown(6) : Rectangle {
+                                if false && root.general-card-shown(6) : Rectangle { // Lite A1: calendar cut
                                     height: max(root.compact ? 150px : 112px, self.preferred-height);
                                     background: root.surface;
                                     border-radius: LayoutMetrics.corner-radius;
@@ -4139,7 +4137,7 @@ export component SettingsDialog inherits Rectangle {
                                             }
                                             // Contacts from the account's CardDAV server, or a Gmail
                                             // account's Google Contacts (#423).
-                                            contacts-row := Rectangle {
+                                            contacts-row := Rectangle { visible: false; // Lite A2: contacts cut
                                                 // Gmail accounts offer their Google Contacts first. An
                                                 // account syncs one contacts server, so a connected one
                                                 // decides.
@@ -4260,7 +4258,7 @@ export component SettingsDialog inherits Rectangle {
                                                     }
                                                 }
                                             }
-                                            profile-row := Rectangle {
+                                            profile-row := Rectangle { visible: false; // Lite C1: profiles cut
                                                 x: drop-target.content-x;
                                                 y: drop-target.contacts-end + drop-target.gap - (root.compact ? drop-target.plain-lead : 5px);
                                                 width: parent.width - self.x - 16px;
@@ -4304,7 +4302,7 @@ export component SettingsDialog inherits Rectangle {
                                                     background: account.profile_color;
                                                 }
                                             }
-                                            calendars := AccountCalendars {
+                                            calendars := AccountCalendars { visible: false; // Lite A1: calendar cut
                                                 x: drop-target.content-x;
                                                 // Its title sits 1px into its line.
                                                 y: profile-row.y + profile-row.height - drop-target.plain-end + drop-target.gap - 1px;
@@ -4441,7 +4439,7 @@ export component SettingsDialog inherits Rectangle {
                                 visible: root.account-transfer-supported;
                                 height: root.account-transfer-supported ? transfer-note.y + transfer-note.height + (root.compact ? 74px : 22px) : 0px;
                                 vertical-stretch: 0;
-                                transfer-card := SettingsCard { title: @tr("Transfer account setup"); description: @tr("Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a backup, or export one connected account and your preferences." | "Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a backup, or export {n} connected accounts and your preferences." % root.connected_accounts.length); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
+                                transfer-card := SettingsCard { title: @tr("Transfer account setup"); description: @tr("Export accounts and mail for backup, K-9 Mail, mail files, or a backup, or export one connected account and your preferences." | "Export accounts and mail for backup, K-9 Mail, mail files, or a backup, or export {n} connected accounts and your preferences." % root.connected_accounts.length); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 Image { x: 20px; y: transfer-note.y + (transfer-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: @image-url("../icons/lucide/outline/check-circle.svg"); colorize: root.accent; image-fit: contain; accessible-role: none; }
                                 transfer-note := Text { x: 48px; y: transfer-card.content-y + 14px; width: root.compact ? parent.width - 68px : parent.width - 88px - transfer-buttons.width; height: max(42px, self.preferred-height); text: @tr("Passwords and OAuth tokens stay in the system keyring. A restored device asks you to sign in securely."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
                                 // Unpadded, so the buttons line up with the other cards'.
@@ -4614,14 +4612,6 @@ export component SettingsDialog inherits Rectangle {
                                         }
                                     }
                                 }
-                            }
-                            if EventReminders.supported : EventReminderSettings {
-                                compact: root.compact;
-                                surface: root.surface;
-                                border-subtle: root.border-subtle;
-                                heading: root.heading;
-                                body-text: root.body-text;
-                                faint-text: root.faint-text;
                             }
                         }
                     }
@@ -5553,7 +5543,6 @@ export component SettingsDialog inherits Rectangle {
                                     spacing: 8px;
                                     Button { horizontal-stretch: 1; height: parent.height; text: @tr("IMAP"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "imap"; clicked => { root.choose-protocol("imap"); } }
                                     if !root.account_editing : Button { horizontal-stretch: 1; height: parent.height; text: @tr("POP3"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "pop3"; clicked => { root.choose-protocol("pop3"); } }
-                                    Button { horizontal-stretch: 1; height: parent.height; text: @tr("JMAP"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "jmap"; clicked => { root.choose-protocol("jmap"); } }
                                 }
                                 if root.account_protocol == "jmap" : FormField { enabled: !root.account_setup_in_progress;
                                     height: 57px;

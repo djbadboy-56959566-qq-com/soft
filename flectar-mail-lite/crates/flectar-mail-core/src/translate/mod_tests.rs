@@ -43,9 +43,9 @@ fn the_bar_is_offered_for_languages_the_user_doesnt_read() {
         offer_for(None, &settings, &languages),
         TranslationOffer::default()
     );
-    // No service, no bar: the language is still told.
+    // Lite: the free pool needs no setup, so the bar is offered.
     let none = offer_for(Some("de"), &TranslationSettings::default(), &languages);
-    assert!(!none.offer && !none.automatic);
+    assert!(none.offer);
     assert_eq!(none.language.as_deref(), Some("de"));
     // The offer can be turned off.
     let quiet = TranslationSettings {

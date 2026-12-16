@@ -48,6 +48,11 @@ export component MailView inherits FocusScope {
     in property <string> selected_scope: "Unified Inbox";
     in property <string> selected_scope_title: "Unified Inbox";
     in property <bool> trash_view: false;
+    // Lite: the verification-code card's message, found by Rust.
+    in property <string> pinned-verification-code: "";
+    in property <string> pinned-verification-code-spelled: "";
+    in property <string> pinned-verification-sender: "";
+    in property <int> pinned-verification-email-id: -1;
     in property <string> unified_count: "";
     in-out property <string> search_query: "";
     in property <string> search_filter: "All mail";
@@ -419,6 +424,10 @@ export component MailView inherits FocusScope {
                 selected_scope: root.selected_scope;
                 scope_title: root.selected_scope_title;
                 trash_view: root.trash_view;
+                pinned-verification-code: root.pinned-verification-code;
+                pinned-verification-code-spelled: root.pinned-verification-code-spelled;
+                pinned-verification-sender: root.pinned-verification-sender;
+                pinned-verification-email-id: root.pinned-verification-email-id;
                 search_query <=> root.search_query;
                 search_filter: root.search_filter;
                 oldest_first: root.mail_oldest_first;
@@ -468,6 +477,9 @@ export component MailView inherits FocusScope {
                 }
                 set_email_checked(id, checked) => { root.set_email_checked(id, checked); }
                 set_all_emails_checked(checked) => { root.set_all_emails_checked(checked); }
+                request_mark_all_read(scope, name) => { root.request_mark_all_read(scope, name); }
+                request_empty_trash(account-id) => { root.request_empty_trash(account-id); }
+                open-appearance-settings => { root.open-settings("General"); }
             }
 
             WorkspacePaneResizeHandle {
@@ -629,6 +641,10 @@ export component MailView inherits FocusScope {
                 selected_scope: root.selected_scope;
                 scope_title: root.selected_scope_title;
                 trash_view: root.trash_view;
+                pinned-verification-code: root.pinned-verification-code;
+                pinned-verification-code-spelled: root.pinned-verification-code-spelled;
+                pinned-verification-sender: root.pinned-verification-sender;
+                pinned-verification-email-id: root.pinned-verification-email-id;
                 search_query <=> root.search_query;
                 search_filter: root.search_filter;
                 oldest_first: root.mail_oldest_first;
@@ -688,6 +704,9 @@ export component MailView inherits FocusScope {
                 }
                 set_email_checked(id, checked) => { root.set_email_checked(id, checked); }
                 set_all_emails_checked(checked) => { root.set_all_emails_checked(checked); }
+                request_mark_all_read(scope, name) => { root.request_mark_all_read(scope, name); }
+                request_empty_trash(account-id) => { root.request_empty_trash(account-id); }
+                open-appearance-settings => { root.open-settings("General"); }
             }
 
             compact-reading-pane := BoundReadingPane {

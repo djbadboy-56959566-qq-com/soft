@@ -1255,8 +1255,11 @@ fn apply_theme(app: &AppWindow, settings: &Settings) {
     let theme = app.global::<AppTheme>();
     theme.set_preset(
         match settings.theme_preset.as_str() {
+            // Keep an explicit palette choice; Lite no longer offers the
+            // official blue default, so a stored "default" (and any empty
+            // or unknown value) migrates to green.
             "teal" | "green" | "purple" | "custom" => settings.theme_preset.as_str(),
-            _ => "default",
+            _ => "green",
         }
         .into(),
     );
@@ -1569,7 +1572,7 @@ mod warm_start_tests {
         for query in ["", "Inbox", ""] {
             state.borrow_mut().folder_filter = query.into();
             crate::refresh_sidebar(state);
-            assert_eq!(harness.shows_unified_inbox(), query.is_empty());
+            assert!(!harness.shows_unified_inbox()); // Lite: no unified inbox
             assert_eq!(state.borrow().scope, PERSON_INBOX);
         }
 
@@ -1589,7 +1592,7 @@ mod warm_start_tests {
         assert!(!harness.shows_unified_inbox());
         assert!(!state.borrow_mut().set_connected_accounts(both));
         crate::refresh_sidebar(state);
-        assert!(harness.shows_unified_inbox());
+        assert!(!harness.shows_unified_inbox()); // Lite: no unified inbox
     }
 
     fn account() -> Account {

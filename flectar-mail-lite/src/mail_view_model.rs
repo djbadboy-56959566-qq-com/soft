@@ -589,6 +589,7 @@ pub(super) fn render_current(
             Rc::clone(&state.mail_list_entries),
         )
     };
+    show_pinned_verification_code(app, &list_projection);
     reconcile_model_rows_by(
         &email_rows,
         projected_rows,
@@ -1175,6 +1176,26 @@ pub(super) fn same_email_row(a: &EmailRow, b: &EmailRow) -> bool {
         && a.labels.iter().eq(b.labels.iter())
 }
 
+/// Lite: the verification-code card above the list shows the first shown
+/// message that carries a code. Slint cannot search the list model for it,
+/// so the projection hands it to the window here.
+fn show_pinned_verification_code(app: &AppWindow, entries: &[MailListEntry]) {
+    let row = entries
+        .iter()
+        .find(|entry| !entry.is_header && !entry.email.verification_code.is_empty())
+        .map(|entry| &entry.email);
+    app.set_pinned_verification_code(
+        row.map(|row| row.verification_code.clone())
+            .unwrap_or_default(),
+    );
+    app.set_pinned_verification_code_spelled(
+        row.map(|row| row.verification_code_spelled.clone())
+            .unwrap_or_default(),
+    );
+    app.set_pinned_verification_sender(row.map(|row| row.sender.clone()).unwrap_or_default());
+    app.set_pinned_verification_email_id(row.map_or(-1, |row| row.id));
+}
+
 pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
     messages: &[M],
     selected_id: Option<i32>,
@@ -1240,6 +1261,13 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                     .verification_code
                     .as_deref()
                     .map(spelled)
+                    .unwrap_or_default()
+                    .into(),
+                // Lite: mail about a deadline, a renewal, or a bill is
+                // pinned above the list with this word as a red tag.
+                keyword_tag: ["到期", "续期", "账单"]
+                    .into_iter()
+                    .find(|word| email.subject.contains(word) || email.preview.contains(word))
                     .unwrap_or_default()
                     .into(),
                 attachment: email
@@ -1505,6 +1533,7 @@ pub(super) fn refresh_rows_only(
         state.selected_id = selected_id;
         state.checked_ids.clone_from(&checked_ids);
     }
+    show_pinned_verification_code(app, &list_projection);
     reconcile_model_rows_by(
         &email_rows,
         projected_rows,

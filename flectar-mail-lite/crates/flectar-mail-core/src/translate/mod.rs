@@ -209,11 +209,11 @@ fn offer_for(
         .chain(std::iter::once(&target))
         .any(|tag| detect::primary(tag) == language);
     let listed = |list: &[String]| list.iter().any(|tag| detect::primary(tag) == language);
-    let set_up = !settings.service.is_empty();
+    // The free pool needs no set-up, so there is always a service.
     TranslationOffer {
         language: Some(language.to_owned()),
-        offer: set_up && settings.offer && !reads && !listed(&settings.never),
-        automatic: set_up && !reads && listed(&settings.always),
+        offer: settings.offer && !reads && !listed(&settings.never),
+        automatic: !reads && listed(&settings.always),
     }
 }
 
@@ -566,48 +566,32 @@ impl Core {
         Ok((settings.translation, service))
     }
 
+    /// The service translations go through: always the free rotation pool
+    /// (Bing → Edge → Google), no choice and no key. Whatever service an
+    /// older version saved in Settings is ignored; the DeepL, LibreTranslate
+    /// and model code stays for upstream merges but is no longer picked.
     async fn translation_service(
         &self,
-        settings: &TranslationSettings,
-        ai: &crate::models::AiSettings,
+        _settings: &TranslationSettings,
+        _ai: &crate::models::AiSettings,
     ) -> Result<Service> {
-        let key = |slot| async move {
-            match credentials::load_async(self.credentials.clone(), 0, slot).await {
-                Ok(key) => Ok(key),
-                Err(CoreError::CredentialStoreUnavailable(message)) => {
-                    Err(CoreError::CredentialStoreUnavailable(message))
-                }
-                Err(_) => Ok(String::new()),
-            }
-        };
-        let not_set_up = || CoreError::from(TranslationError::NotSetUp);
-        match settings.service.as_str() {
-            DEEPL => {
-                let key = key(KeySlot::DeeplKey).await?;
-                if key.trim().is_empty() {
-                    return Err(not_set_up());
-                }
-                Ok(Service::deepl(key))
-            }
-            LIBRETRANSLATE if !settings.libretranslate_url.trim().is_empty() => {
-                Ok(Service::LibreTranslate {
-                    url: settings.libretranslate_url.trim().to_owned(),
-                    key: key(KeySlot::LibreTranslateKey).await?,
-                })
-            }
-            // The AI server set up for the app's AI features (#241).
-            MODEL if ai.ready() => Ok(Service::Model {
-                url: ai.url.trim().to_owned(),
-                model: ai.model.trim().to_owned(),
-                key: key(KeySlot::AiApiKey).await?,
-            }),
-            _ => Err(not_set_up()),
-        }
+        Ok(Service::Pool)
     }
 
     /// The languages the set-up service translates into.
     pub async fn translation_targets(&self) -> Result<Vec<TranslationTarget>> {
         let (_, service) = self.translation_setup().await?;
+        if matches!(service, Service::Pool) {
+            // The pool's own list, Simplified Chinese first; no network.
+            return Ok(targets_of(&service)
+                .await?
+                .into_iter()
+                .map(|target| TranslationTarget {
+                    code: target.code,
+                    name: target.name,
+                })
+                .collect());
+        }
         if matches!(service, Service::Model { .. }) {
             return Ok(languages::model_targets()
                 .into_iter()

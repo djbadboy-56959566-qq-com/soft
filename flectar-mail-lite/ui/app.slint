@@ -65,6 +65,7 @@ export { InstalledFonts } from "components/font-picker.slint";
 import { AppTheme, LayoutMetrics, MotionSettings } from "design-system.slint";
 import { PopupMenuSpace } from "components/popup-menu.slint";
 import { Button } from "components/button.slint";
+import { IconButton } from "components/controls.slint";
 import { LoadingSkeletonBlock } from "components/loading-skeleton.slint";
 import { AccountRow, CalendarAgendaRow, CalendarAgendaFilterRow, CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposeAttachment, ComposeContact, ComposeEditorTile, ContactSidebarRow, ContactRow, ContactSyncState, ContactValueRow, EmailLink, EmailRow, EmailTemplateRow, EmailTile, LocalizedMessage, MailListEntry, MailProfileRow, ProfileMemberRow, SidebarRow, MailLabelRow, MessageDetails, StorageUsageRow, ThreadMessageRow } from "models.slint";
 export { EmailReader, OpenMessages, ReaderCaret, ReaderImage, ReaderItem, MailDragApi } from "models.slint";
@@ -1440,6 +1441,12 @@ export component AppWindow inherits Window {
 
     in property <[EmailRow]> emails: [];
     in property <[MailListEntry]> mail_list_entries: [];
+    // Lite: the first shown message carrying a verification code, for the
+    // card above the list; set by show_pinned_verification_code.
+    in property <string> pinned_verification_code: "";
+    in property <string> pinned_verification_code_spelled: "";
+    in property <string> pinned_verification_sender: "";
+    in property <int> pinned_verification_email_id: -1;
     in property <[SidebarRow]> sidebar_rows: [];
     in-out property <string> folder_filter_query: "";
     in property <[AccountRow]> connected_accounts: [];
@@ -2394,6 +2401,10 @@ export component AppWindow inherits Window {
             selected_scope: root.selected_scope;
             selected_scope_title: root.display_scope_title;
             trash_view: root.trash_view;
+            pinned-verification-code: root.pinned_verification_code;
+            pinned-verification-code-spelled: root.pinned_verification_code_spelled;
+            pinned-verification-sender: root.pinned_verification_sender;
+            pinned-verification-email-id: root.pinned_verification_email_id;
             unified_count: root.unified_count;
             search_query <=> root.search_query;
             search_filter: root.search_filter;
@@ -2414,6 +2425,9 @@ export component AppWindow inherits Window {
             mail_sidebar_collapsed <=> root.mail_sidebar_collapsed;
             open-settings(page) => {
                 root.settings_tab = page;
+                // Lite: the palette button asks for General and means its
+                // Appearance tab, the first one.
+                if page == "General" { root.settings-general-tab = 0; }
                 root.open-settings();
             }
             show-settings => { root.open-settings(); }
@@ -3685,6 +3699,29 @@ export component AppWindow inherits Window {
         }
         manage-profiles => {
             root.settings_tab = "Accounts";
+            root.open-settings();
+        }
+    }
+
+    // Lite: the palette button at the top bar's trailing end, in the drag
+    // room the tab strip leaves before the window controls. Compact layouts
+    // carry it in the list's action bar instead, having no top bar.
+    if root.top-bar : IconButton {
+        x: root.content-x + root.content-width - WindowChrome.trailing-width - 44px;
+        y: root.safe-area-insets.top + (WindowChrome.band-height - self.height) / 2;
+        width: 36px;
+        height: 36px;
+        z: 41000;
+        ghost: true;
+        icon: @image-url("icons/lucide/outline/contrast.svg");
+        icon-size: 20px;
+        icon-color: root.accent;
+        hover-background: root.accent-soft;
+        tooltip-text: @tr("Theme");
+        accessible-id: "palette-button";
+        clicked => {
+            root.settings_tab = "General";
+            root.settings-general-tab = 0;
             root.open-settings();
         }
     }
