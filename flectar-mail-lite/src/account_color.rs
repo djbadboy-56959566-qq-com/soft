@@ -133,5 +133,25 @@ mod tests {
         // One custom domain is one family; another domain differs.
         assert_ne!(colors[&3], colors[&4]);
         assert_ne!(colors[&3], colors[&5]);
+
+        // Same custom domain (aff@v.cd, djcf@v.cd): same family color,
+        // first deepest, second a lighter shade of the same hue.
+        let colors = default_colors([
+            (1, "aff@v.cd", "generic"),
+            (2, "djcf@v.cd", "generic"),
+        ]);
+        let (deep, light) = (colors[&1], colors[&2]);
+        assert!(light.0 >= deep.0 && light.1 >= deep.1 && light.2 >= deep.2);
+        assert!(light != deep);
+        // Same hue: the dominant channel stays dominant.
+        let dominant = |c: (u8, u8, u8)| {
+            [c.0, c.1, c.2]
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, v)| *v)
+                .map(|(i, _)| i)
+                .unwrap()
+        };
+        assert_eq!(dominant(deep), dominant(light));
     }
 }

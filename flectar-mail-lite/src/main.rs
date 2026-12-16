@@ -710,17 +710,15 @@ impl AccountPresentationSettings {
     }
 
     fn marker_color(&self, account_id: i64) -> slint::Color {
-        // A color picked for the account itself first, so neither a
-        // profile nor the provider default ever covers it; then the
-        // profile's, then Lite's provider-family shade.
+        // A color picked for the account itself first, so the provider
+        // default never covers it; then Lite's provider-family shade.
+        // Lite C1: profiles are cut, so a stored profile color must not
+        // paint its accounts — two accounts of one domain in different
+        // old profiles showed blue and green instead of one family.
         let configured = self
             .account_colors
             .get(&account_id.to_string())
-            .map(String::as_str)
-            .or_else(|| {
-                self.profile(account_id)
-                    .map(|profile| profile.color.as_str())
-            });
+            .map(String::as_str);
         configured
             .and_then(parse_marker_color)
             .or_else(|| {
