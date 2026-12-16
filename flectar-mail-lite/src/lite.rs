@@ -20,7 +20,7 @@ use flectar_mail_core::models::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 /// The sync file's name under each DAV root.
@@ -129,7 +129,7 @@ fn save_file_state() {
 /// projecting rows (src/mail_view_model.rs). Refreshed whenever Lite
 /// settings or accounts load.
 static KEYWORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static PIN_ACCOUNTS: Mutex<HashSet<i64>> = Mutex::new(HashSet::new());
+static PIN_ACCOUNTS: LazyLock<Mutex<HashSet<i64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 pub(crate) fn refresh_keywords(settings: &Settings, configs: &[AccountConfig]) {
     *KEYWORDS.lock().unwrap_or_else(PoisonError::into_inner) = settings.lite.keywords.clone();
@@ -419,7 +419,7 @@ pub(crate) fn core_ready(runtime: &tokio::runtime::Handle, core: Arc<Core>, data
         }
     });
 
-    spawn_mail_watcher(runtime, core);
+    spawn_mail_watcher(&runtime, core);
 }
 
 async fn refresh_from_core(core: &Core) {
