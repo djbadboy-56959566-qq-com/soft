@@ -1,4 +1,4 @@
-// Dj记事本 V1.5.7 - native Win32, single exe
+// Dj记事本 V1.5.8 - native Win32, single exe
 // Features: tabs, categories, encoding switch, cross-tab search,
 // tab & global password protection, code highlighting, line numbers.
 #define WIN32_LEAN_AND_MEAN
@@ -601,11 +601,9 @@ static bool SaveDataInner() {
     return true;
 }
 static bool SaveData() { return SaveDataInner(); }
-static void DefaultTabs() {
-    g_tabs.clear(); g_categories = {L"工作", L"代码", L"生活"};
-    Tab t; t.title = L"欢迎"; t.category = L"";
-    t.content =
-        L"Dj记事本 V1.5.7\r\n"
+static std::wstring WelcomeText() {
+    return
+        L"Dj记事本 V1.5.8\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -619,7 +617,36 @@ static void DefaultTabs() {
         L"  Ctrl+Shift+F  跨标签搜索\r\n"
         L"\r\n"
         L"右键点击标签可以重命名、置顶、归入分类、设置密码、到期提醒等。链接可直接点击打开，Ctrl+Shift+T 恢复刚关闭的标签。\r\n"
-        L"文件菜单可导出 TXT/PDF、备份与恢复数据（兼容悟空记事本 .wkbak 备份导入）；帮助菜单可在线更新。\r\n"
+        L"Ctrl+O 可导入文本与 Excel(.xlsx)；文件菜单可导出 TXT/PDF、备份与恢复数据（兼容 .wkbak）；帮助菜单可看使用说明与在线更新。\r\n"
+        L"关闭窗口时自动保存，不用手动存。\r\n"
+        L"这是真正的单文件：笔记数据就存在 exe 本体里，拷贝这一个 exe 就带走全部笔记。\r\n"
+        L"\r\n"
+        L"示例代码高亮：\r\n"
+        L"function hello(name) {\r\n"
+        L"    if (name == null) return false;\r\n"
+        L"    const msg = \"hello \" + name;\r\n"
+        L"    return true;\r\n"
+        L"}\r\n";
+}
+static void DefaultTabs() {
+    g_tabs.clear(); g_categories = {L"工作", L"代码", L"生活"};
+    Tab t; t.title = L"欢迎"; t.category = L"";
+    t.content = WelcomeText(); if (false) t.content =
+        L"Dj记事本 V1.5.8\r\n"
+        L"========================================\r\n"
+        L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
+        L"\r\n"
+        L"常用操作：\r\n"
+        L"  Ctrl+N        新建标签\r\n"
+        L"  Ctrl+O        打开文件到新标签\r\n"
+        L"  Ctrl+S        保存（自动保存也会定时进行）\r\n"
+        L"  Ctrl+W        关闭当前标签\r\n"
+        L"  F2            重命名标签（或双击标签）\r\n"
+        L"  Ctrl+F / H    当前标签查找 / 替换\r\n"
+        L"  Ctrl+Shift+F  跨标签搜索\r\n"
+        L"\r\n"
+        L"右键点击标签可以重命名、置顶、归入分类、设置密码、到期提醒等。链接可直接点击打开，Ctrl+Shift+T 恢复刚关闭的标签。\r\n"
+        L"Ctrl+O 可导入文本与 Excel(.xlsx)；文件菜单可导出 TXT/PDF、备份与恢复数据（兼容 .wkbak）；帮助菜单可看使用说明与在线更新。\r\n"
         L"关闭窗口时自动保存，不用手动存。\r\n"
         L"这是真正的单文件：笔记数据就存在 exe 本体里，拷贝这一个 exe 就带走全部笔记。\r\n"
         L"\r\n"
@@ -661,7 +688,7 @@ enum Cmd {
     ID_ENC_UTF8, ID_ENC_GBK, ID_ENC_UTF16LE, ID_ENC_UTF16BE,
     ID_SEC_GLOBAL_SET, ID_SEC_GLOBAL_CLEAR, ID_SEC_TAB_SET, ID_SEC_TAB_CLEAR,
     ID_SEC_TAB_LOCK, ID_SEC_TAB_UNLOCK, ID_SEC_LOCK_ALL,
-    ID_ABOUT, ID_UNLOCK_BTN, ID_BACKUP, ID_RESTORE, ID_CHECK_UPDATE, ID_SET_UPDATE_URL,
+    ID_ABOUT, ID_WELCOME, ID_UNLOCK_BTN, ID_BACKUP, ID_RESTORE, ID_CHECK_UPDATE, ID_SET_UPDATE_URL,
     ID_PIN_TAB, ID_RESTORE_CLOSED, ID_EXPORT_ALL, ID_SET_REMIND,
     ID_THEME_LIGHT, ID_THEME_DARK, ID_ACCENT_BASE = 1200,
     ID_CAT_FILTER_BASE = 1000,   // + category index
@@ -809,8 +836,8 @@ static int EditorLineCount() {
 }
 static void UpdateTitleStatus() {
     Tab* t = Cur();
-    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.7" APP_SUFFIX)
-                           : L"Dj记事本 V1.5.7" APP_SUFFIX;
+    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.8" APP_SUFFIX)
+                           : L"Dj记事本 V1.5.8" APP_SUFFIX;
     SetWindowTextW(g_hwnd, title.c_str());
     InvalidateRect(g_hwnd, &g_statusRect, FALSE);
 }
@@ -1641,6 +1668,7 @@ static void RebuildMenu() {
 #endif
 
     HMENU help = CreatePopupMenu();
+    AppendMenuW(help, MF_STRING, ID_WELCOME, L"欢迎与使用说明");
     AppendMenuW(help, MF_STRING, ID_CHECK_UPDATE, L"检查更新");
     AppendMenuW(help, MF_STRING, ID_SET_UPDATE_URL, L"设置更新地址...");
     AppendMenuW(help, MF_SEPARATOR, 0, nullptr);
@@ -2534,7 +2562,7 @@ static bool VerifyPasswordDialog(const std::wstring& title, const std::wstring& 
 }
 
 // ---- online update ----
-#define APP_VERSION_A "1.5.7"
+#define APP_VERSION_A "1.5.8"
 static bool g_updating = false;
 static void SpawnCleanup();
 static void ShowAbout();
@@ -2726,7 +2754,7 @@ static LRESULT CALLBACK AboutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static void ShowAbout() {
     int w = S(460), h = S(320);
     RECT pr; GetWindowRect(g_hwnd, &pr);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.7",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.8",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         pr.left + ((pr.right-pr.left)-w)/2, pr.top + ((pr.bottom-pr.top)-h)/2, w, h,
         g_hwnd, nullptr, g_inst, nullptr);
@@ -2737,7 +2765,7 @@ static void ShowAbout() {
         SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
         return c;
     };
-    mkCtl(L"STATIC", L"Dj记事本 V1.5.7", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
+    mkCtl(L"STATIC", L"Dj记事本 V1.5.8", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
     mkCtl(L"STATIC",
           L"支持代码编辑高亮、编码切换、跨标签搜索，\r\n"
           L"以及标签与全局密码保护。\r\n\r\n"
@@ -2951,6 +2979,20 @@ static void HandleCommand(int id) {
         }
         case ID_SEC_TAB_LOCK: LockTab(g_current); break;
         case ID_SEC_TAB_UNLOCK: case ID_UNLOCK_BTN: PromptUnlockTab(g_current); break;
+        case ID_WELCOME: {
+            SyncFromEditor();
+            int found = -1;
+            for (int i = 0; i < (int)g_tabs.size(); i++)
+                if (g_tabs[i].title == L"欢迎") { found = i; break; }
+            if (found >= 0) {
+                if (g_tabs[found].unlocked) g_tabs[found].content = WelcomeText();
+                SwitchTab(found);
+            } else {
+                NewTab(L"欢迎", WelcomeText(), L"", ENC_UTF8);
+            }
+            MarkDirty(); SaveData();
+            break;
+        }
         case ID_ABOUT: ShowAbout(); break;
     }
 }
@@ -3232,7 +3274,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         bool unlocked = false;
         while (!unlocked) {
             std::wstring pw;
-            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.7",
+            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.8",
                     L"记事本已设置全局密码，请输入密码：", L"", true, false, pw)) {
                 return 0;
             }
@@ -3270,7 +3312,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
     int w = S(1100), h = S(760);
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.7",
+    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.8",
         WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, showCmd);
