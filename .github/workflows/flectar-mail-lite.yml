@@ -11,6 +11,10 @@ on:
         description: Build Windows ZIPs
         type: boolean
         default: true
+      include_windows_arm64:
+        description: Build Windows arm64 ZIP
+        type: boolean
+        default: true
       include_macos:
         description: Build macOS ZIPs
         type: boolean
@@ -222,11 +226,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x64
-            runner: windows-2025
-          - arch: arm64
-            runner: windows-11-arm
+        include: ${{ fromJSON(inputs.include_windows_arm64 && '[{"arch":"x64","runner":"windows-2025"},{"arch":"arm64","runner":"windows-11-arm"}]' || '[{"arch":"x64","runner":"windows-2025"}]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
