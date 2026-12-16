@@ -1,4 +1,4 @@
-// Dj记事本 V1.5.8 - native Win32, single exe
+// Dj记事本 V1.5.9 - native Win32, single exe
 // Features: tabs, categories, encoding switch, cross-tab search,
 // tab & global password protection, code highlighting, line numbers.
 #define WIN32_LEAN_AND_MEAN
@@ -210,7 +210,8 @@ static std::string CompressMax(const std::string& data) {
     // LZMS gives smallest size but is very slow on large data (imported
     // notebooks); above 64KB use fast XPRESS_HUFFMAN to avoid UI hangs.
     bool fast = data.size() > 65536;
-    DWORD algo = fast ? COMPRESS_ALGORITHM_XPRESS_HUFF : COMPRESS_ALGORITHM_LZMS;
+    if (fast) { out += (char)0; out += data; return out; }
+    DWORD algo = COMPRESS_ALGORITHM_LZMS;
     if (CreateCompressor(algo, nullptr, &h)) {
         SIZE_T need = 0;
         Compress(h, (PVOID)data.data(), data.size(), nullptr, 0, &need);
@@ -224,7 +225,7 @@ static std::string CompressMax(const std::string& data) {
         CloseCompressor(h);
     }
     if (ok && payload.size() < data.size()) {
-        out += (char)(fast ? 2 : 1); out += payload;
+        out += (char)1; out += payload;
     } else {
         out += (char)0; out += data;
     }
@@ -544,7 +545,16 @@ static std::string BuildStoredBytes() {
 }
 static std::string g_lastStored;
 static bool SaveDataInner() {
-    std::string out = CompressMax(BuildStoredBytes());  // smallest on-disk size
+    std::string stored = BuildStoredBytes();
+    size_t contentBytes = 0;
+    for (auto& t : g_tabs) if (t.unlocked) contentBytes += t.content.size();
+    if (contentBytes > 1000 && stored.size() < contentBytes / 2 &&
+        !g_hasGlobalPassword) {
+        // serialized form is far smaller than the content: something is
+        // wrong, keep the previous file instead of overwriting it
+        return false;
+    }
+    std::string out = CompressMax(stored);
     g_lastStored = out;
     if (g_useFallback) {
         if (g_fallbackPath.empty()) g_fallbackPath = FallbackDataPath();
@@ -603,7 +613,7 @@ static bool SaveDataInner() {
 static bool SaveData() { return SaveDataInner(); }
 static std::wstring WelcomeText() {
     return
-        L"Dj记事本 V1.5.8\r\n"
+        L"Dj记事本 V1.5.9\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -632,7 +642,7 @@ static void DefaultTabs() {
     g_tabs.clear(); g_categories = {L"工作", L"代码", L"生活"};
     Tab t; t.title = L"欢迎"; t.category = L"";
     t.content = WelcomeText(); if (false) t.content =
-        L"Dj记事本 V1.5.8\r\n"
+        L"Dj记事本 V1.5.9\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -836,8 +846,8 @@ static int EditorLineCount() {
 }
 static void UpdateTitleStatus() {
     Tab* t = Cur();
-    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.8" APP_SUFFIX)
-                           : L"Dj记事本 V1.5.8" APP_SUFFIX;
+    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.9" APP_SUFFIX)
+                           : L"Dj记事本 V1.5.9" APP_SUFFIX;
     SetWindowTextW(g_hwnd, title.c_str());
     InvalidateRect(g_hwnd, &g_statusRect, FALSE);
 }
@@ -2562,7 +2572,7 @@ static bool VerifyPasswordDialog(const std::wstring& title, const std::wstring& 
 }
 
 // ---- online update ----
-#define APP_VERSION_A "1.5.8"
+#define APP_VERSION_A "1.5.9"
 static bool g_updating = false;
 static void SpawnCleanup();
 static void ShowAbout();
@@ -2754,7 +2764,7 @@ static LRESULT CALLBACK AboutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static void ShowAbout() {
     int w = S(460), h = S(320);
     RECT pr; GetWindowRect(g_hwnd, &pr);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.8",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.9",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         pr.left + ((pr.right-pr.left)-w)/2, pr.top + ((pr.bottom-pr.top)-h)/2, w, h,
         g_hwnd, nullptr, g_inst, nullptr);
@@ -2765,7 +2775,7 @@ static void ShowAbout() {
         SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
         return c;
     };
-    mkCtl(L"STATIC", L"Dj记事本 V1.5.8", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
+    mkCtl(L"STATIC", L"Dj记事本 V1.5.9", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
     mkCtl(L"STATIC",
           L"支持代码编辑高亮、编码切换、跨标签搜索，\r\n"
           L"以及标签与全局密码保护。\r\n\r\n"
@@ -3274,7 +3284,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         bool unlocked = false;
         while (!unlocked) {
             std::wstring pw;
-            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.8",
+            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.9",
                     L"记事本已设置全局密码，请输入密码：", L"", true, false, pw)) {
                 return 0;
             }
@@ -3312,7 +3322,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
     int w = S(1100), h = S(760);
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.8",
+    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.9",
         WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, showCmd);
