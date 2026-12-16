@@ -161,6 +161,7 @@ export global I18n {
     pure callback no-connected-account() -> string;
     // New mail's From when every account only receives mail.
     pure callback no-sending-account() -> string;
+    pure callback choose-sending-account() -> string;
     // Settings' choice to start new mail from the account the mail view
     // shows (#571).
     pure callback new-mail-from-view() -> string;
@@ -307,6 +308,7 @@ export global I18n {
     new-contact-entry() => { return @tr("New address-book entry"); }
     no-connected-account() => { return @tr("No connected account"); }
     no-sending-account() => { return @tr("No account sends mail"); }
+    choose-sending-account() => { return @tr("Choose a sending account"); }
     new-mail-from-view() => { return @tr("Account you're viewing"); }
     interaction-count(count) => {
         return @tr("{n} interaction" | "{n} interactions" % count);

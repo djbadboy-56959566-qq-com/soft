@@ -13,7 +13,7 @@ import { AppIcon } from "../app-icon.slint";
 import { DefaultEmailApp } from "../default-email-app.slint";
 import { SystemNotifications } from "../system-notifications.slint";
 import { Updates } from "../updates.slint";
-import { LiteAccountSection, LiteAttachmentCard, LiteKeywordsUpdateCard, LitePushCard, LiteWebdavCard } from "../lite.slint";
+import { LiteAccountSection, LiteAttachmentCard, LiteKeywordsCard, LitePushCard, LiteUpdateCard, LiteWebdavCard } from "../lite.slint";
 import { AgentAccess } from "../agent-access.slint";
 import { AgentAccessPage } from "../components/agent-access-page.slint";
 import { AppIconPicker } from "../components/app-icon-picker.slint";
@@ -1176,7 +1176,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("message list density compact comfortable rows preview lines")
             : card == 4 ? @tr("Sidebar")
                 + " " + @tr("sidebar mailboxes show hide more if not empty starred snoozed sent scheduled archive spam junk trash drafts")
-            : card == 5 ? @tr("Inbox behavior") + " " + @tr("Unified Inbox") + " " + @tr("Group messages by date")
+            : card == 5 ? @tr("Inbox behavior") + " " + @tr("Group messages by date")
                 + " " + @tr("Conversation view") + " " + @tr("Keep messages open") + " " + @tr("Mark messages as read")
                 + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
                 + " " + @tr("mark read opened delay receipts")
@@ -1206,7 +1206,7 @@ export component SettingsDialog inherits Rectangle {
             : card == 15 ? (RendererSettings.available ? @tr("Renderer") : "")
             : card == 16 ? (root.download_directory_available ? @tr("Download location") : "")
             : card == 17 ? "" // Lite: WebDAV moved to the Storage page
-            : card == 18 ? @tr("New mail push") + " telegram wechat 推送 微信"
+            : card == 18 ? "" // Lite: push moved to the Notifications page
             : card == 19 ? @tr("Attachment auto-download") + " attachment download 附件 自动下载"
             : @tr("Keywords and updates") + " keyword update 关键词 更新 到期 续期 账单";
     }
@@ -1290,7 +1290,7 @@ export component SettingsDialog inherits Rectangle {
             : section == "Shortcuts"
             ? @tr("shortcuts keyboard keys compose search archive spam junk trash delete navigation messages reading find zoom caret tabs")
             : section == "Data"
-            ? @tr("storage data usage mail attachments files databases backup snapshot import export delete") + " webdav jianguoyun teracloud 同步 坚果云"
+            ? @tr("storage data usage mail attachments files databases backup snapshot import export delete") + " webdav jianguoyun infinicloud teracloud 同步 坚果云 备份 恢复"
             : section == "Network"
             ? @tr("network proxy socks http connect internet connection firewall tor vpn office no proxy")
             : section == "Agents"
@@ -2179,13 +2179,6 @@ export component SettingsDialog inherits Rectangle {
                                         padding-left: 20px;
                                         spacing: 7px;
                                         Text { text: @tr("Inbox behavior"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
-                                        HorizontalBox {
-                                            spacing: 8px;
-                                            Text { horizontal-stretch: 1; text: @tr("Unified Inbox"); color: root.body-text; font-size: TypeScale.body; wrap: word-wrap; }
-                                            Badge { text: @tr("DEFAULT"); tone: "accent"; }
-                                        }
-                                        Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Combines incoming messages from every connected account."); color: root.faint-text; font-size: TypeScale.secondary; wrap: word-wrap; }
-                                        Rectangle { height: 1px; background: root.border-subtle; }
                                         SettingsSwitchRow {
                                             compact: root.compact;
                                             title: @tr("Group messages by date");
@@ -2898,14 +2891,6 @@ export component SettingsDialog inherits Rectangle {
 
                                 // Lite: WebDAV sync, push, attachment
                                 // auto-download, keywords and updates.
-                                if root.general-card-shown(18) : LitePushCard {
-                                    compact: root.compact;
-                                    surface: root.surface;
-                                    border-subtle: root.border-subtle;
-                                    heading: root.heading;
-                                    body-text: root.body-text;
-                                    faint-text: root.faint-text;
-                                }
                                 if root.general-card-shown(19) : LiteAttachmentCard {
                                     compact: root.compact;
                                     surface: root.surface;
@@ -2914,7 +2899,7 @@ export component SettingsDialog inherits Rectangle {
                                     body-text: root.body-text;
                                     faint-text: root.faint-text;
                                 }
-                                if root.general-card-shown(20) : LiteKeywordsUpdateCard {
+                                if root.general-card-shown(20) : LiteKeywordsCard {
                                     compact: root.compact;
                                     surface: root.surface;
                                     border-subtle: root.border-subtle;
@@ -4532,6 +4517,18 @@ export component SettingsDialog inherits Rectangle {
                                 wrap: word-wrap;
                             }
 
+                            // Lite: WebDAV sync lives on the Storage page,
+                            // collapsible, status line always visible.
+                            LiteWebdavCard {
+                                compact: root.compact;
+                                surface: root.surface;
+                                border-subtle: root.border-subtle;
+                                heading: root.heading;
+                                body-text: root.body-text;
+                                faint-text: root.faint-text;
+                                error-color: AppTheme.destructive;
+                            }
+
                             StorageUsageCard {
                                 compact: root.compact;
                                 loading: root.storage_loading;
@@ -4545,18 +4542,6 @@ export component SettingsDialog inherits Rectangle {
                                 body-text: root.body-text;
                                 secondary-text: root.secondary-text;
                                 refresh => { root.load_storage_usage(); }
-                            }
-
-                            // Lite: WebDAV sync lives on the Storage page,
-                            // collapsible, status line always visible.
-                            LiteWebdavCard {
-                                compact: root.compact;
-                                surface: root.surface;
-                                border-subtle: root.border-subtle;
-                                heading: root.heading;
-                                body-text: root.body-text;
-                                faint-text: root.faint-text;
-                                error-color: AppTheme.destructive;
                             }
 
                             // Mail kept on this device alone.
@@ -4765,6 +4750,16 @@ export component SettingsDialog inherits Rectangle {
                                         }
                                     }
                                 }
+                            }
+                            // Lite: new-mail push under the original
+                            // notification card, on this page.
+                            LitePushCard {
+                                compact: root.compact;
+                                surface: root.surface;
+                                border-subtle: root.border-subtle;
+                                heading: root.heading;
+                                body-text: root.body-text;
+                                faint-text: root.faint-text;
                             }
                         }
                     }
@@ -5009,6 +5004,17 @@ export component SettingsDialog inherits Rectangle {
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
                                 }
+                            }
+
+                            // Lite: online update on the About page,
+                            // with the name and version.
+                            LiteUpdateCard {
+                                compact: root.compact;
+                                surface: root.surface;
+                                border-subtle: root.border-subtle;
+                                heading: root.heading;
+                                body-text: root.body-text;
+                                faint-text: root.faint-text;
                             }
 
                             if Updates.offered : Rectangle {

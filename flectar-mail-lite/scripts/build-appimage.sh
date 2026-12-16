@@ -223,7 +223,7 @@ ln -sfn flectar-mail.png "$app_dir/.DirIcon"
 mkdir -p "$(dirname "$output_path")"
 rm -f "$staged_output"
 VERSION="$app_version" APPIMAGE_EXTRACT_AND_RUN="${APPIMAGE_EXTRACT_AND_RUN:-1}" \
-  "$appimagetool" --runtime-file "$runtime" "$app_dir" "$staged_output"
+  "$appimagetool" --comp xz --runtime-file "$runtime" "$app_dir" "$staged_output"
 # The AppImage starts with appimagetool's runtime, which is an ELF executable.
 python3 "$project_dir/scripts/linux-elf.py" verify "$staged_output"
 # Renaming over an executing AppImage is atomic on Linux; the running process

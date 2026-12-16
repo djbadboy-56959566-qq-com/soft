@@ -14064,10 +14064,10 @@ msgid "Act on mail with one key, such as A to archive or S to star."
 msgstr "一个按键处理邮件，如 A 归档、S 星标。"
 
 msgid "Mark as read or unread"
-msgstr "标为已读/未读"
+msgstr "标记已读或未读"
 
 msgid "Star or remove star"
-msgstr "星标/取消星标"
+msgstr "加星标或取消星标"
 
 msgid "Mail on this device and the mail of any POP3 account are stored only here and will be deleted. Mail and events on Gmail, Outlook, and IMAP servers will not be deleted."
 msgstr "本机邮件和 POP3 账号邮件只存在这里，将被删除。Gmail、Outlook、IMAP 服务器上的邮件和日程不会删除。"
@@ -14101,3 +14101,36 @@ msgstr "打开图片"
 
 msgid "Save image"
 msgstr "保存图片"
+
+msgid "Choose a sending account"
+msgstr "请选择发件账号"
+
+msgid "WebDAV backup / sync"
+msgstr "WebDAV 备份 / 同步"
+
+msgid "Jianguoyun"
+msgstr "坚果云"
+
+msgid "Back up to WebDAV"
+msgstr "备份到 WebDAV"
+
+msgid "Restore from WebDAV"
+msgstr "从 WebDAV 恢复"
+
+msgid "Online update"
+msgstr "在线更新"
+
+msgid "Pinned keywords"
+msgstr "置顶关键词"
+
+msgid "Back up accounts and settings to your WebDAV drive and restore them on another computer or phone. Only accounts and settings are backed up, not login tokens or the WebDAV password. Jianguoyun needs an app password (web version, account, security, add app password), not the login password. Point the phone, Windows and other versions at the same place to sync; every server set up is written and the newest copy wins."
+msgstr "把账号和设置备份到你的 WebDAV 网盘，换电脑/手机时再从这里恢复。只备份账号和设置，不备份登录 token 和 WebDAV 密码。坚果云要用应用密码（坚果云网页版 → 账户信息 → 安全选项 → 添加应用密码），不是登录密码。手机版、Windows 版和其他版本指向同一处即可同步；填好的每处都会写，读最新的一份。"
+
+msgid "Every new message is pushed to Telegram and WeChat. Each account chooses in its own settings. The WeChat address can be your own service or a third-party WeChat push service."
+msgstr "新邮件都推到 Telegram 和微信，每个账号在自己的设置里选。微信地址可以填自建的，也可以填第三方出品的微信推送服务。"
+
+msgid "Downloads through an accelerator (gh-proxy, then ghfast, then direct), replaces the portable copy automatically and keeps your accounts and data."
+msgstr "走加速下载（gh-proxy → ghfast → 直连），下载好自动覆盖升级，保留账号和数据。"
+
+msgid "Test connection"
+msgstr "测试连接"

@@ -354,11 +354,16 @@ slint-build = "1.19.1"
 winresource = "0.1"
 
 [profile.release]
-opt-level = 3
-lto = "thin"
+# Lite: smallest packages. opt-level "z" + fat LTO + one codegen unit
+# + stripped symbols, no debug info. panic stays "unwind": the
+# renderer relies on catch_unwind, so panic="abort" is incompatible.
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
 panic = "unwind"
 strip = "symbols"
+debug = false
+incremental = false
 
 # Full DWARF for this renderer/protocol dependency graph consumes many GiB and
 # makes every integration-test binary expensive to link. Line tables preserve

@@ -31,6 +31,8 @@ export global LiteUi {
     in property <string> webdav-sidebar-status: @tr("WebDAV not set up");
     in property <string> webdav-sidebar-kind: "off";
     callback sync-now();
+    callback test-webdav(int);
+    callback restore-webdav();
 
     // ---- Push ----
     in-out property <string> telegram-token;
@@ -113,6 +115,7 @@ export component LiteWebdavCard inherits Rectangle {
     in property <color> faint-text;
     in property <color> error-color;
     private property <bool> expanded: false;
+    private property <int> server-index: 0;
     height: self.preferred-height;
     background: root.surface;
     border-radius: LayoutMetrics.corner-radius;
@@ -130,7 +133,7 @@ export component LiteWebdavCard inherits Rectangle {
                 spacing: 8px;
                 cross-axis-alignment: center;
                 Text {
-                    text: @tr("WebDAV sync");
+                    text: @tr("WebDAV backup / sync");
                     color: root.heading;
                     font-size: TypeScale.subtitle;
                     font-weight: 700;
@@ -158,29 +161,37 @@ export component LiteWebdavCard inherits Rectangle {
             }
         }
         if root.expanded : Text {
-            text: @tr("Accounts, settings, templates, rules, theme color, account order and colors sync encrypted. Mail itself does not sync. Every server set up is written; the newest copy wins.");
+            text: @tr("Back up accounts and settings to your WebDAV drive and restore them on another computer or phone. Only accounts and settings are backed up, not login tokens or the WebDAV password. Jianguoyun needs an app password (web version, account, security, add app password), not the login password. Point the phone, Windows and other versions at the same place to sync; every server set up is written and the newest copy wins.");
             color: root.heading;
             opacity: 0.65;
             font-size: TypeScale.caption;
             wrap: word-wrap;
         }
-        if root.expanded : WebdavServerFields {
-            label: @tr("Primary · Jianguoyun");
+        if root.expanded : SettingsSelectRow {
+            compact: root.compact;
+            title: @tr("Server");
+            description: "";
+            choices: [@tr("Jianguoyun"), "InfiniCLOUD", @tr("Custom server")];
+            selected-index: root.server-index;
+            title-color: root.body-text;
+            description-color: root.faint-text;
+            selected(index, value) => { root.server-index = index; }
+        }
+        if root.expanded && root.server-index == 0 : WebdavServerFields {
+            label: @tr("Jianguoyun");
             label-color: root.body-text;
             url <=> LiteUi.webdav-primary-url;
             user <=> LiteUi.webdav-primary-user;
             password <=> LiteUi.webdav-primary-password;
         }
-        if root.expanded : Rectangle { height: 1px; background: root.border-subtle; }
-        if root.expanded : WebdavServerFields {
-            label: @tr("Backup · TeraCloud");
+        if root.expanded && root.server-index == 1 : WebdavServerFields {
+            label: "InfiniCLOUD";
             label-color: root.body-text;
             url <=> LiteUi.webdav-backup-url;
             user <=> LiteUi.webdav-backup-user;
             password <=> LiteUi.webdav-backup-password;
         }
-        if root.expanded : Rectangle { height: 1px; background: root.border-subtle; }
-        if root.expanded : WebdavServerFields {
+        if root.expanded && root.server-index == 2 : WebdavServerFields {
             label: @tr("Custom server");
             label-color: root.body-text;
             url <=> LiteUi.webdav-custom-url;
@@ -205,20 +216,30 @@ export component LiteWebdavCard inherits Rectangle {
         if root.expanded : HorizontalLayout {
             spacing: 12px;
             Button {
-                width: max(112px, self.content-width);
+                width: max(140px, self.content-width);
                 primary: true;
-                text: LiteUi.webdav-syncing ? @tr("Syncing…") : @tr("Sync now");
+                text: LiteUi.webdav-syncing ? @tr("Syncing…") : @tr("Back up to WebDAV");
                 enabled: !LiteUi.webdav-syncing;
                 clicked => { LiteUi.sync-now(); }
             }
-            Text {
-                horizontal-stretch: 1;
-                text: LiteUi.webdav-status;
-                color: root.faint-text;
-                font-size: TypeScale.caption;
-                vertical-alignment: center;
-                wrap: word-wrap;
+            Button {
+                width: max(112px, self.content-width);
+                text: @tr("Test connection");
+                enabled: !LiteUi.webdav-syncing;
+                clicked => { LiteUi.test-webdav(root.server-index); }
             }
+            Button {
+                width: max(140px, self.content-width);
+                text: @tr("Restore from WebDAV");
+                enabled: !LiteUi.webdav-syncing;
+                clicked => { LiteUi.restore-webdav(); }
+            }
+        }
+        if root.expanded && LiteUi.webdav-status != "" : Text {
+            text: LiteUi.webdav-status;
+            color: root.faint-text;
+            font-size: TypeScale.caption;
+            wrap: word-wrap;
         }
     }
 }
@@ -227,7 +248,7 @@ export component LitePushCard inherits LiteCard {
     in property <color> body-text;
     in property <color> faint-text;
     title: @tr("New mail push");
-    description: @tr("Push new mail to Telegram and WeChat. Each account chooses in its own settings.");
+    description: @tr("Every new message is pushed to Telegram and WeChat. Each account chooses in its own settings. The WeChat address can be your own service or a third-party WeChat push service.");
     HorizontalLayout {
         spacing: 12px;
         FormField { horizontal-stretch: 1; label: @tr("Telegram Bot Token"); value <=> LiteUi.telegram-token; input-type: InputType.password; label-color: root.body-text; edited(value) => { LiteUi.save(); } }
@@ -237,15 +258,6 @@ export component LitePushCard inherits LiteCard {
         spacing: 12px;
         FormField { horizontal-stretch: 1; label: @tr("WeChat push address"); placeholder: "https://…/wxsend?token=…"; value <=> LiteUi.wechat-url; label-color: root.body-text; edited(value) => { LiteUi.save(); } }
         FormField { horizontal-stretch: 1; label: @tr("WeChat push token"); value <=> LiteUi.wechat-token; input-type: InputType.password; label-color: root.body-text; edited(value) => { LiteUi.save(); } }
-    }
-    SettingsSwitchRow {
-        compact: root.compact;
-        title: @tr("Only verification-code or keyword mail");
-        description: @tr("Other new mail is not pushed.");
-        checked <=> LiteUi.push-only-code-or-keyword;
-        title-color: root.body-text;
-        description-color: root.faint-text;
-        toggled(checked) => { LiteUi.save(); }
     }
     HorizontalLayout {
         spacing: 12px;
@@ -288,10 +300,10 @@ export component LiteAttachmentCard inherits LiteCard {
     }
 }
 
-export component LiteKeywordsUpdateCard inherits LiteCard {
+export component LiteKeywordsCard inherits LiteCard {
     in property <color> body-text;
     in property <color> faint-text;
-    title: @tr("Keywords and updates");
+    title: @tr("Pinned keywords");
     FormField {
         label: @tr("Pinned keywords (comma-separated)");
         value <=> LiteUi.keywords;
@@ -304,7 +316,13 @@ export component LiteKeywordsUpdateCard inherits LiteCard {
         font-size: TypeScale.caption;
         wrap: word-wrap;
     }
-    Rectangle { height: 1px; background: root.border-subtle; }
+}
+
+export component LiteUpdateCard inherits LiteCard {
+    in property <color> body-text;
+    in property <color> faint-text;
+    title: @tr("Online update");
+    description: @tr("Downloads through an accelerator (gh-proxy, then ghfast, then direct), replaces the portable copy automatically and keeps your accounts and data.");
     SettingsSwitchRow {
         compact: root.compact;
         title: @tr("Check for updates automatically");

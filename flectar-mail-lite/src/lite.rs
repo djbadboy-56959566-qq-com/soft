@@ -277,7 +277,7 @@ fn read_ui(app: &AppWindow) -> (LiteSettings, bool) {
         telegram_chat_id: ui.get_telegram_chat_id().trim().to_owned(),
         wechat_push_url: ui.get_wechat_url().trim().to_owned(),
         wechat_push_token: ui.get_wechat_token().trim().to_owned(),
-        push_only_code_or_keyword: ui.get_push_only_code_or_keyword(),
+        push_only_code_or_keyword: false,
         attachment_directory: ui.get_attachment_directory().trim().to_owned(),
         attachment_per_account_folder: ui.get_attachment_per_account_folder(),
         keywords: ui
@@ -344,6 +344,8 @@ pub(crate) fn register(
     });
 
     ui.on_sync_now(sync_now);
+    ui.on_test_webdav(test_webdav);
+    ui.on_restore_webdav(sync_now);
     ui.on_test_push(test_push);
     ui.on_check_update(|| check_update(true));
     ui.on_download_update(download_update);
@@ -835,6 +837,58 @@ async fn dav_write(
     }
 }
 
+/// Test one WebDAV server from the dropdown: a PROPFIND on its base
+/// address, so wrong account/password (401) and wrong address (404)
+/// read differently. The result lands in the card's status line.
+fn test_webdav(index: i32) {
+    let (core, runtime) = {
+        let lite = lock();
+        match (lite.core.clone(), lite.runtime.clone()) {
+            (Some(core), Some(runtime)) => (core, runtime),
+            _ => return,
+        }
+    };
+    set_webdav_status("正在测试连接…".into(), "WebDAV 测试中…".into(), "syncing");
+    runtime.spawn(async move {
+        let result = async {
+            let settings = core
+                .get_settings()
+                .await
+                .map_err(|error| error.to_string())?;
+            let server = match index {
+                1 => &settings.lite.webdav_backup,
+                2 => &settings.lite.webdav_custom,
+                _ => &settings.lite.webdav_primary,
+            };
+            if server.url.trim().is_empty() {
+                return Err("先填服务器地址".to_string());
+            }
+            let client = http_client()?;
+            let propfind = reqwest::Method::from_bytes(b"PROPFIND").expect("PROPFIND is a method");
+            let response = client
+                .request(propfind, server.url.trim())
+                .header(reqwest::header::AUTHORIZATION, basic_auth(server))
+                .header("Depth", "0")
+                .send()
+                .await
+                .map_err(|error| format!("连接失败：{error}"))?;
+            match response.status().as_u16() {
+                200 | 207 => Ok("连接成功，服务器通，账号密码正确".to_string()),
+                401 | 403 => Err("账号或应用密码不对".to_string()),
+                404 => Err("地址不对，服务器上没有这个路径".to_string()),
+                code => Err(format!("服务器返回 {code}")),
+            }
+        }
+        .await;
+        match result {
+            Ok(message) => set_webdav_status(message, "WebDAV 连接正常".into(), "ok"),
+            Err(message) => {
+                set_webdav_status(message.clone(), format!("WebDAV {message}"), "error")
+            }
+        }
+    });
+}
+
 /// One sync round, as the poll, the startup pull, a settings save and
 /// the Sync now button all ask for. Concurrent asks collapse.
 fn sync_now() {
@@ -1108,7 +1162,9 @@ async fn handle_new_thread(core: &Core, account_id: i64, thread_id: i64) {
         verification_code: code,
         keyword,
     };
-    let only = settings.lite.push_only_code_or_keyword;
+    // Lite: every new message is pushed; the old only-code-or-
+    // keyword filter and its switch are gone.
+    let only = false;
     if lite_core::should_push(account_switches.push_telegram, only, &mail)
         && settings.lite.telegram_configured()
     {
@@ -1480,18 +1536,30 @@ async fn download_and_stage(release: &ReleaseInfo) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let folder = exe.parent().ok_or("找不到程序所在目录")?.to_path_buf();
     let client = http_client()?;
-    let response = client
-        .get(&release.asset_url)
-        .send()
-        .await
-        .map_err(|error| error.without_url().to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("下载服务器返回 {}", response.status()));
+    // Lite: accelerated mirrors first, direct GitHub last.
+    let mut bytes = None;
+    let mut last_error = String::new();
+    for url in [
+        format!("https://gh-proxy.com/{}", release.asset_url),
+        format!("https://ghfast.top/{}", release.asset_url),
+        release.asset_url.clone(),
+    ] {
+        match client.get(&url).send().await {
+            Ok(response) if response.status().is_success() => match response.bytes().await {
+                Ok(body) if body.len() > 1024 * 1024 => {
+                    bytes = Some(body);
+                    break;
+                }
+                Ok(_) => last_error = "下载到的文件太小".into(),
+                Err(error) => last_error = error.without_url().to_string(),
+            },
+            Ok(response) => {
+                last_error = format!("下载服务器返回 {}", response.status());
+            }
+            Err(error) => last_error = error.without_url().to_string(),
+        }
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| error.without_url().to_string())?;
+    let bytes = bytes.ok_or(last_error)?;
     let zip_path = folder.join("flectar-mail-lite-update.zip");
     std::fs::write(&zip_path, &bytes).map_err(|error| format!("写下载文件失败：{error}"))?;
 

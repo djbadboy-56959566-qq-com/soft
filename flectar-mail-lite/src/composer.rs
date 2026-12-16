@@ -973,7 +973,12 @@ impl Composers {
             return None;
         }
         let session = self.start(app)?;
+        // Lite: a new message starts with no sending account chosen;
+        // the user picks one (receive-only accounts never appear).
         if let Some(host) = session.host() {
+            host.ui().set_account_id(-1);
+            host.ui()
+                .set_from_label(app.global::<crate::I18n>().invoke_choose_sending_account());
             host.ui().set_to(to.into());
         }
         session.show("new", None);
@@ -992,6 +997,11 @@ impl Composers {
         }
         let host = new_window(app)?;
         let session = self.start_session(app, host)?;
+        if let Some(host) = session.host() {
+            host.ui().set_account_id(-1);
+            host.ui()
+                .set_from_label(app.global::<crate::I18n>().invoke_choose_sending_account());
+        }
         session.show("new", None);
         Some(session)
     }
@@ -4770,7 +4780,8 @@ impl ComposeSession {
         names.extend(signatures.iter().map(|s| SharedString::from(&s.name)));
         preferences.set_composer_signature_names(ModelRc::new(VecModel::from(names)));
         *self.signatures.borrow_mut() = signatures.clone();
-        self.signature_separator.set(config.settings.signature_separator);
+        self.signature_separator
+            .set(config.settings.signature_separator);
         preferences.set_composer_security(
             account_mail_preferences::security_state(&config.settings.security).into(),
         );
