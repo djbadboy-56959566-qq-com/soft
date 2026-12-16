@@ -327,6 +327,9 @@ jobs:
           - name: Apple silicon
             runner: macos-15
             architecture: arm64
+          - name: Intel
+            runner: macos-15-intel
+            architecture: x64
     runs-on: ${{ matrix.runner }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.0"
