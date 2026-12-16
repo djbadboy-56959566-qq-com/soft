@@ -125,5 +125,12 @@
 - release profile：opt-level="z"、lto="fat"、codegen-units=1、strip="symbols"、debug=false、incremental=false。
 - panic 保持 unwind：渲染器多处 catch_unwind，panic="abort" 不兼容，不采用（评估结论）。
 - 已砍模块不进包：GPU/AI/日历等入口已藏且不编默认 feature；PDF 预览已砍，Windows 包不再带 pdfium.dll（workflow 去 staging 与 PDF 预览测试步）。
-- 压缩最高：Windows ZIP CompressionLevel Optimal、Linux AppImage --comp xz；macOS/Android/iOS 按各自打包工具默认（签名后不可再压）。
+- 压缩最高：Windows ZIP CompressionLevel Optimal、Linux AppImage --comp zstd（appimagetool 的 mksquashfs 只支持 zstd，xz 实测失败）；macOS/Android/iOS 按各自打包工具默认（签名后不可再压）。
 - 不砍功能、不破坏签名/安装/在线更新覆盖；逐包报优化前后 MiB 与实际采用项，说明编译时间与体积权衡（fat LTO+z 编译更久、链接内存更高，靠 CI swap 与缓存）。
+
+## 2026-12-17 八包发布结果（逐页改动+体积最小化）
+- 8 包已发布 soft Release flectar-mail-lite-v0.1.0-beta.1，只留最新 Lite 版，旧 Windows 单包已被 8 包替换。
+- 体积（优化前→后 MiB）：Win x64 59.95→37.10、Win arm64 54.97→35.36、mac arm64 48.96→33.78、mac x64 53.58→36.44、Linux x64 52.97→38.17、Linux arm64 50.57→37.17、Android 52.64→39.09、iOS 48.66→34.39。采用项：桌面/Android opt-level=z+fat LTO+codegen-units=1+strip+debug=false，iOS 去调试信息，Windows ZIP 最高压缩且不带 pdfium.dll，Linux AppImage zstd 压缩；panic 保持 unwind（catch_unwind 不兼容 abort）。代价：编译明显变久（mac/iOS 单包 2-3 小时级），换体积约减三成。
+- 构建 run：Win/mac x64 49805212567、Linux 49824451233、Android 49839524500、iOS 49876610848、mac arm64 49908240732；发布 upload run 49936093126。mac arm64 排队多次被取消，最终单独跑成。
+- 签名：Android 自有密钥签名+验签+模拟器 JNI 测试过；Windows 未签名；macOS ad-hoc 未公证；Linux 未签名； iOS 未签名侧载。
+- 未实测（需实机）：WebDAV 备份/测试/恢复与同步、TG/微信真实推送、附件自动下载、在线更新加速下载与覆盖替换、拖动/收缩/右键翻译手感、opt-z 运行流畅度。
