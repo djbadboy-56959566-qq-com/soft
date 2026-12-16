@@ -85,3 +85,8 @@
 - 发布：删旧 Release+标签重建，只留最新 Lite 版；资产经 upload workflow run 49759624130 上传（本机直传 uploads.github.com 401，凭据未注册该 host，沿用既有 upload workflow）。Release flectar-mail-lite-v0.1.0-beta.1 只有 Windows x64 ZIP 62,818,244 B（59.91 MiB，上版 59.25），下载链接 HEAD 200 且 Content-Length 一致。未签名，SmartScreen 仍要运行。
 - 说明 plain language：用法+逐项新增/修复（右键翻译、账号收缩、添加账号入口、侧边栏拖动、同厂商色系、翻译下拉、WebDAV 同步、TG/微信推送、每账号代理、附件自动下载、在线更新），写明只有 Windows 包、WebDAV/TG/微信需填自己凭据；无构建信息/哈希。
 - 未实测（需用户实机）：真实坚果云/TeraCloud WebDAV 同步、真实 TG/微信推送、真实新邮件附件自动落盘、在线更新一键替换/回滚、侧边栏拖动/收缩等交互手感。后台模块仍只藏入口未深删、后台同步是否真停未证。
+
+## 第五棒（2026-12-16 晚，用户批准样图）
+- 7 项：同厂商同色+深浅渐变核对（手动改色优先）；分组 C/B/A 列表残留彻底隐藏；全中文化（153 条缺译补+15 条 fuzzy 错译修）；窗口标题 Flectar Mail Lite 0.1.0-beta.1、标签「邮箱地址 · 文件夹名」；设置-账户小卡网格一排 3 个同厂商排一起（点卡展开设置、拖柄排序）；国内预设 6 框等宽；WebDAV 挪设置-常规顶部。
+- 编译：soft run 49773638105 成功，总约 55 分钟，rust-cache 全命中（814MB）但主 crate 重编 51 分 35 秒；包 59.95 MiB（62,862,921 B），upload run 49783907457 替换资产，Release 只留 Windows ZIP。源码 soft fe342ba3、mail lite 6d9d1246。
+- 未实测：小卡网格/拖动/标签/中文/WebDAV 位置待用户实机；真实 WebDAV/TG/微信/附件落盘/在线更新替换仍待凭据实机。
