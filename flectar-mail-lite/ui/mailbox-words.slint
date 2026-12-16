@@ -61,6 +61,6 @@ export global MailboxWords {
             if mailbox.role == MailboxRole.drafts { return @tr("Unified Drafts"); }
         }
         let name = MailboxWords.name(mailbox.role);
-        return mailbox.account == "" ? name : mailbox.account + " / " + name;
+        return mailbox.account == "" ? name : mailbox.account + " · " + name;
     }
 }

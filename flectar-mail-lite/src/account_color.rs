@@ -14,7 +14,7 @@ use std::collections::HashMap;
 /// "generic"); the address's domain decides the rest, so a domestic
 /// preset account colors by its domain and a custom domain forms a
 /// family of its own.
-fn family(email: &str, provider: &str) -> (String, (u8, u8, u8)) {
+pub(crate) fn family(email: &str, provider: &str) -> (String, (u8, u8, u8)) {
     let domain = email
         .rsplit_once('@')
         .map(|(_, domain)| domain.trim().to_ascii_lowercase())

@@ -78,6 +78,21 @@ export struct AccountStatus {
     resume_at: string,
 }
 
+// Lite: one small account card in Settings-Accounts, three to a row,
+// accounts of one provider together. `family` is the provider key
+// (qq, gmail, outlook, ... or domain:<domain>); `family_label` names a
+// custom domain, the known families are named in the interface language.
+export struct AccountGridRow {
+    id: int,
+    drag_key: string,
+    email: string,
+    initials: string,
+    family: string,
+    family_label: string,
+    color: color,
+    receive_only: bool,
+}
+
 // The mailboxes Flectar Mail names itself, in the interface's language: the
 // standard ones every account has, the two halves of a split inbox, snoozed
 // and scheduled mail, and the automatic categories (marketing to pitch).

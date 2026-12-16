@@ -22,7 +22,7 @@ import { MailAdvancedFields, MailPorts, MailSecurityFields } from "../components
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
 import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
-import { AccountProblem, AccountRow, CalendarConnectionRow, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
+import { AccountGridRow, AccountProblem, AccountRow, CalendarConnectionRow, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
 import { AccountCalendars } from "../components/account-calendars.slint";
 import { InviteDeviceDialog, JoinDeviceDialog, RecoveryWordsDialog, RedeemCodeDialog, SyncSettingsPage, SyncUi } from "../device-sync.slint";
 import { AccountStatusText } from "../components/account-status.slint";
@@ -513,6 +513,8 @@ component SyncServiceCard inherits Rectangle {
 export component SettingsDialog inherits Rectangle {
     in property <bool> compact: false;
     in property <[AccountRow]> connected_accounts: [];
+    // Lite: the small account cards, provider-grouped, three to a row.
+    in property <[AccountGridRow]> account_grid: [];
     in property <[MailProfileRow]> mail_profiles: [];
     // The profile editor's account checklist, from `prepare_profile_members`.
     in property <[ProfileMemberRow]> profile_members: [];
@@ -568,6 +570,20 @@ export component SettingsDialog inherits Rectangle {
     // or Automatic replies. Cards are built again when the accounts change,
     // so it's kept here, and a card opens on General.
     private property <int> account-tab: 0;
+    // Lite: what a small account card calls its provider.
+    pure function family-label(cell: AccountGridRow) -> string {
+        return cell.family == "qq" ? @tr("QQ Mail")
+            : cell.family == "163" ? @tr("163 Mail")
+            : cell.family == "126" ? @tr("126 Mail")
+            : cell.family == "sina" ? @tr("Sina Mail")
+            : cell.family == "2925" ? @tr("2925 Mail")
+            : cell.family == "gmail" ? "Gmail"
+            : cell.family == "outlook" ? "Outlook / Hotmail"
+            : cell.family == "yahoo" ? "Yahoo"
+            : cell.family == "icloud" ? "iCloud"
+            : cell.family == "proton" ? "Proton"
+            : cell.family_label;
+    }
     changed open-account => { root.account-tab = 0; }
     // The tab of the General page that shows. The app keeps it while
     // Settings is closed, so Settings opens on the tab last seen.
@@ -1878,6 +1894,18 @@ export component SettingsDialog inherits Rectangle {
                             SettingsPageTitle { label: @tr("General"); title-color: root.title-color; }
                             Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Manage appearance, privacy, and synchronization."); color: root.secondary-text; font-size: TypeScale.secondary; wrap: word-wrap; }
 
+                            // Lite: WebDAV sync heads the General page, where
+                            // it is found at once, not buried in System.
+                            if root.general-card-shown(17) : LiteWebdavCard {
+                                compact: root.compact;
+                                surface: root.surface;
+                                border-subtle: root.border-subtle;
+                                heading: root.heading;
+                                body-text: root.body-text;
+                                faint-text: root.faint-text;
+                                error-color: AppTheme.destructive;
+                            }
+
                             // The page's settings in four tabs, one shown at a time. A
                             // search lists what it found on all of them instead.
                             if root.settings-search-query == "" : HorizontalLayout {
@@ -2881,15 +2909,6 @@ export component SettingsDialog inherits Rectangle {
 
                                 // Lite: WebDAV sync, push, attachment
                                 // auto-download, keywords and updates.
-                                if root.general-card-shown(17) : LiteWebdavCard {
-                                    compact: root.compact;
-                                    surface: root.surface;
-                                    border-subtle: root.border-subtle;
-                                    heading: root.heading;
-                                    body-text: root.body-text;
-                                    faint-text: root.faint-text;
-                                    error-color: AppTheme.destructive;
-                                }
                                 if root.general-card-shown(18) : LitePushCard {
                                     compact: root.compact;
                                     surface: root.surface;
@@ -3440,6 +3459,102 @@ export component SettingsDialog inherits Rectangle {
                                 text-color: root.secondary-text;
                                 font-size: TypeScale.secondary;
                             }
+                            // Lite: accounts as small cards, three to a row,
+                            // one provider's accounts together (the model
+                            // arrives provider-grouped). A card opens that
+                            // account's settings below; its grip drags to
+                            // reorder, as the full card's did.
+                            if root.account_grid.length > 0 : Rectangle {
+                                private property <int> cols: root.compact ? 2 : 3;
+                                private property <length> cell-w: (self.width - (self.cols - 1) * 10px) / self.cols;
+                                height: ((root.account_grid.length + self.cols - 1) / self.cols) * 102px - 10px;
+                                for cell[cell-index] in root.account_grid : DropArea {
+                                    x: mod(cell-index, parent.cols) * (parent.cell-w + 10px);
+                                    y: floor(cell-index / parent.cols) * 102px;
+                                    width: parent.cell-w;
+                                    height: 92px;
+                                    can-drop(event) => root.read_account_transfer(event.data) != "" ? DragAction.move : DragAction.none;
+                                    dropped(event) => {
+                                        let source = root.read_account_transfer(event.data);
+                                        if source == "" {
+                                            return DragAction.none;
+                                        }
+                                        root.reorder_account(source, cell.id, event.position.x > self.width / 2);
+                                        return DragAction.move;
+                                    }
+                                    Rectangle {
+                                        background: parent.has-drag || root.open-account == cell.id ? root.accent-soft : root.surface;
+                                        border-radius: LayoutMetrics.container-radius;
+                                        border-width: parent.has-drag || root.open-account == cell.id ? 2px : 1px;
+                                        border-color: parent.has-drag || root.open-account == cell.id ? root.accent : root.border-subtle;
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.open-account = root.open-account == cell.id ? -1 : cell.id;
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            padding: 12px;
+                                            spacing: 4px;
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                cross-axis-alignment: center;
+                                                Rectangle {
+                                                    width: 30px;
+                                                    height: 30px;
+                                                    border-radius: 15px;
+                                                    background: cell.color;
+                                                    Text {
+                                                        text: cell.initials;
+                                                        color: #ffffff;
+                                                        font-size: TypeScale.secondary;
+                                                        font-weight: 700;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                                Text {
+                                                    horizontal-stretch: 1;
+                                                    text: root.family-label(cell);
+                                                    color: root.heading;
+                                                    font-size: TypeScale.body;
+                                                    font-weight: 700;
+                                                    overflow: elide;
+                                                    vertical-alignment: center;
+                                                }
+                                                if cell.receive_only : Text {
+                                                    text: @tr("Receive only");
+                                                    color: root.faint-text;
+                                                    font-size: TypeScale.caption;
+                                                    vertical-alignment: center;
+                                                }
+                                                if !root.compact : DragArea {
+                                                    width: 16px;
+                                                    height: 28px;
+                                                    data: root.make_account_transfer(cell.drag_key);
+                                                    allow-move: true;
+                                                    Image {
+                                                        x: 0px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        width: 16px;
+                                                        height: 16px;
+                                                        source: @image-url("../icons/lucide/outline/grip-vertical.svg");
+                                                        colorize: root.muted-text;
+                                                        image-fit: contain;
+                                                        accessible-role: none;
+                                                    }
+                                                }
+                                            }
+                                            Text {
+                                                text: cell.email;
+                                                color: root.secondary-text;
+                                                font-size: TypeScale.caption;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             Rectangle {
                                 visible: false; // Lite C1: profiles cut
                                 height: profiles-toggle.y + profiles-toggle.height + (root.compact ? 18px : 16px);
@@ -3507,7 +3622,7 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
                             }
-                            if root.mail_profiles.length == 0 : Rectangle {
+                            if false && root.mail_profiles.length == 0 : Rectangle { // Lite C1: profiles cut
                                 height: max(58px, no-profiles-text.preferred-height + 20px);
                                 background: root.surface-raised;
                                 border-radius: LayoutMetrics.container-radius;
@@ -3522,7 +3637,7 @@ export component SettingsDialog inherits Rectangle {
                                     vertical-alignment: center;
                                 }
                             }
-                            for profile in root.mail_profiles : Rectangle {
+                            for profile in root.mail_profiles : Rectangle { visible: false; // Lite C1: profiles cut
                                 height: max(66px, profile-count.y + profile-count.height + 14px);
                                 background: root.surface;
                                 border-radius: LayoutMetrics.container-radius;
@@ -3770,6 +3885,10 @@ export component SettingsDialog inherits Rectangle {
                                 private property <length> tabs-end: account-tabs.y + account-tabs.height;
                                 private property <length> expanded-height: (root.account-tab == 0 ? lite-section.y + lite-section.height : mail-settings.y + mail-settings.height)
                                     + (root.compact ? 18px : 16px);
+                                // Lite: the small cards above are the account
+                                // list; a full card shows only while its
+                                // account is open (or the only account).
+                                visible: self.expanded;
                                 height: self.expanded ? self.expanded-height : self.collapsed-height;
                                 animate height { duration: 230ms; easing: spring(0); enabled: MotionSettings.movement; }
                                 can-drop(event) => root.read_account_transfer(event.data) != "" ? DragAction.move : DragAction.none;

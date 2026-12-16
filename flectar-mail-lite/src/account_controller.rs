@@ -602,6 +602,50 @@ pub(super) fn apply_connected_accounts(
             })
         })
         .collect::<Vec<_>>();
+    // Lite: the Settings-Accounts small cards, three to a row with one
+    // provider's accounts together: families in the order their first
+    // account appears, accounts within a family in account order. A
+    // family short of a full row is followed straight by the next
+    // family's cards, so no cell is left empty.
+    let mut family_order: Vec<String> = Vec::new();
+    let mut grid: Vec<(usize, usize, AccountGridRow)> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let (family, _) = crate::account_color::family(&row.email, &row.provider);
+            let rank = match family_order.iter().position(|key| *key == family) {
+                Some(rank) => rank,
+                None => {
+                    family_order.push(family.clone());
+                    family_order.len() - 1
+                }
+            };
+            let family_label = family
+                .strip_prefix("domain:")
+                .unwrap_or_default()
+                .to_owned();
+            (
+                rank,
+                index,
+                AccountGridRow {
+                    id: row.id,
+                    drag_key: row.drag_key.clone(),
+                    email: row.email.clone(),
+                    initials: row.initials.clone(),
+                    family: family.into(),
+                    family_label: family_label.into(),
+                    color: row.profile_color,
+                    receive_only: row.receive_only,
+                },
+            )
+        })
+        .collect();
+    grid.sort_by_key(|(rank, index, _)| (*rank, *index));
+    app.set_account_grid(ModelRc::new(VecModel::from(
+        grid.into_iter()
+            .map(|(_, _, cell)| cell)
+            .collect::<Vec<_>>(),
+    )));
     apply_connected_account_rows(app, rows);
     app.set_has_device_mail(
         has_local_mail

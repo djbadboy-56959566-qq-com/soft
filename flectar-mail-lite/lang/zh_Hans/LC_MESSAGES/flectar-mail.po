@@ -768,10 +768,8 @@ msgid "No account sends mail"
 msgstr "没有账户可以发送邮件"
 
 #: ui/app.slint:281
-#, fuzzy
-#| msgid "Account order saved."
 msgid "Account you're viewing"
-msgstr "账户顺序已保存。"
+msgstr "正在看的账号"
 
 #: ui/app.slint:283
 msgid "{n} interaction"
@@ -945,16 +943,12 @@ msgid "Could not save the cleanup preference: {}"
 msgstr "无法保存清理偏好设置：{}"
 
 #: ui/app.slint:366
-#, fuzzy
-#| msgid "Allow Flectar Mail to change Gmail settings in your browser."
 msgid "Allow Flectar Mail to change Outlook settings in your browser."
-msgstr "在浏览器中允许 Flectar Mail 更改 Gmail 设置。"
+msgstr "在浏览器中允许 Flectar Mail 更改 Outlook 设置。"
 
 #: ui/app.slint:367
-#, fuzzy
-#| msgid "Could not run the rule: {}"
 msgid "Could not run the rules on the server: {}"
-msgstr "无法执行规则：{}"
+msgstr "无法在服务器上执行规则：{}"
 
 #: ui/app.slint:368
 msgid "Notification preferences are active for this session."
@@ -1188,10 +1182,8 @@ msgid "Writing window preference saved."
 msgstr "撰写窗口偏好设置已保存。"
 
 #: ui/app.slint:421
-#, fuzzy
-#| msgid "Message list preference saved."
 msgid "New message preference saved."
-msgstr "邮件列表偏好设置已保存。"
+msgstr "新邮件偏好已保存。"
 
 #: ui/app.slint:422
 msgid "Could not save notifications: {}"
@@ -1214,10 +1206,8 @@ msgid "Could not save the writing window preference: {}"
 msgstr "无法保存撰写窗口偏好设置：{}"
 
 #: ui/app.slint:427
-#, fuzzy
-#| msgid "Could not save the undo send preference: {}"
 msgid "Could not save the new message preference: {}"
-msgstr "无法保存撤回发送偏好设置：{}"
+msgstr "无法保存新邮件偏好：{}"
 
 #: ui/app.slint:428
 msgid "Could not save the signature: {}"
@@ -6295,54 +6285,24 @@ msgstr ""
 "则。"
 
 #: ui/components/rule-editor.slint:482
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't tell attachments the "
-#| "way Flectar Mail does."
-msgid ""
-"Runs while Flectar Mail is open, as the server doesn't compare text the way "
-"Flectar Mail does."
-msgstr ""
-"需在 Flectar Mail 打开时运行，因为服务器无法像 Flectar Mail 那样识别附件。"
+msgid "Runs while Flectar Mail is open, as the server doesn't compare text the way Flectar Mail does."
+msgstr "需在 Flectar Mail 打开时运行，因为服务器比较文本的方式与 Flectar Mail 不同。"
 
 #: ui/components/rule-editor.slint:483
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't file mail into one "
-#| "of its folders."
-msgid ""
-"Runs while Flectar Mail is open, as the server only compares whole addresses "
-"in From, or in To or Cc."
-msgstr "需在 Flectar Mail 打开时运行，因为服务器无法将邮件归入其文件夹。"
+msgid "Runs while Flectar Mail is open, as the server only compares whole addresses in From, or in To or Cc."
+msgstr "需在 Flectar Mail 打开时运行，因为服务器只比较发件人、收件人或抄送的完整地址。"
 
 #: ui/components/rule-editor.slint:484
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't tell attachments the "
-#| "way Flectar Mail does."
-msgid ""
-"Runs while Flectar Mail is open, as the server can't combine its conditions "
-"the way Flectar Mail does."
-msgstr ""
-"需在 Flectar Mail 打开时运行，因为服务器无法像 Flectar Mail 那样识别附件。"
+msgid "Runs while Flectar Mail is open, as the server can't combine its conditions the way Flectar Mail does."
+msgstr "需在 Flectar Mail 打开时运行，因为服务器无法像 Flectar Mail 那样组合条件。"
 
 #: ui/components/rule-editor.slint:485
-#, fuzzy
-#| msgid "Runs while Flectar Mail is open, as the server can't do all it asks."
-msgid ""
-"Runs while Flectar Mail is open, as the server measures message size another "
-"way."
-msgstr "需在 Flectar Mail 打开时运行，因为服务器无法完成其全部要求。"
+msgid "Runs while Flectar Mail is open, as the server measures message size another way."
+msgstr "需在 Flectar Mail 打开时运行，因为服务器计算邮件大小的方式不同。"
 
 #: ui/components/rule-editor.slint:486
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't file mail into one "
-#| "of its folders."
-msgid ""
-"Runs while Flectar Mail is open, as the server would run it even after a "
-"rule above it files mail away or stops the rules."
-msgstr "需在 Flectar Mail 打开时运行，因为服务器无法将邮件归入其文件夹。"
+msgid "Runs while Flectar Mail is open, as the server would run it even after a rule above it files mail away or stops the rules."
+msgstr "需在 Flectar Mail 打开时运行，因为即使上面的规则已归档邮件或停止规则，服务器仍会执行它。"
 
 #: ui/components/rule-editor.slint:487
 msgid "Runs while Flectar Mail is open."
@@ -9557,17 +9517,12 @@ msgid "Writing"
 msgstr "撰写"
 
 #: ui/dialogs/settings-dialog.slint:1955
-#, fuzzy
-#| msgid "{n} new message"
-#| msgid_plural "{n} new messages"
 msgid "Send new messages from"
-msgstr "{n} 条新邮件"
+msgstr "新建邮件默认发件账号"
 
 #: ui/dialogs/settings-dialog.slint:1956
-#, fuzzy
-#| msgid "Replies and forwards to plain-text messages start as plain text."
 msgid "Replies and forwards still go from the address the message reached."
-msgstr "对纯文本邮件的回复和转发默认以纯文本开始。"
+msgstr "回复和转发仍从收到邮件的那个地址发出。"
 
 #: ui/dialogs/settings-dialog.slint:1970
 msgid ""
@@ -9956,26 +9911,12 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:2703
-#, fuzzy
-#| msgid ""
-#| "The script Flectar Mail keeps on the server for {} was changed elsewhere, "
-#| "so the rules here run while Flectar Mail is open."
-msgid ""
-"The rules Flectar Mail put on the server for {} were changed elsewhere, so "
-"the rules here run while Flectar Mail is open."
-msgstr ""
-"Flectar Mail 保存在 {} 服务器上的脚本已在其他地方被更改，因此此处的规则需在 "
-"Flectar Mail 打开时运行。"
+msgid "The rules Flectar Mail put on the server for {} were changed elsewhere, so the rules here run while Flectar Mail is open."
+msgstr "Flectar Mail 放在 {} 服务器上的规则已在其他地方被更改，因此此处的规则需在 Flectar Mail 打开时运行。"
 
 #: ui/dialogs/settings-dialog.slint:2704
-#, fuzzy
-#| msgid ""
-#| "The script Flectar Mail keeps on the server for {} was changed elsewhere, "
-#| "so the rules here run while Flectar Mail is open."
 msgid "The rules Flectar Mail put on the server for {} were changed elsewhere."
-msgstr ""
-"Flectar Mail 保存在 {} 服务器上的脚本已在其他地方被更改，因此此处的规则需在 "
-"Flectar Mail 打开时运行。"
+msgstr "Flectar Mail 放在 {} 服务器上的规则已在其他地方被更改。"
 
 #: ui/dialogs/settings-dialog.slint:2705
 msgid ""
@@ -10012,10 +9953,8 @@ msgid "Replace the changes"
 msgstr "替换这些更改"
 
 #: ui/dialogs/settings-dialog.slint:2726
-#, fuzzy
-#| msgid "Yellow"
 msgid "Allow"
-msgstr "黄色"
+msgstr "允许"
 
 #: ui/dialogs/settings-dialog.slint:2760
 msgid "No rules yet. New mail stays where it arrives."
@@ -13703,3 +13642,462 @@ msgstr "代理用户名"
 
 msgid "Proxy password"
 msgstr "代理密码"
+
+msgid "Event reminders"
+msgstr "日程提醒"
+
+msgid "Event reminders without sound"
+msgstr "日程提醒（无声音）"
+
+msgid "Link preference saved."
+msgstr "链接偏好已保存。"
+
+msgid "Shortcut preference saved."
+msgstr "快捷键偏好已保存。"
+
+msgid "Could not save the link preference: {}"
+msgstr "无法保存链接偏好：{}"
+
+msgid "Could not save the shortcut preference: {}"
+msgstr "无法保存快捷键偏好：{}"
+
+msgid "Could not save the sidebar: {}"
+msgstr "无法保存侧边栏：{}"
+
+msgid "First day of week updated for this session."
+msgstr "每周第一天已更新（本次会话）。"
+
+msgid "First day of week saved."
+msgstr "每周第一天已保存。"
+
+msgid "Could not save first day of week: {}"
+msgstr "无法保存每周第一天：{}"
+
+msgid "Tray icon updated for this session."
+msgstr "托盘图标已更新（本次会话）。"
+
+msgid "Startup changes require local mail data."
+msgstr "更改启动设置需要本地邮件数据。"
+
+msgid "Flectar Mail will show its icon in the system tray."
+msgstr "Flectar Mail 将在系统托盘显示图标。"
+
+msgid "Flectar Mail will no longer show its icon in the system tray."
+msgstr "Flectar Mail 将不再在系统托盘显示图标。"
+
+msgid "Could not save tray icon preference: {}"
+msgstr "无法保存托盘图标偏好：{}"
+
+msgid "Flectar Mail will start in the system tray when you sign in."
+msgstr "登录时 Flectar Mail 将在系统托盘启动。"
+
+msgid "Flectar Mail will start in the background when you sign in."
+msgstr "登录时 Flectar Mail 将在后台启动。"
+
+msgid "Flectar Mail will open its window when you sign in."
+msgstr "登录时 Flectar Mail 将打开窗口。"
+
+msgid "Enter the shared mailbox's email address."
+msgstr "请输入共享邮箱的地址。"
+
+msgid "Only work or school Outlook accounts open shared mailboxes."
+msgstr "只有工作或学校 Outlook 账号能打开共享邮箱。"
+
+msgid "That's this account's own address. Enter the shared mailbox's."
+msgstr "这是本账号自己的地址，请输入共享邮箱地址。"
+
+msgid "{} is added already."
+msgstr "{} 已经添加过了。"
+
+msgid "{} is already an account on this device. Remove it first to add it as a shared mailbox."
+msgstr "{} 已是本机账号。先移除它，才能作为共享邮箱添加。"
+
+msgid "{} needs to sign in again first. Choose Reconnect on its card, then add the mailbox."
+msgstr "{} 需要先重新登录。在它的卡片上选「重新连接」，再添加该邮箱。"
+
+msgid "Microsoft signed in {} but didn't open {}. Check that it's the mailbox's main address, not an alias, and that this account has Full Access to it."
+msgstr "Microsoft 已登录 {}，但没能打开 {}。请确认这是邮箱主地址（不是别名），且本账号对它有完全访问权限。"
+
+msgid "Microsoft refused to open {}. Check the address, and that this account has Full Access to it."
+msgstr "Microsoft 拒绝打开 {}。请检查地址，并确认本账号对它有完全访问权限。"
+
+msgid "Could not add the shared mailbox: {}"
+msgstr "无法添加共享邮箱：{}"
+
+msgid "Choose a calendar before saving."
+msgstr "保存前先选一个日历。"
+
+msgid "“{}” is not an email address."
+msgstr "“{}”不是邮箱地址。"
+
+msgid "Save or close the event you're editing first."
+msgstr "先保存或关闭正在编辑的日程。"
+
+msgid "The email isn't on this device. It may have been deleted."
+msgstr "这封邮件不在本机，可能已被删除。"
+
+msgid "Could not load the event's reminders: {}"
+msgstr "无法加载日程提醒：{}"
+
+msgid "Could not change the event's reminders: {}"
+msgstr "无法更改日程提醒：{}"
+
+msgid "Add an event title."
+msgstr "请填写日程标题。"
+
+msgid "This event changed since you opened it. Open it again to edit it."
+msgstr "这个日程在你打开后已被修改，重新打开再编辑。"
+
+msgid "Could not load event details: {}"
+msgstr "无法加载日程详情：{}"
+
+msgid "Event saved on this device only. It will not sync to a calendar server."
+msgstr "日程只保存在本机，不会同步到日历服务器。"
+
+msgid "Event saved. Changes are queued for its calendar server."
+msgstr "日程已保存，更改已排队同步到日历服务器。"
+
+msgid "A scheduled message stays where it is until it's sent. Cancel send to move it."
+msgstr "定时邮件在发出前留在原处。取消发送后才能移动。"
+
+msgid "A message that is being sent can't be moved."
+msgstr "正在发送的邮件不能移动。"
+
+msgid "A message that is being sent can't be deleted."
+msgstr "正在发送的邮件不能删除。"
+
+msgid "Flectar Mail can't set a shared mailbox's automatic replies. In Outlook on the web, open the mailbox with Open another mailbox, then set them in its settings."
+msgstr "Flectar Mail 不能设置共享邮箱的自动回复。请在 Outlook 网页版用「打开其他邮箱」打开它，再在它的设置里设置。"
+
+msgid "Gmail can’t sign in with Google in this copy of the app. Add it with a Google app password instead."
+msgstr "这个版本的 Gmail 不能用 Google 登录，请改用 Google 应用专用密码添加。"
+
+msgid "Move to Trash?"
+msgstr "移到回收站？"
+
+msgid "This message is scheduled to send. Moving it to Trash cancels the send."
+msgstr "这封邮件已定时发送，移到回收站会取消发送。"
+
+msgid "This conversation has a scheduled message. Moving it to Trash cancels the send."
+msgstr "这个会话里有定时邮件，移到回收站会取消发送。"
+
+msgid "The selected mail has a scheduled message. Moving it to Trash cancels the send."
+msgstr "所选邮件里有定时邮件，移到回收站会取消发送。"
+
+msgid "Undo brings the mail back, but the send stays cancelled."
+msgstr "撤销能把邮件拿回来，但发送仍然取消。"
+
+msgid "Move to Trash"
+msgstr "移到回收站"
+
+msgid "You get a recovery code to keep somewhere safe. Passwords sync too, and Google and Microsoft sign-ins and your own app keys go to your devices of the same kind."
+msgstr "你会得到一个恢复码，请妥善保管。密码也会同步，Google/Microsoft 登录和自有应用密钥只同步到同类设备。"
+
+msgid "Passwords go to all your devices. Google and Microsoft sign-ins and your own app keys go to your devices of the same kind. Anyone with your recovery code can sign in to your accounts."
+msgstr "密码同步到你所有设备。Google/Microsoft 登录和自有应用密钥只同步到同类设备。拿到恢复码的人能登录你的账号。"
+
+msgid "Add a shared mailbox"
+msgstr "添加共享邮箱"
+
+msgid "Open a mailbox your organization shares with you, such as a team's address. It signs in with this account."
+msgstr "打开组织共享给你的邮箱（比如团队地址），用本账号登录。"
+
+msgid "This account needs Full Access to the mailbox, and Send As to send from it. New permissions can take up to an hour to apply."
+msgstr "本账号需要对该邮箱的完全访问权限，以及「以它发送」权限。新权限最长一小时生效。"
+
+msgid "Adding…"
+msgstr "添加中…"
+
+msgid "Add"
+msgstr "添加"
+
+msgid "Flectar Mail Lite"
+msgstr "Flectar Mail Lite"
+
+msgid "Separator line above signature"
+msgstr "签名上方分隔线"
+
+msgid "Adds the standard “-- ” line, which lets mail apps leave your signature out when they quote your message."
+msgstr "加上标准的「-- 」分隔线，邮件应用引用你的邮件时可以略过签名。"
+
+msgid "Installed fonts…"
+msgstr "已安装字体…"
+
+msgid "Link address"
+msgstr "链接地址"
+
+msgid "Restore size"
+msgstr "恢复大小"
+
+msgid "Clear search"
+msgstr "清除搜索"
+
+msgid "Installed fonts"
+msgstr "已安装字体"
+
+msgid "Search fonts"
+msgstr "搜索字体"
+
+msgid "No matching fonts"
+msgstr "没有匹配的字体"
+
+msgid "If not empty"
+msgstr "非空时显示"
+
+msgid "Under More"
+msgstr "收在「更多」里"
+
+msgid "Show in sidebar"
+msgstr "在侧边栏显示"
+
+msgid "Add shared mailbox…"
+msgstr "添加共享邮箱…"
+
+msgid "Zoom to fit"
+msgstr "缩放至合适"
+
+msgid "Show the message"
+msgstr "显示这封邮件"
+
+msgid "Delete “{}” and its contents from this device? This can't be undone."
+msgstr "从本机删除「{}」及其内容？此操作无法撤销。"
+
+msgid "Mail in this folder is kept only on this device."
+msgstr "此文件夹的邮件只保存在本机。"
+
+msgid "Location"
+msgstr "位置"
+
+msgid "This site may imitate another"
+msgstr "这个网站可能在仿冒其他网站"
+
+msgid "This link may be a scam"
+msgstr "这个链接可能是诈骗"
+
+msgid "This link goes to another site"
+msgstr "这个链接指向另一个网站"
+
+msgid "The link opens {}."
+msgstr "链接打开的是 {}。"
+
+msgid "The link shows {0} but opens {1}, a numeric address."
+msgstr "链接显示 {0}，实际打开 {1}（数字地址）。"
+
+msgid "The link shows {0} but opens {1}."
+msgstr "链接显示 {0}，实际打开 {1}。"
+
+msgid "Its name has letters from other alphabets that look like familiar ones, which scams use to pass for sites people trust."
+msgstr "它的名字里有其他字母表里长得很像的字母，诈骗常用这招冒充可信网站。"
+
+msgid "Sites rarely use numeric addresses, and scams often do."
+msgstr "正规网站很少用数字地址，诈骗常用。"
+
+msgid "Some senders do this to see who clicks, and scams do it to pass for a site you trust."
+msgstr "有些发件人这样做是为了看谁点了，诈骗则用它冒充可信网站。"
+
+msgid "Go to {}"
+msgstr "前往 {}"
+
+msgid "Go to {} anyway"
+msgstr "仍然前往 {}"
+
+msgid "New folder…"
+msgstr "新建文件夹…"
+
+msgid "Use your own OAuth app registration for Outlook."
+msgstr "为 Outlook 使用你自己的 OAuth 应用注册。"
+
+msgid "This copy is signed with your own key"
+msgstr "这个版本用你自己的密钥签名"
+
+msgid "Your own Google keys can’t be used here"
+msgstr "这里不能用你自己的 Google 密钥"
+
+msgid "On Android, Google picks the Cloud project from the key that signed the app, and only one project can register each key. This copy is signed by Flectar, so it can’t use another project."
+msgstr "在 Android 上，Google 按应用签名密钥选云项目，每个密钥只能注册一个项目。这个版本由 Flectar 签名，不能用其他项目。"
+
+msgid "Google sign-in goes through the Google Cloud project where this key is registered. Create an Android client there with the package and SHA-1 below, and enable the Gmail API."
+msgstr "Google 登录走这个密钥注册的 Google Cloud 项目。在那里用下面的包名和 SHA-1 建 Android 客户端，并启用 Gmail API。"
+
+msgid "Package name"
+msgstr "包名"
+
+msgid "SHA-1 certificate fingerprint"
+msgstr "SHA-1 证书指纹"
+
+msgid "Signature hash"
+msgstr "签名哈希"
+
+msgid "To use your own Google Cloud project, sign the app with your own key."
+msgstr "要用自己的 Google Cloud 项目，请用自己的密钥给应用签名。"
+
+msgid "With Flectar Mail Sync, the keys you save here go to your other devices of this kind too."
+msgstr "使用 Flectar Mail 同步时，这里保存的密钥也会同步到你的其他同类设备。"
+
+msgid "Status"
+msgstr "状态"
+
+msgid "{n} device"
+msgstr "{n} 台设备"
+
+msgid "2925 Mail"
+msgstr "2925邮箱"
+
+msgid "Appearance"
+msgstr "外观"
+
+msgid "Installed font"
+msgstr "已安装字体"
+
+msgid "Sidebar"
+msgstr "侧边栏"
+
+msgid "sidebar mailboxes show hide more if not empty starred snoozed sent scheduled archive spam junk trash drafts"
+msgstr "侧边栏 邮箱 显示 隐藏 更多 非空 星标 稍后 已发送 定时 归档 垃圾邮件 回收站 草稿箱"
+
+msgid "Links"
+msgstr "链接"
+
+msgid "Remove tracking from links"
+msgstr "去除链接追踪"
+
+msgid "links tracking utm clicks"
+msgstr "链接 追踪 utm 点击"
+
+msgid "First day of week"
+msgstr "每周第一天"
+
+msgid "first day of week start calendar date pickers message list sunday monday saturday"
+msgstr "每周第一天 日历 日期选择 邮件列表 周日 周一 周六"
+
+msgid "System integration"
+msgstr "系统集成"
+
+msgid "Show tray icon"
+msgstr "显示托盘图标"
+
+msgid "Minimize to tray on close"
+msgstr "关闭时最小化到托盘"
+
+msgid "Start minimized to tray"
+msgstr "启动时最小化到托盘"
+
+msgid "Start in the background"
+msgstr "启动时在后台运行"
+
+msgid "system integration tray icon notification area close window minimized start automatically default email app mailto links"
+msgstr "系统集成 托盘图标 通知区域 关闭窗口 最小化 自动启动 默认邮件应用 mailto 链接"
+
+msgid "signature separator line dashes --"
+msgstr "签名 分隔线 横线 --"
+
+msgid "Choose when the sidebar shows each mailbox, in every account. The Inbox always shows, and so does the mailbox you have open."
+msgstr "选择侧边栏何时显示各邮箱（所有账号）。收件箱始终显示，正在打开的邮箱也始终显示。"
+
+msgid "Links in mail open and copy without the codes senders add to track clicks, such as utm_source."
+msgstr "邮件里的链接打开和复制时去掉发件人加的点击追踪代码，如 utm_source。"
+
+msgid "Any font on this device. Readers who don't have it see a similar one of their own."
+msgstr "本机上的任意字体。没有该字体的读者会看到相近字体。"
+
+msgid "Choose a font"
+msgstr "选择字体"
+
+msgid "Follow your region, which starts weeks on {}."
+msgstr "跟随所在地区，每周从{}开始。"
+
+msgid "Weeks start on this day in the calendar, date pickers and message list."
+msgstr "日历、日期选择和邮件列表里，每周从这一天开始。"
+
+msgid "Keeps a Flectar Mail icon in the system tray with the unread count."
+msgstr "在系统托盘保留 Flectar Mail 图标，并显示未读数。"
+
+msgid "Closing the window hides Flectar Mail while mail continues syncing. Quit from the tray menu stops the app."
+msgstr "关闭窗口隐藏 Flectar Mail，邮件继续同步。从托盘菜单退出可停止应用。"
+
+msgid "Closing the window hides Flectar Mail while mail continues syncing. Open Flectar Mail again to bring its window back."
+msgstr "关闭窗口隐藏 Flectar Mail，邮件继续同步。再次打开 Flectar Mail 可恢复窗口。"
+
+msgid "Opens Flectar Mail when you sign in. It's also listed in your system's startup apps."
+msgstr "登录时打开 Flectar Mail。它也会出现在系统的启动应用列表里。"
+
+msgid "When Flectar Mail starts automatically, its window stays closed while mail syncs. Opening it yourself always shows the window."
+msgstr "自动启动时窗口保持关闭、后台同步邮件。手动打开时始终显示窗口。"
+
+msgid "Receive only"
+msgstr "仅收信"
+
+msgid "For Gmail with an app password, use Add mail account."
+msgstr "Gmail 用应用专用密码时，请用「添加邮件账号」。"
+
+msgid "Connected · Shared mailbox"
+msgstr "已连接 · 共享邮箱"
+
+msgid "Opened with {}"
+msgstr "用 {} 打开"
+
+msgid "Shared mailboxes"
+msgstr "共享邮箱"
+
+msgid "Mailboxes your organization shares with you, such as a team's"
+msgstr "组织共享给你的邮箱，比如团队邮箱"
+
+msgid "Add…"
+msgstr "添加…"
+
+msgid "Advanced: use your own Microsoft app registration."
+msgstr "高级：使用你自己的 Microsoft 应用注册。"
+
+msgid "Mail you imported or moved to this device. It is kept only here, so export it to keep a copy elsewhere."
+msgstr "你导入或移到本机的邮件，只保存在这里；导出可在别处留一份。"
+
+msgid "Export accounts and mail for backup, K-9 Mail, mail files, or a backup, or export one connected account and your preferences."
+msgstr "导出账号和邮件用作备份、K-9 Mail 或邮件文件，或导出一个已连接账号和你的偏好。"
+
+msgid "Mail on this device and the mail of any POP3 account are stored only here. Nothing is deleted from Gmail, Outlook, or IMAP servers."
+msgstr "本机邮件和 POP3 账号邮件只存在这里。不会删除 Gmail、Outlook 或 IMAP 服务器上的任何内容。"
+
+msgid "Single-key shortcuts"
+msgstr "单键快捷键"
+
+msgid "Act on mail with one key, such as A to archive or S to star."
+msgstr "一个按键处理邮件，如 A 归档、S 星标。"
+
+msgid "Mark as read or unread"
+msgstr "标为已读/未读"
+
+msgid "Star or remove star"
+msgstr "星标/取消星标"
+
+msgid "Mail on this device and the mail of any POP3 account are stored only here and will be deleted. Mail and events on Gmail, Outlook, and IMAP servers will not be deleted."
+msgstr "本机邮件和 POP3 账号邮件只存在这里，将被删除。Gmail、Outlook、IMAP 服务器上的邮件和日程不会删除。"
+
+msgid "Delete this mail and its folders from this device."
+msgstr "从本机删除这些邮件及其文件夹。"
+
+msgid "Remove this account and its downloaded mail from this device, with the shared mailbox it opens."
+msgstr "从本机移除此账号及其已下载邮件，连同它打开的共享邮箱。"
+
+msgid "Gmail can’t sign in with Google in this copy of the app. To use this account here, remove it and add it again with a Google app password."
+msgstr "这个版本的 Gmail 不能用 Google 登录。要在这里用此账号，请移除后用 Google 应用专用密码重新添加。"
+
+msgid "Choose date"
+msgstr "选择日期"
+
+msgid "Choose time"
+msgstr "选择时间"
+
+msgid "Enter a date such as {}"
+msgstr "输入日期，如 {}"
+
+msgid "Not sent yet: {}"
+msgstr "尚未发送：{}"
+
+msgid "Create event…"
+msgstr "新建日程…"
+
+msgid "Open image"
+msgstr "打开图片"
+
+msgid "Save image"
+msgstr "保存图片"

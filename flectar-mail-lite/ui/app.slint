@@ -68,7 +68,7 @@ import { PopupMenuSpace } from "components/popup-menu.slint";
 import { Button } from "components/button.slint";
 import { IconButton } from "components/controls.slint";
 import { LoadingSkeletonBlock } from "components/loading-skeleton.slint";
-import { AccountRow, CalendarAgendaRow, CalendarAgendaFilterRow, CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposeAttachment, ComposeContact, ComposeEditorTile, ContactSidebarRow, ContactRow, ContactSyncState, ContactValueRow, EmailLink, EmailRow, EmailTemplateRow, EmailTile, LocalizedMessage, MailListEntry, MailProfileRow, ProfileMemberRow, SidebarRow, MailLabelRow, MessageDetails, StorageUsageRow, ThreadMessageRow } from "models.slint";
+import { AccountGridRow, AccountRow, CalendarAgendaRow, CalendarAgendaFilterRow, CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposeAttachment, ComposeContact, ComposeEditorTile, ContactSidebarRow, ContactRow, ContactSyncState, ContactValueRow, EmailLink, EmailRow, EmailTemplateRow, EmailTile, LocalizedMessage, MailListEntry, MailProfileRow, ProfileMemberRow, SidebarRow, MailLabelRow, MessageDetails, StorageUsageRow, ThreadMessageRow } from "models.slint";
 export { AccountDragApi, EmailReader, OpenMessages, ReaderCaret, ReaderImage, ReaderItem, MailDragApi } from "models.slint";
 export { MailListNavigation, MailNavigationTarget } from "models.slint";
 export { MessageDetails, ThreadMessageRow, StorageUsageRow } from "models.slint";
@@ -1190,7 +1190,7 @@ export component ComposerWindow inherits Window {
 }
 
 export component AppWindow inherits Window {
-    title: @tr("Flectar Mail Lite");
+    title: "Flectar Mail Lite 0.1.0-beta.1";
     icon: AppIcon.logo(AppIcon.variant);
     // Windows keeps its native frame and macOS its traffic lights in the
     // integrated frame; only Linux removes the window manager's decorations.
@@ -1453,6 +1453,8 @@ export component AppWindow inherits Window {
     in property <[SidebarRow]> sidebar_rows: [];
     in-out property <string> folder_filter_query: "";
     in property <[AccountRow]> connected_accounts: [];
+    // Lite: the Settings-Accounts small cards, provider-grouped.
+    in property <[AccountGridRow]> account_grid: [];
     // Whether the mail list can hold more than one account's mail, so its
     // rows name each message's account.
     in property <bool> mail_spans_accounts: true;
@@ -2790,6 +2792,7 @@ export component AppWindow inherits Window {
             width: parent.width;
             height: parent.height;
             connected_accounts: root.connected_accounts;
+            account_grid: root.account_grid;
             privacy-consent-withdrawable: root.privacy_consent_withdrawable;
             has_device_mail: root.has_device_mail;
             mail_export_running: root.mail_export_running;
@@ -3093,9 +3096,8 @@ export component AppWindow inherits Window {
             width: parent.width;
             height: parent.height;
             live-workspace: root.active_view;
-            live-title: root.active_view != "mail" ? ""
-                : root.has_selected && ReaderUi.selected_subject != "" ? ReaderUi.selected_subject
-                : root.display_scope_title;
+            // Lite: the tab names its account and folder, never a subject.
+            live-title: root.active_view != "mail" ? "" : root.display_scope_title;
         }
 
         if root.calendar-editor-shown : CalendarEventDialog {
@@ -3699,9 +3701,8 @@ export component AppWindow inherits Window {
         // The active tab follows Settings, the workspace, and in Mail the
         // open conversation or mailbox.
         live-workspace: root.active_view;
-        live-title: root.active_view != "mail" ? ""
-            : root.has_selected && ReaderUi.selected_subject != "" ? ReaderUi.selected_subject
-            : root.display_scope_title;
+        // Lite: the tab names its account and folder, never a subject.
+        live-title: root.active_view != "mail" ? "" : root.display_scope_title;
         background-color: root.tab-strip-bg;
         // The active tab opens into what lies under the strip: the raised
         // surface across Settings, the plain one across every workspace.

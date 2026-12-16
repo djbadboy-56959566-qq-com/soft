@@ -1022,11 +1022,8 @@ impl Tabs {
             unseen: true,
             ..Place::default()
         };
-        let title = if row.subject.is_empty() {
-            mail_view_model::list_title(&state)
-        } else {
-            MailTitle::Text(row.subject.clone())
-        };
+        // Lite: named for its account and folder, like every tab.
+        let title = mail_view_model::list_title(&state);
         Some((place, title, cached_rows(&state)))
     }
 
@@ -1180,15 +1177,10 @@ impl Tabs {
         // A shown tab may still be loading the conversation it reopens.
         let conversation = state.pending_selection.or(shown);
         let row = conversation.and_then(|id| state.messages.iter().find(|row| row.id == id));
-        let title = match (conversation, row) {
-            (None, _) => Some(mail_view_model::list_title(&state)),
-            (Some(_), Some(row)) if row.subject.is_empty() => {
-                Some(mail_view_model::list_title(&state))
-            }
-            (Some(_), Some(row)) => Some(MailTitle::Text(row.subject.clone())),
-            // Unknown while loading; the tab keeps its saved title.
-            (Some(_), None) => None,
-        };
+        // Lite: a tab is always named for its account and folder
+        // ("56959566@qq.com · Inbox"), never for an open message's
+        // subject, so the strip says whose mail each tab holds.
+        let title = Some(mail_view_model::list_title(&state));
         place.account = row.map(|row| row.account_id);
         // A background tab shown before its first page arrived has
         // still not been seen.
@@ -2644,18 +2636,17 @@ mod tests {
             state.preview_closed = false;
             messages
         };
-        assert_eq!(title(), Some(MailTitle::Text(messages[0].subject.clone())));
+        // Lite: an open conversation does not rename its tab after the
+        // subject; the account and folder name it.
+        assert_eq!(title(), Some(inbox.clone()));
         state.borrow_mut().selected_id = Some(messages[1].id);
-        assert_eq!(title(), Some(inbox.clone()), "no subject names the mailbox");
+        assert_eq!(title(), Some(inbox.clone()));
 
         // Conversations opened in new tabs are named the same way.
         tabs.open_conversation(messages[1].id, false);
         tabs.open_conversation(messages[0].id, false);
         let strip = tabs.strip.borrow();
-        assert_eq!(
-            strip.tabs[1].title,
-            MailTitle::Text(messages[0].subject.clone())
-        );
+        assert_eq!(strip.tabs[1].title, inbox);
         assert_eq!(strip.tabs[2].title, inbox);
     }
 
@@ -3471,8 +3462,10 @@ mod tests {
             .iter()
             .map(|row| row.title.to_string())
             .collect::<Vec<_>>();
-        let subject = |index: usize| state.borrow().messages[index].subject.clone();
-        assert_eq!(titles, ["".to_owned(), subject(0), subject(2)]);
+        // Lite: background conversation tabs are named for their account
+        // and folder, not the subject; the fixture list is the unified
+        // inbox, whose rows carry no title text.
+        assert_eq!(titles, ["".to_owned(), "".to_owned(), "".to_owned()]);
         assert!(
             rows.row_data(0).unwrap().active,
             "the tabs open in the background"

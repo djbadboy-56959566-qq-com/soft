@@ -66,18 +66,17 @@ export component ProviderPresets inherits VerticalLayout {
         font-size: TypeScale.caption;
         font-weight: 700;
     }
+    // Lite: six equal-width boxes, three to a row, so the rows line up.
     HorizontalLayout {
         spacing: 8px;
-        PresetChip { label: @tr("QQ Mail"); dot-color: #d96c00; enabled: root.enabled; chosen => { root.chosen("qq"); } }
-        PresetChip { label: @tr("163 Mail"); dot-color: #a61c1c; enabled: root.enabled; chosen => { root.chosen("163"); } }
-        PresetChip { label: @tr("126 Mail"); dot-color: #0e7c66; enabled: root.enabled; chosen => { root.chosen("126"); } }
-        Rectangle { horizontal-stretch: 1; }
+        PresetChip { horizontal-stretch: 1; label: @tr("QQ Mail"); dot-color: #d96c00; enabled: root.enabled; chosen => { root.chosen("qq"); } }
+        PresetChip { horizontal-stretch: 1; label: @tr("163 Mail"); dot-color: #a61c1c; enabled: root.enabled; chosen => { root.chosen("163"); } }
+        PresetChip { horizontal-stretch: 1; label: @tr("126 Mail"); dot-color: #0e7c66; enabled: root.enabled; chosen => { root.chosen("126"); } }
     }
     HorizontalLayout {
         spacing: 8px;
-        PresetChip { label: @tr("Sina Mail"); dot-color: #7c3aed; enabled: root.enabled; chosen => { root.chosen("sina"); } }
-        PresetChip { label: @tr("2925 Mail · receive only"); dot-color: #158a3d; enabled: root.enabled; chosen => { root.chosen("2925"); } }
-        PresetChip { label: @tr("Custom domain"); dot-color: #64748b; enabled: root.enabled; chosen => { root.chosen("custom"); } }
-        Rectangle { horizontal-stretch: 1; }
+        PresetChip { horizontal-stretch: 1; label: @tr("Sina Mail"); dot-color: #7c3aed; enabled: root.enabled; chosen => { root.chosen("sina"); } }
+        PresetChip { horizontal-stretch: 1; label: @tr("2925 Mail · receive only"); dot-color: #158a3d; enabled: root.enabled; chosen => { root.chosen("2925"); } }
+        PresetChip { horizontal-stretch: 1; label: @tr("Custom domain"); dot-color: #64748b; enabled: root.enabled; chosen => { root.chosen("custom"); } }
     }
 }

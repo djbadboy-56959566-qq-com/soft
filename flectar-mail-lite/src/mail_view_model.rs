@@ -2044,9 +2044,38 @@ impl MailTitle {
 /// What the mail list is called: the saved search it shows, or else its
 /// mailbox, folder or label.
 pub(super) fn list_title(state: &InboxState) -> MailTitle {
-    match saved_searches::selected(state) {
+    let title = match saved_searches::selected(state) {
         Some(saved) => MailTitle::Text(saved.name.clone()),
         None => scope_title(state.scope, &state.mailboxes, &state.labels),
+    };
+    // Lite: a tab or list is named for the account's address, not its
+    // display name: "56959566@qq.com · Inbox".
+    let email_of = |account_id: i64| {
+        state
+            .connected_accounts
+            .iter()
+            .find(|account| account.id == account_id)
+            .map(|account| account.email.clone())
+    };
+    match (state.scope, title) {
+        (Scope::Account { account_id, .. }, MailTitle::Mailbox { scope, .. }) => {
+            MailTitle::Mailbox {
+                scope,
+                account: email_of(account_id).unwrap_or_default(),
+            }
+        }
+        (Scope::Folder(_), MailTitle::Text(label)) => {
+            let email = state
+                .mailboxes
+                .iter()
+                .find(|entry| entry.scope == Some(state.scope))
+                .and_then(|entry| email_of(entry.account_id));
+            MailTitle::Text(match email {
+                Some(email) => format!("{email} · {label}"),
+                None => label,
+            })
+        }
+        (_, title) => title,
     }
 }
 
