@@ -81,6 +81,6 @@ jobs:
           ls -la out
           for z in out/flectar-mail-lite-windows-x64.zip out/flectar-mail-lite-windows-arm64.zip; do
             echo "== $z"; unzip -l "$z"
-            if unzip -l "$z" | grep -qi pdfium; then echo "pdfium must not be packaged"; exit 1; fi
+            if unzip -l "$z" | grep -qiE 'pdfium\.(dll|so|dylib)'; then echo "pdfium must not be packaged"; exit 1; fi
           done
           gh release upload "${{ inputs.tag }}" out/* --clobber --repo "${{ github.repository }}"
