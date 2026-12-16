@@ -43,3 +43,11 @@ if command -v gh >/dev/null 2>&1 && [ -n "${GH_TOKEN:-}" ]; then
     fi
   done
 fi
+
+# keep only first version + latest A/B in repo folder
+for f in DjNotepad*.exe Dj记事本*.exe; do
+  [ -e "$f" ] || continue
+  if [ "$f" != "$A" ] && [ "$f" != "$B" ] && [ "$f" != "DjNotepad.exe" ]; then
+    rm -f "$f"
+  fi
+done
