@@ -430,7 +430,10 @@ pub fn update_available(
     if version_newer(release_version, running_version) {
         return true;
     }
-    const UPLOAD_SLACK_MS: i64 = 30 * 60 * 1000;
+    // The Windows build itself takes the better part of an hour
+    // before its ZIP can be uploaded, so the slack must cover the
+    // whole build-plus-upload window, not just the upload.
+    const UPLOAD_SLACK_MS: i64 = 3 * 60 * 60 * 1000;
     asset_updated_ms > build_stamp_ms.saturating_add(UPLOAD_SLACK_MS)
 }
 
