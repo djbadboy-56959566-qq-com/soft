@@ -78,3 +78,10 @@
 - 在线更新：soft Release（tag 前缀 flectar-mail-lite-），自动检查（启动+开关）/立即检查/下载并更新；Windows ZIP 解压校验含 exe 后脚本等进程退出、旧 exe 留 .bak、覆盖替换保留数据、重启，失败提示手动下载。版本号不变判定：Release 版本更高，或同版本 ZIP 上传时间晚于构建戳+30 分钟；已安装的 asset 时间记入 lite-state.json 防反复提示。第四棒 workflow 必须注入 FLECTAR_LITE_BUILD_STAMP（Unix 毫秒），否则旧构建首次可能提示更新到同构建一次。
 - 账号卡补齐：推TG/推微信/附件自动下载/关键词置顶开关、账号颜色圆点（+恢复厂商色）、代理明摆；关键词全局可改并按账号开关置顶。
 - 验证：core lite 单测 7 过（独立 harness 跑同一文件；core 全 crate 本机 OOM），Slint 全图独立编译过。未实测：真实坚果云/TeraCloud 同步、真实 TG/微信推送、真实新邮件附件落盘、Windows 一键替换/回滚、主 crate 完整编译（第四棒 Actions）。
+
+## 2026-12-16 第四棒编译发布（全部剩余项 Windows 版）
+- 三棒源码已推 mail lite 分支并同步 soft `flectar-mail-lite/`；workflow 已注入 FLECTAR_LITE_BUILD_STAMP（构建时 Unix 毫秒）。
+- 编译四轮：run 49736384832 失败 5 错（AccountDragApi 未从 app.slint 导出、HashSet::new 进 static、watcher 少 &）批量修；run 49739197230 失败 1 错（core Arc 被 spawn 闭包 move 后再用）clone 修；run 49741697548 成功，但发现构建戳到 ZIP 上传约 59 分钟超过在线更新 30 分钟 slack、装上会提示更新到自己一次，slack 改 3 小时重编；run 49750302004 成功（preflight+Windows x64，其他平台按要求跳过），包内含 flectar-mail.exe+pdfium.dll，zip 完整性验过。
+- 发布：删旧 Release+标签重建，只留最新 Lite 版；资产经 upload workflow run 49759624130 上传（本机直传 uploads.github.com 401，凭据未注册该 host，沿用既有 upload workflow）。Release flectar-mail-lite-v0.1.0-beta.1 只有 Windows x64 ZIP 62,818,244 B（59.91 MiB，上版 59.25），下载链接 HEAD 200 且 Content-Length 一致。未签名，SmartScreen 仍要运行。
+- 说明 plain language：用法+逐项新增/修复（右键翻译、账号收缩、添加账号入口、侧边栏拖动、同厂商色系、翻译下拉、WebDAV 同步、TG/微信推送、每账号代理、附件自动下载、在线更新），写明只有 Windows 包、WebDAV/TG/微信需填自己凭据；无构建信息/哈希。
+- 未实测（需用户实机）：真实坚果云/TeraCloud WebDAV 同步、真实 TG/微信推送、真实新邮件附件自动落盘、在线更新一键替换/回滚、侧边栏拖动/收缩等交互手感。后台模块仍只藏入口未深删、后台同步是否真停未证。
