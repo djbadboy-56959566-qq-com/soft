@@ -1,3 +1,3 @@
-1.5.5
-https://github.com/djbadboy-56959566-qq-com/soft/releases/download/dj-notepad-v1.5.5/DjNotepad-V1.5.5-B.exe
-71c7c93290720780e0a689b139b867ba0dce950d9082b7f152f6595064da6bd2
+1.5.6
+https://github.com/djbadboy-56959566-qq-com/soft/releases/download/dj-notepad-v1.5.6/DjNotepad-V1.5.6-B.exe
+3bdadc972a2e5f661f5201bde03bdf586ce20522289c030f09c7987dba19274c
