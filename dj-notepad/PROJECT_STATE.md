@@ -10,13 +10,14 @@
 - 技术栈：原生 Win32 C++ 单文件源码 `src/main.cpp`，无第三方库；zig 交叉编译（见 build.sh / build.bat）
 - 源码根目录（云端）：`~/workspace/dj-notepad-repo/dj-notepad`
 - GitHub 仓库：djbadboy-56959566-qq-com/soft，目录 `dj-notepad/`；推送源码后由通用 workflow（.github/workflows/soft-release.yml）自动编译、发 Release、更新在线更新文件
-- 在线更新：exe 默认读取仓库 `dj-notepad/update/version.txt`（版本号 / 下载地址 / SHA256）
+- 在线更新：A版读取仓库 `dj-notepad/update/version.txt`，B版读取 `dj-notepad/update/version-b.txt`（版本号 / 下载地址 / SHA256），各自独立升级
 - 联系方式（写在 About 里）：TG @djkyc
 - 专用旁聊：悟空记事本--搜索 Windows 单个 exe 软件
 
 ## 2. 当前状态（2026-12-15）
 
-- 本地源码版本：**V1.5.3**，A版（DjNotepad.exe，Dj 图标）与 B版（DjNotepadB.exe，效果图青色样式）同发布，各自独立在线更新（version.txt / version-b.txt），已验证。
+- 本地源码版本：**V1.5.4**，A版（`DjNotepad-V1.5.4-A.exe`，Dj 图标）与 B版（`DjNotepad-V1.5.4-B.exe`，效果图青色样式）同发布，各自独立在线更新（version.txt / version-b.txt）。2026-12-15 21:05 CST 复核：两个更新文件均为 1.5.4 且指向带版本号的新文件名。
+- 发布规则（用户 2026-12-15 确认）：一个项目只保留一个最新版本 Release，旧版自动删除；exe 资产名带版本号和版本别，如 `DjNotepad-V1.5.4-A.exe` / `DjNotepad-V1.5.4-B.exe`，升版本时同步改 release.json 的 assets/update_asset。
 - 已验证发布：V1.2 已发布到 soft 仓库 Release `dj-notepad-v1.2`，在线更新 version.txt 的 SHA256 与 Release exe 一致，验证通过。
 - V1.3：加入.wkbak 导入后曾自动发布 Release，但当时 version.txt 停在 1.2（连续推送触发的自动发布互相冲突）。
 - V1.4：已发布并验证。Release `dj-notepad-v1.4`，version.txt 为 1.4，SHA256 `4984658c4b75a17f13a7baf5e0a0916e6ed571979368928f9b493907ef04353e` 与 Release exe、本地构建三者一致（2026-12-15 验证）。main.cpp 过大时改用 push-files 快照推送成功。
@@ -33,7 +34,7 @@
 - 备份 / 恢复数据（.djbak，LZMS 最大压缩）；兼容导入悟空记事本.wkbak 备份（AES-128-CBC，密钥在原版程序内；用户未设全局密码）
 - 标签密码与全局密码保护（PBKDF2 + ChaCha20 + HMAC 真加密，密码忘记无法恢复）
 - 在线更新：帮助菜单「检查更新」，下载、校验 SHA256、保留笔记数据替换并重启；更新地址可在程序内改
-- 关闭窗口 / 关机时自动保存；每日自动备份（历史版本）
+- 关闭窗口 / 关机时自动保存；手动备份/恢复（每日自动备份已于 V1.5.5 按用户要求去掉）
 - 链接点击打开、标签置顶、恢复关闭的标签（Ctrl+Shift+T）、到期提醒
 - 默认不带「备忘」标签（用户明确不要；已有用户数据里的备忘不自动删除，用户手动关闭）
 
