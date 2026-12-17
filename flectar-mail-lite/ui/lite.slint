@@ -148,12 +148,17 @@ export component LiteWebdavCard inherits Rectangle {
                     overflow: elide;
                     vertical-alignment: center;
                 }
-                Text {
-                    text: root.expanded ? "⌃" : "⌄";
-                    color: root.faint-text;
-                    font-size: TypeScale.subtitle;
-                    font-weight: 700;
-                    vertical-alignment: center;
+                // Source chevron icon, not a text glyph: the UI font has
+                // no U+2304/U+2303, so "⌄"/"⌃" rendered blank on Windows.
+                Image {
+                    width: 24px;
+                    height: 24px;
+                    source: root.expanded
+                        ? @image-url("icons/lucide/outline/chevron-up.svg")
+                        : @image-url("icons/lucide/outline/chevron-down.svg");
+                    colorize: root.heading;
+                    image-fit: contain;
+                    accessible-role: none;
                 }
             }
             TouchArea {

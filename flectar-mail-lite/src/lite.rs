@@ -1535,33 +1535,48 @@ fn download_update() {
 async fn download_and_stage(release: &ReleaseInfo) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let folder = exe.parent().ok_or("找不到程序所在目录")?.to_path_buf();
-    let client = http_client()?;
-    // Lite: accelerated mirrors first, direct GitHub last.
-    let mut bytes = None;
+    // The update ZIP is tens of MB: the shared 30 s total timeout cut
+    // it off mid-body ("error decoding response body") on every
+    // mirror. Use a dedicated client with no total timeout (a read
+    // timeout still catches a stalled connection), ask for identity
+    // encoding so no gzip/brotli decoding can fail, stream to disk,
+    // and fall through gh-proxy -> ghfast -> direct on any failure.
+    let client =
+        flectar_mail_core::net::proxy::http_builder(flectar_mail_core::net::proxy::Owner::App)
+            .user_agent("Flectar Mail Lite")
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|error| format!("无法创建网络连接：{error}"))?;
+    let zip_path = folder.join("flectar-mail-lite-update.zip");
     let mut last_error = String::new();
-    for url in [
+    let mut downloaded = false;
+    for (index, url) in [
         format!("https://gh-proxy.com/{}", release.asset_url),
         format!("https://ghfast.top/{}", release.asset_url),
         release.asset_url.clone(),
-    ] {
-        match client.get(&url).send().await {
-            Ok(response) if response.status().is_success() => match response.bytes().await {
-                Ok(body) if body.len() > 1024 * 1024 => {
-                    bytes = Some(body);
-                    break;
-                }
-                Ok(_) => last_error = "下载到的文件太小".into(),
-                Err(error) => last_error = error.without_url().to_string(),
-            },
-            Ok(response) => {
-                last_error = format!("下载服务器返回 {}", response.status());
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index > 0 {
+            set_update_status(
+                format!("换一条线路继续下载 {}…", release.asset_name),
+                true,
+                true,
+            );
+        }
+        match download_to_file(&client, &url, &zip_path).await {
+            Ok(()) => {
+                downloaded = true;
+                break;
             }
-            Err(error) => last_error = error.without_url().to_string(),
+            Err(error) => last_error = error,
         }
     }
-    let bytes = bytes.ok_or(last_error)?;
-    let zip_path = folder.join("flectar-mail-lite-update.zip");
-    std::fs::write(&zip_path, &bytes).map_err(|error| format!("写下载文件失败：{error}"))?;
+    if !downloaded {
+        return Err(last_error);
+    }
 
     let staged = folder.join("flectar-mail-lite-update");
     let _ = std::fs::remove_dir_all(&staged);
@@ -1598,6 +1613,46 @@ async fn download_and_stage(release: &ReleaseInfo) -> Result<PathBuf, String> {
         return Err("更新包里没有程序文件".into());
     }
     Ok(staged)
+}
+
+/// Stream one update download to `path`, checking it really is a ZIP
+/// of plausible size before the caller unpacks it.
+async fn download_to_file(client: &reqwest::Client, url: &str, path: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let mut response = client
+        .get(url)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .send()
+        .await
+        .map_err(|error| error.without_url().to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("下载服务器返回 {}", response.status()));
+    }
+    let mut file =
+        std::fs::File::create(path).map_err(|error| format!("写下载文件失败：{error}"))?;
+    let mut total: u64 = 0;
+    let mut magic = [0u8; 2];
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| error.without_url().to_string())?
+    {
+        if total == 0 && chunk.len() >= 2 {
+            magic = [chunk[0], chunk[1]];
+        }
+        total += chunk.len() as u64;
+        file.write_all(&chunk)
+            .map_err(|error| format!("写下载文件失败：{error}"))?;
+    }
+    file.flush()
+        .map_err(|error| format!("写下载文件失败：{error}"))?;
+    if total <= 1024 * 1024 {
+        return Err("下载到的文件太小".into());
+    }
+    if magic != *b"PK" {
+        return Err("下载到的不是更新包".into());
+    }
+    Ok(())
 }
 
 /// Start the swap. Windows replaces in place via a batch script;

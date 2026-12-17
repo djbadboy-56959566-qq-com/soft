@@ -15,7 +15,7 @@ if [[ -z "$version" ]]; then
 fi
 
 app_features="${FLECTAR_APP_FEATURES:-}"
-build_args=(--locked --bin flectar-mail --manifest-path "$project_dir/Cargo.toml" --release --no-default-features --features remote-content,gpu-renderer)
+build_args=(--locked --bin flectar-mail --manifest-path "$project_dir/Cargo.toml" --release --no-default-features --features remote-content)
 if [[ -n "$app_features" ]]; then
   build_args+=(--features "$app_features")
 fi
@@ -42,8 +42,7 @@ mkdir -p \
   "$package_root/usr/share/metainfo"
 
 install -m755 "$executable" "$package_root/usr/bin/flectar-mail"
-python3 "$project_dir/scripts/stage-pdfium.py" "$pdfium_target" "$package_root/usr/lib/flectar-mail"
-python3 "$project_dir/scripts/test-pdf-preview.py" "$package_root/usr/bin/flectar-mail"
+# Lite: PDF preview is cut, no pdfium in the package.
 python3 "$project_dir/scripts/linux-elf.py" verify "$package_root"
 python3 "$project_dir/scripts/stage-linux-metadata.py" --arch "$machine" "$package_root"
 install -m644 "$project_dir/resources/app-icon/flectar-mail-masked-512.png" \
@@ -67,7 +66,7 @@ install -m644 "$project_dir/resources/fonts/google-sans-flex/README.md" \
 cp "$project_dir/resources/debian/source-control.in" "$build_dir/debian/control"
 shlib_substitution="$(
   cd "$build_dir"
-  dpkg-shlibdeps -O -edebian/flectar-mail/usr/bin/flectar-mail -edebian/flectar-mail/usr/lib/flectar-mail/libpdfium.so
+  dpkg-shlibdeps -O -edebian/flectar-mail/usr/bin/flectar-mail
 )"
 runtime_dependencies="${shlib_substitution#shlibs:Depends=}"
 runtime_dependencies+=", libfontconfig1, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, hicolor-icon-theme, xdg-utils"

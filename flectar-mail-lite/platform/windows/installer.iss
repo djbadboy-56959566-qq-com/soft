@@ -19,13 +19,13 @@
 #endif
 
 [Setup]
-AppId={{B3F4C53F-77C7-4639-9938-C01A21F4A0B9}
-AppName=Flectar Mail
+AppId={{8B69ECDF-067C-4B01-AAED-D1133665F9DD}
+AppName=Flectar Mail Lite
 AppVersion={#AppVersion}
 VersionInfoVersion={#NativeVersion}
 AppPublisher=Flectar
 AppPublisherURL=https://flectar.com
-DefaultDirName={localappdata}\Programs\Flectar Mail
+DefaultDirName={localappdata}\Programs\Flectar Mail Lite
 PrivilegesRequired=lowest
 ArchitecturesAllowed={#Architectures}
 ArchitecturesInstallIn64BitMode={#Architectures}

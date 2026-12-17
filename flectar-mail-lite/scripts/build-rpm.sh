@@ -22,7 +22,7 @@ else
   rpm_release="1"
 fi
 
-build_args=(--locked --bin flectar-mail --manifest-path "$project_dir/Cargo.toml" --release --no-default-features --features remote-content,gpu-renderer)
+build_args=(--locked --bin flectar-mail --manifest-path "$project_dir/Cargo.toml" --release --no-default-features --features remote-content)
 if [[ "${FLECTAR_SKIP_BUILD:-0}" == "1" ]]; then
   if [[ ! -x "$executable" ]]; then
     printf 'FLECTAR_SKIP_BUILD=1 requires an existing release executable.\n' >&2
@@ -38,12 +38,9 @@ read -r machine _ pdfium_target <<<"$architecture"
 rm -rf "$build_dir"
 mkdir -p "$source_dir" "$top_dir/BUILD" "$top_dir/BUILDROOT" "$top_dir/RPMS" "$top_dir/SPECS" "$top_dir/SRPMS"
 install -Dm0755 "$executable" "$package_root/usr/bin/flectar-mail"
-python3 "$project_dir/scripts/stage-pdfium.py" "$pdfium_target" "$package_root$rpm_libdir/flectar-mail"
-python3 "$project_dir/scripts/test-pdf-preview.py" "$package_root/usr/bin/flectar-mail"
+# Lite: PDF preview is cut, no pdfium in the package.
 python3 "$project_dir/scripts/linux-elf.py" verify "$package_root"
 install -m0755 "$package_root/usr/bin/flectar-mail" "$source_dir/flectar-mail"
-install -m0755 "$package_root$rpm_libdir/flectar-mail/libpdfium.so" "$source_dir/libpdfium.so"
-tar -C "$package_root$rpm_libdir/flectar-mail/pdfium-licenses" -czf "$source_dir/pdfium-licenses.tar.gz" .
 
 python3 "$project_dir/scripts/stage-linux-metadata.py" --arch "$machine" "$build_dir/metadata" >/dev/null
 install -m0644 "$build_dir/metadata/usr/share/applications/com.flectar.mail.desktop" "$source_dir/com.flectar.mail.desktop"

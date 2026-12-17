@@ -35,8 +35,7 @@ cleanup:
   - '*.la'
 
 modules:
-  # PDFium built from source; the app checks the PDF preview against it below.
-  - pdfium.yml
+  # Lite: PDF preview is cut, no pdfium module.
   - name: flectar-mail
     buildsystem: simple
     build-options:
@@ -58,11 +57,11 @@ modules:
         - FLECTAR_GOOGLE_DESKTOP_CLIENT_ID
         - FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET
         - FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID
+        - FLECTAR_LITE_BUILD_STAMP
     build-commands:
-      - cargo build --offline --locked --release --no-default-features --features remote-content,gpu-renderer,flatpak --bin flectar-mail
+      - cargo build --offline --locked --release --no-default-features --features remote-content,flatpak --bin flectar-mail
       - install -Dm0755 target/release/flectar-mail /app/bin/flectar-mail
-      - python3 scripts/test-pdf-preview.py /app/bin/flectar-mail
-      - python3 scripts/linux-elf.py verify /app/bin/flectar-mail /app/lib/flectar-mail
+      - python3 scripts/linux-elf.py verify /app/bin/flectar-mail
       - python3 scripts/stage-linux-metadata.py --flatpak _flatpak-stage
       - install -Dm0644 _flatpak-stage/usr/share/applications/com.flectar.mail.desktop /app/share/applications/com.flectar.mail.desktop
       - install -Dm0644 _flatpak-stage/usr/share/metainfo/com.flectar.mail.metainfo.xml /app/share/metainfo/com.flectar.mail.metainfo.xml
