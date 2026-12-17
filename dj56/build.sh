@@ -1981,7 +1981,7 @@ if [ -z "$KEYSTORE_PATH" ] && [ -n "${DJ56_DEBUG_KEYSTORE_B64:-}" ]; then
 fi
 if [ -n "$KEYSTORE_PATH" ] && [ -f "$KEYSTORE_PATH" ]; then
   KEYSTORE_PATH="$KEYSTORE_PATH" python3 - <<'PYSIGN'
-import os, pathlib
+import os, pathlib, re
 p = pathlib.Path('src-tauri/gen/android/app/build.gradle.kts')
 s = p.read_text()
 ks = os.environ['KEYSTORE_PATH']
@@ -1995,7 +1995,9 @@ block = ('    signingConfigs {\n'
          '    }\n')
 if 'signingConfigs {' not in s:
     s = s.replace('    buildTypes {', block + '    buildTypes {', 1)
-    p.write_text(s)
+else:
+    s = re.sub(r'storeFile = file\("[^"]*"\)', f'storeFile = file("{ks}")', s, count=1)
+p.write_text(s)
 print('debug signing pinned to fixed keystore')
 PYSIGN
 else
