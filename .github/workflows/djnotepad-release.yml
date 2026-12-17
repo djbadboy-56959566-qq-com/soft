@@ -32,6 +32,7 @@ jobs:
         env:
           INPUT_PROJECT: ${{ inputs.project }}
           EVENT: ${{ github.event_name }}
+          DJ56_DEBUG_KEYSTORE_B64: ${{ secrets.DJ56_DEBUG_KEYSTORE_B64 }}
         run: |
           python3 - << 'PYEOF'
           import json, os, re, subprocess, sys, pathlib, hashlib

@@ -96,7 +96,7 @@ CI 从仓库 Actions secret `DJ56_DEBUG_KEYSTORE_B64` 读取（keystore 文件�
 
 - 发布名 `dj56v-v<版本>-x86_64.apk` / `dj56v-v<版本>-arm64.apk`，
   一个软件版本、两个架构包，功能相同，不分 A/B 版。
-- 推送 `logistics-ledger/` 变更触发流水线构建并发布 Release
+- 推送 `dj56/` 变更触发流水线构建并发布 Release
   （tag `dj56v-v<版本>`）；只保留 dj56v 最新一版 Release，
   旧版自动清理，不动仓库里其它项目的 Release。
 - 首版 v0.1.01 双架构包永久存档在 `archive/` 目录，不进发布页面。
