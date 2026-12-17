@@ -129,8 +129,14 @@
 - 不砍功能、不破坏签名/安装/在线更新覆盖；逐包报优化前后 MiB 与实际采用项，说明编译时间与体积权衡（fat LTO+z 编译更久、链接内存更高，靠 CI swap 与缓存）。
 
 ## 2026-12-17 八包发布结果（逐页改动+体积最小化）
-- 8 包已发布 soft Release flectar-mail-lite-v0.1.0-beta.1，只留最新 Lite 版，旧 Windows 单包已被 8 包替换。
+- 8 包已发布 soft Release Flectar-Mail-Lite-v0.1.0（tag flectar-mail-lite-v0.1.0，2026-12-17 由 flectar-mail-lite-v0.1.0-beta.1 改名，旧 tag 已删），只留最新 Lite 版，旧 Windows 单包已被 8 包替换。
+  https://github.com/djbadboy-56959566-qq-com/soft/releases/tag/flectar-mail-lite-v0.1.0
 - 体积（优化前→后 MiB）：Win x64 59.95→37.10、Win arm64 54.97→35.36、mac arm64 48.96→33.78、mac x64 53.58→36.44、Linux x64 52.97→38.17、Linux arm64 50.57→37.17、Android 52.64→39.09、iOS 48.66→34.39。采用项：桌面/Android opt-level=z+fat LTO+codegen-units=1+strip+debug=false，iOS 去调试信息，Windows ZIP 最高压缩且不带 pdfium.dll，Linux AppImage zstd 压缩；panic 保持 unwind（catch_unwind 不兼容 abort）。代价：编译明显变久（mac/iOS 单包 2-3 小时级），换体积约减三成。
 - 构建 run：Win/mac x64 49805212567、Linux 49824451233、Android 49839524500、iOS 49876610848、mac arm64 49908240732；发布 upload run 49936093126。mac arm64 排队多次被取消，最终单独跑成。
 - 签名：Android 自有密钥签名+验签+模拟器 JNI 测试过；Windows 未签名；macOS ad-hoc 未公证；Linux 未签名； iOS 未签名侧载。
 - 未实测（需实机）：WebDAV 备份/测试/恢复与同步、TG/微信真实推送、附件自动下载、在线更新加速下载与覆盖替换、拖动/收缩/右键翻译手感、opt-z 运行流畅度。
+
+## 发布命名与后续基线（2026-12-17 用户指令）
+- 当前发布名：Flectar-Mail-Lite-v0.1.0；tag 保持小写 flectar-mail-lite-v0.1.0——在线更新代码按小写前缀 `flectar-mail-lite-` 识别 Lite 发布（branding.rs TAG_PREFIX，strip_prefix 大小写敏感），tag 用大写会让已装版本查不到更新，故标题大写、tag 小写。
+- 下次编译：版本号用正式版三段版本号（不再 beta 形式，如 1.0.0 起，具体号待用户确认），顶栏/关于页/Release 名同步。
+- 每次发布带上最初第一版精简版 OEM 存档包（用户 2026-12-17 指令；OEM 文件平台待用户确认，确认前不要编造已带；网页上传单文件限 25MB，OEM 包走 Release 附件上传）。
