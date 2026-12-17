@@ -21,7 +21,14 @@ if [ -x "$SDKMANAGER" ]; then
 fi
 export NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
 export ANDROID_NDK_HOME="$NDK_HOME"
-export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}"
+# Pin JDK 17: the locally verified AGP 8.8.2 / Kotlin 2.0.21 combo needs it.
+if [ -d /usr/lib/jvm/java-17-openjdk-amd64 ]; then
+  export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+else
+  export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}"
+fi
+export PATH="$JAVA_HOME/bin:$PATH"
+java -version
 
 # Icon: generate a simple PNG if the binary icon is not in the repo
 if [ ! -f src-tauri/icons/icon.png ]; then
@@ -41,10 +48,18 @@ fi
 # compile/target SDK 35, R8 minify + resource shrink OFF (R8 broke Tauri
 # PluginManager/Jackson reflection and crashed at launch).
 if [ ! -d src-tauri/gen/android ]; then
-  cargo tauri android init
+  cargo tauri android init --ci
 fi
 APP_GRADLE=src-tauri/gen/android/app/build.gradle.kts
 sed -i -E 's/compileSdk = [0-9]+/compileSdk = 35/; s/targetSdk = [0-9]+/targetSdk = 35/; s/isMinifyEnabled = true/isMinifyEnabled = false/; s/isShrinkResources = true/isShrinkResources = false/' "$APP_GRADLE"
+# Pin the exact toolchain verified locally: fresh `android init` generates
+# AGP 9.x / Gradle 9.x / compileSdk 37, which does not build with SDK 35.
+ROOT_GRADLE=src-tauri/gen/android/build.gradle.kts
+sed -i -E 's#(com\.android\.tools\.build:gradle:)[0-9.]+#\18.8.2#; s#(org\.jetbrains\.kotlin:kotlin-gradle-plugin:)[0-9.]+#\12.0.21#' "$ROOT_GRADLE"
+sed -i -E 's#^distributionUrl=.*#distributionUrl=https\\://services.gradle.org/distributions/gradle-8.13-bin.zip#' \
+  src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties
+grep -E 'gradle:|kotlin-gradle-plugin:' "$ROOT_GRADLE" || true
+grep -E 'compileSdk|targetSdk|isMinifyEnabled|isShrinkResources' "$APP_GRADLE" || true
 grep -q 'android.useAndroidX=true' src-tauri/gen/android/gradle.properties || echo 'android.useAndroidX=true' >> src-tauri/gen/android/gradle.properties
 
 # Fixed debug signing key so every build can overwrite-install the last.
