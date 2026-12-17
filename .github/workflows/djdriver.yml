@@ -48,9 +48,22 @@ jobs:
       - name: Install Rust target
         run: rustup target add x86_64-pc-windows-gnu
 
-      - name: Build A + B
+      - name: Ensure MinGW (Rust gnu linker)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            $cand = @('C:\mingw64\bin','C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin','C:\msys64\mingw64\bin')
+            $found = $cand | Where-Object { Test-Path "$_\gcc.exe" } | Select-Object -First 1
+            if (-not $found) { choco install mingw -y --no-progress; $found = 'C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin' }
+            echo $found >> $env:GITHUB_PATH
+          }
+          gcc --version
+      - name: Build A
         working-directory: djdriver
-        run: python build.py all
+        run: python build.py a
+      - name: Build B
+        working-directory: djdriver
+        run: python build.py b
 
       - name: Package
         shell: pwsh

@@ -1,7 +1,7 @@
 /* ---------- 在线更新 (WinINet动态加载, 老系统失败静默) ---------- */
 #define CUR_VER "1.0.1"
 static char updVer[32]="",updUrl[512]="",updSha[80]="",updLog[512]="";
-static int updAvail=0,updManual=0;
+static int updAvail=0,updManual=0,updChecking=0;
 static HWND hUpdLink=0;
 typedef void*HINTERNET;
 typedef HINTERNET(WINAPI*PFN_IOpen)(LPCSTR,DWORD,LPCSTR,LPCSTR,DWORD);
@@ -133,14 +133,19 @@ static DWORD WINAPI updThread(LPVOID param){
     parseVerFile(buf);
     int valid=updVer[0]>='0'&&updVer[0]<='9'&&scontainsi(updVer,".")
       &&sstartsi(updUrl,"https://github.com/")&&slen(updSha)==64;
-    if(valid&&verCmp(updVer,CUR_VER)>0){updAvail=1;PostMessageA(hMain,WM_APP+2,1,manual);return 0;}
-    if(valid){PostMessageA(hMain,WM_APP+2,0,manual);return 0;}
-    PostMessageA(hMain,WM_APP+2,2,manual);return 0; /*内容无效=未发布*/
+    if(valid&&verCmp(updVer,CUR_VER)>0){updAvail=1;PostMessageA(hMain,WM_APP+2,1,updManual);return 0;}
+    if(valid){PostMessageA(hMain,WM_APP+2,0,updManual);return 0;}
+    PostMessageA(hMain,WM_APP+2,2,updManual);return 0; /*内容无效=未发布*/
   }
-  PostMessageA(hMain,WM_APP+2,httpSaw404?2:-1,manual);
+  PostMessageA(hMain,WM_APP+2,httpSaw404?2:-1,updManual);
   return 0;
 }
 static void checkUpdate(int manual){
+  if(updChecking){ /* 已在查: 手动点击只升级为手动弹窗, 不开第二个线程防重入 */
+    if(manual){updManual=1;setStatus("正在检查更新...");}
+    return;
+  }
+  updChecking=1;
   updManual=manual;
   if(manual)setStatus("正在检查更新...");
   HANDLE t=CreateThread(0,0,updThread,(LPVOID)(INT_PTR)manual,0,0);

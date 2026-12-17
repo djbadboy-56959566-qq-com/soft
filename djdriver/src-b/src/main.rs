@@ -118,6 +118,8 @@ extern "system" {
     fn GetDlgCtrlID(h: HWND) -> i32;
     fn CreateRoundRectRgn(l: i32, t: i32, r: i32, b: i32, ew: i32, eh: i32) -> *mut core::ffi::c_void;
     fn SetWindowRgn(h: HWND, rgn: *mut core::ffi::c_void, redraw: BOOL) -> i32;
+    fn SetTimer(h: HWND, id: usize, elapse: u32, proc_: *mut core::ffi::c_void) -> usize;
+    fn KillTimer(h: HWND, id: usize) -> BOOL;
 }
 #[link(name = "gdi32")]
 extern "system" {
@@ -222,6 +224,11 @@ struct App {
     h_info: [usize; 4], h_font: usize, h_font_bold: usize, h_font_title: usize, h_icon: usize, h_inst: usize, h_upd_link: usize,
 }
 static APP: Mutex<Option<App>> = Mutex::new(None);
+// fill_list 期间 ListView 同步发 LVN_ITEMCHANGED, 必须跳过, 否则重入 APP 锁死锁
+static FILLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// 更新结果到达时若 APP 锁被占(模态框期间), 暂存后用定时器重试, 不阻塞 UI
+static UPD_PENDING: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
+static UPD_PENDING_MANUAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> R {
     let mut g = APP.lock().unwrap();
     f(g.as_mut().unwrap())
@@ -691,6 +698,7 @@ unsafe fn mk_ctrl(app: &App, cls: &str, txt: &str, style: u32,
     c as usize
 }
 fn fill_list(app: &mut App) {
+    FILLING.store(true, std::sync::atomic::Ordering::SeqCst);
     unsafe {
         let third_only = SendMessageW(app.h_chk_ms as HWND, BM_GETCHECK, 0, 0)
             == BST_CHECKED as LRESULT;
@@ -740,6 +748,7 @@ fn fill_list(app: &mut App) {
         };
         set_status(app, &s);
     }
+    FILLING.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 fn show_info(app: &App, idx: usize) {
     if idx >= app.devs.len() { return; }
@@ -862,26 +871,63 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             0
         }
         update::WM_APP_UPDATE => {
-            with_app(|app| {
+            // 不持 APP 锁弹窗: MessageBox 模态循环会派发主窗口消息,
+            // 持锁弹窗+关框后 fill_list 触发 LVN_ITEMCHANGED 重入锁 = 假死
+            let handles = {
+                match APP.try_lock() {
+                    Ok(mut g) => match g.as_mut() {
+                        Some(app) => {
+                            if wp == 1 {
+                                let ver = update::UPD.lock().unwrap().ver.clone();
+                                set_status(app, &format!("发现新版 {}, 点击右侧更新", ver));
+                                SetWindowTextW(app.h_upd_link as HWND, wide("点击更新").as_ptr());
+                                InvalidateRect(app.h_status as HWND, std::ptr::null(), 1);
+                                InvalidateRect(app.h_upd_link as HWND, std::ptr::null(), 1);
+                            }
+                            Some((app.h_main, app.h_status))
+                        }
+                        None => None,
+                    },
+                    Err(_) => {
+                        // 锁被占(其他模态框期间): 暂存结果, 定时器重试, 不阻塞
+                        UPD_PENDING.store(if wp == usize::MAX { -2 } else { wp as i64 },
+                            std::sync::atomic::Ordering::SeqCst);
+                        UPD_PENDING_MANUAL.store(lp != 0, std::sync::atomic::Ordering::SeqCst);
+                        SetTimer(hwnd, 99, 250, null_mut());
+                        None
+                    }
+                }
+            };
+            if let Some((h_main, h_status)) = handles {
                 if wp == 1 {
-                    let ver = update::UPD.lock().unwrap().ver.clone();
-                    set_status(app, &format!("发现新版 {}, 点击右侧更新", ver));
-                    SetWindowTextW(app.h_upd_link as HWND, wide("点击更新").as_ptr());
-                    InvalidateRect(app.h_status as HWND, std::ptr::null(), 1);
-                    InvalidateRect(app.h_upd_link as HWND, std::ptr::null(), 1);
-                    if lp != 0 { update::do_update(app); }
+                    if lp != 0 { update::do_update(h_main, h_status); }
                 } else if lp != 0 {
                     if wp == 0 {
-                        msg_box(app.h_main, &format!("已是最新版 {}。", update::CUR_VER), 0x40);
+                        msg_box(h_main, &format!("已是最新版 {}。", update::CUR_VER), 0x40);
                     } else if wp == 2 {
-                        msg_box(app.h_main, "暂未发布更新信息, 当前已是最新版。", 0x40);
+                        msg_box(h_main, "暂未发布更新信息, 当前已是最新版。", 0x40);
                     } else {
-                        msg_box(app.h_main, "检查更新失败, 请检查网络。", 0x30);
+                        msg_box(h_main, "检查更新失败, 请检查网络。", 0x30);
                     }
-                    fill_list(app); // 状态栏恢复就绪文案
+                    with_app(|app| fill_list(app)); // 状态栏恢复就绪文案
                 }
-            });
+                update::finish_check();
+            }
             0
+        }
+        0x0113 => { // WM_TIMER: 重试暂存的更新结果
+            if wp == 99 {
+                KillTimer(hwnd, 99);
+                let code = UPD_PENDING.swap(-1, std::sync::atomic::Ordering::SeqCst);
+                if code != -1 {
+                    let manual = UPD_PENDING_MANUAL.load(std::sync::atomic::Ordering::SeqCst);
+                    PostMessageW(hwnd, update::WM_APP_UPDATE,
+                        if code == -2 { usize::MAX } else { code as usize },
+                        manual as LPARAM);
+                }
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         0x0138 => { // WM_CTLCOLORSTATIC
             let avail = update::UPD.lock().unwrap().avail;
@@ -913,15 +959,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_COMMAND => {
             let id = wp & 0xFFFF;
-            with_app(|app| {
-                if id == 1032 {
-                    if update::UPD.lock().unwrap().avail {
-                        update::do_update(app);
-                    } else {
+            if id == 1032 {
+                // 检查更新/更新弹窗不持 APP 锁
+                let (h_main, h_status) = with_app(|app| {
+                    if !update::UPD.lock().unwrap().avail {
                         set_status(app, "正在检查更新...");
-                        update::check_update(app.h_main, true);
                     }
-                } else if id == IDC_CHKMS && !app.restore_mode {
+                    (app.h_main, app.h_status)
+                });
+                if update::UPD.lock().unwrap().avail {
+                    update::do_update(h_main, h_status);
+                } else {
+                    update::check_update(h_main, true);
+                }
+                return 0;
+            }
+            with_app(|app| {
+                if id == IDC_CHKMS && !app.restore_mode {
                     // 切换筛选后显示的设备全部勾上, 与全选保持一致
                     let third_only = SendMessageW(app.h_chk_ms as HWND, BM_GETCHECK, 0, 0)
                         == BST_CHECKED as LRESULT;
@@ -984,6 +1038,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_NOTIFY => {
             let nm = &*(lp as *const NmHdr);
             if nm.id_from == IDC_LIST && nm.code == LVN_ITEMCHANGED {
+                if FILLING.load(std::sync::atomic::Ordering::SeqCst) { return 0; }
                 let lv = &*(lp as *const NmListView);
                 if lv.u_changed & LVIF_STATE != 0 {
                     let idx = lv.l_param as usize;

@@ -149,7 +149,17 @@ fn ver_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
     std::cmp::Ordering::Equal
 }
+static CHECKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PENDING_MANUAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn finish_check() {
+    CHECKING.store(false, std::sync::atomic::Ordering::SeqCst);
+}
 pub fn check_update(hwnd: usize, manual: bool) {
+    // 防并发检查: 已在查时手动点击只升级为手动(结果弹窗), 不再开第二个线程
+    if CHECKING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if manual { PENDING_MANUAL.store(true, std::sync::atomic::Ordering::SeqCst); }
+        return;
+    }
     std::thread::spawn(move || {
         if !manual {
             std::thread::sleep(std::time::Duration::from_secs(3));
@@ -183,24 +193,26 @@ pub fn check_update(hwnd: usize, manual: bool) {
             None => if saw_404 || had_data { 2 } else { usize::MAX },
         };
         unsafe {
+            let manual = manual
+                || PENDING_MANUAL.swap(false, std::sync::atomic::Ordering::SeqCst);
             PostMessageW(hwnd as HWND, WM_APP_UPDATE, code, manual as LPARAM);
         }
     });
 }
-pub fn do_update(app: &mut App) {
+pub fn do_update(h_main: usize, h_status: usize) {
     let info = UPD.lock().unwrap().clone();
     let mut msg = format!("发现新版 {} (当前 {})", info.ver, CUR_VER);
     if !info.log.is_empty() {
         msg.push_str(&format!("\r\n\r\n更新内容: {}", info.log));
     }
     msg.push_str("\r\n\r\n立即更新吗? 更新后程序会自动重启。");
-    if msg_box(app.h_main, &msg, 0x24) != 6 { return; }
-    set_status(app, "正在下载新版...");
-    unsafe { UpdateWindow(app.h_main as HWND); }
+    if msg_box(h_main, &msg, 0x24) != 6 { return; }
+    unsafe { SetWindowTextW(h_status as HWND, wide("正在下载新版...").as_ptr()); }
+    unsafe { UpdateWindow(h_main as HWND); }
     let tmp = exe_dir().join("dj-driver-update.tmp.exe");
     if http_get(&info.url, Some(&tmp)).is_none() {
-        msg_box(app.h_main, "下载失败, 请检查网络后重试。", 0x30);
-        set_status(app, "更新下载失败");
+        msg_box(h_main, "下载失败, 请检查网络后重试。", 0x30);
+        unsafe { SetWindowTextW(h_status as HWND, wide("更新下载失败").as_ptr()); }
         return;
     }
     if !info.sha.is_empty() {
@@ -208,8 +220,8 @@ pub fn do_update(app: &mut App) {
             Some(hex) if hex.eq_ignore_ascii_case(&info.sha) => {}
             _ => {
                 let _ = std::fs::remove_file(&tmp);
-                msg_box(app.h_main, "下载文件校验失败(sha256不一致), 已放弃更新。", 0x30);
-                set_status(app, "更新校验失败");
+                msg_box(h_main, "下载文件校验失败(sha256不一致), 已放弃更新。", 0x30);
+                unsafe { SetWindowTextW(h_status as HWND, wide("更新校验失败").as_ptr()); }
                 return;
             }
         }
@@ -229,7 +241,7 @@ pub fn do_update(app: &mut App) {
     if spawned.is_ok() {
         unsafe { PostQuitMessage(0); }
     } else {
-        msg_box(app.h_main, "启动更新脚本失败。", 0x30);
+        msg_box(h_main, "启动更新脚本失败。", 0x30);
     }
 }
 // SHA256 (无外部库)

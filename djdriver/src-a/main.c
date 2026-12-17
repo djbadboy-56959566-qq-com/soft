@@ -571,6 +571,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
       else MessageBoxA(hwnd,"检查更新失败, 请检查网络。\r\n老系统(Win95-XP)不支持新版HTTPS, 无法在线更新属正常。","检查更新",MB_OK|MB_ICONWARNING);
       fillList();
     }
+    updChecking=0;
     return 0;
   case WM_CTLCOLORSTATIC:
     if(updAvail&&((HWND)lp==hStatus||(HWND)lp==hUpdLink)){
