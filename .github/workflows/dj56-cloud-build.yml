@@ -7,6 +7,11 @@ name: dj56 Cloud Build
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'dj56/build.sh'
+      - '.github/workflows/dj56-cloud-build.yml'
 
 permissions:
   contents: read
