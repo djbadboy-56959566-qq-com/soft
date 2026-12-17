@@ -19,6 +19,14 @@ on:
         description: Build macOS ZIPs
         type: boolean
         default: true
+      include_macos_arm64:
+        description: Build macOS Apple silicon package
+        type: boolean
+        default: true
+      include_macos_x64:
+        description: Build macOS Intel package
+        type: boolean
+        default: true
       include_android:
         description: Build the signed Android APK
         type: boolean
@@ -370,7 +378,7 @@ jobs:
 
   macos:
     needs: metadata
-    if: github.event_name == 'push' || inputs.include_macos
+    if: github.event_name == 'push' || (inputs.include_macos && ((matrix.architecture == 'arm64' && inputs.include_macos_arm64) || (matrix.architecture == 'x64' && inputs.include_macos_x64)))
     name: macOS application (${{ matrix.name }})
     strategy:
       fail-fast: false
@@ -408,12 +416,13 @@ jobs:
       - name: Create ad-hoc signed app bundle
         run: |
           set -o pipefail
-          # Intel runners run out of disk at hdiutil; drop build intermediates.
-          rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
+          # Intel runners run out of disk at hdiutil; keep only the binary.
+          cp target/release/flectar-mail /tmp/flectar-mail-bin
+          rm -rf target "$HOME/.cargo/registry" "$HOME/.cargo/git"
           df -h . | tail -1
           mkdir -p target/macos
           if ./scripts/package-macos.sh \
-            target/release/flectar-mail target/macos \
+            /tmp/flectar-mail-bin target/macos \
             "${{ matrix.architecture }}" 2>&1 | tee target/macos/package.log; then
             exit 0
           fi
