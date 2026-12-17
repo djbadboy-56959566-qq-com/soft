@@ -23,10 +23,12 @@ if [ -x "$SDKMANAGER" ]; then
 fi
 export NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
 export ANDROID_NDK_HOME="$NDK_HOME"
-if [ -d /usr/lib/jvm/java-17-openjdk-amd64 ]; then
-  export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
-fi
-export PATH="${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}/bin:$PATH"
+# Gradle 8.13 不支持 Java 25（class file 69），必须钉 JDK 17
+for cand in "${JAVA_HOME_17_X64:-}" /usr/lib/jvm/java-17-openjdk-amd64 /usr/lib/jvm/temurin-17-jdk-amd64 $(ls -d /usr/lib/jvm/*17* 2>/dev/null); do
+  if [ -n "$cand" ] && [ -x "$cand/bin/java" ]; then export JAVA_HOME="$cand"; break; fi
+done
+export PATH="$JAVA_HOME/bin:$PATH"
+echo "JAVA_HOME=$JAVA_HOME"
 java -version
 
 # 图标（双环+56）：二进制不进仓库，base64 内嵌生成
