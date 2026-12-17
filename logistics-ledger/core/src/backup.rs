@@ -29,8 +29,37 @@ pub fn format_backup_name() -> String {
     format!("backup-{}.json", format_utc_backup_stamp(now_ms()))
 }
 
+/// 新版备份/快照名：56-YYYYMMDD-HHMM.zip（上海时间）。
+pub fn format_snapshot_name() -> String {
+    let iso = now_shanghai_iso(); // 2026-12-17T13:30:45.000+08:00
+    format!(
+        "56-{}{}{}-{}{}.zip",
+        &iso[0..4], &iso[5..7], &iso[8..10], &iso[11..13], &iso[14..16]
+    )
+}
+
 /// Parse both desktop and legacy mobile backup names to epoch ms.
 pub fn parse_backup_time_ms(name: &str) -> i64 {
+    // 新版：56-YYYYMMDD-HHMM.zip（上海时间）
+    if let Some(rest) = name.strip_prefix("56-").and_then(|r| r.strip_suffix(".zip")) {
+        if let Some((d, t)) = rest.split_once('-') {
+            if d.len() == 8 && (t.len() == 4 || t.len() == 6)
+                && d.chars().all(|c| c.is_ascii_digit())
+                && t.chars().all(|c| c.is_ascii_digit())
+            {
+                let sec: i64 = if t.len() == 6 { t[4..6].parse().unwrap_or(0) } else { 0 };
+                return utc_ms(
+                    d[0..4].parse().unwrap_or(0),
+                    d[4..6].parse().unwrap_or(0),
+                    d[6..8].parse().unwrap_or(0),
+                    t[0..2].parse().unwrap_or(0),
+                    t[2..4].parse().unwrap_or(0),
+                    sec,
+                    0,
+                ) - 8 * 3_600_000;
+            }
+        }
+    }
     let stamp = name
         .strip_prefix("backup-")
         .unwrap_or(name)
@@ -205,6 +234,61 @@ pub fn stamp_file_meta(
     *updated_by = Some(who);
 }
 
+/// 备份 zip：backup.json 为恢复入口，另附设置与各月账本明文便于查看。
+/// 含全部录入数据 + 设置，不含 WebDAV 密码。
+pub fn build_backup_zip(
+    local_config: &LocalConfig,
+    shared_settings: &SharedSettings,
+    ledgers: Vec<MonthlyLedger>,
+) -> Vec<u8> {
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    entries.push((
+        "shared-settings.json".to_string(),
+        serde_json::to_string_pretty(shared_settings).unwrap_or_default().into_bytes(),
+    ));
+    for ledger in &ledgers {
+        entries.push((
+            MonthlyLedger::file_name(ledger.year, ledger.month),
+            serde_json::to_string_pretty(ledger).unwrap_or_default().into_bytes(),
+        ));
+    }
+    let data = build_backup_data(local_config, shared_settings, ledgers);
+    entries.insert(
+        0,
+        (
+            "backup.json".to_string(),
+            serde_json::to_string_pretty(&data).unwrap_or_default().into_bytes(),
+        ),
+    );
+    crate::ziputil::zip_create(&entries)
+}
+
+/// 解析备份字节：zip（取 backup.json）或旧版 JSON 文本。
+pub fn parse_backup_bytes(bytes: &[u8]) -> Result<BackupData, String> {
+    if bytes.starts_with(b"PK") {
+        let entries = crate::ziputil::zip_read(bytes)?;
+        let (_, content) = entries
+            .iter()
+            .find(|(name, _)| name == "backup.json" || name.ends_with("/backup.json"))
+            .ok_or("备份 zip 里没有 backup.json，无法恢复")?;
+        let text = String::from_utf8_lossy(content);
+        serde_json::from_str(&text).map_err(|_| "备份内容不是有效对象".to_string())
+    } else {
+        let text = String::from_utf8_lossy(bytes);
+        serde_json::from_str(&text).map_err(|_| "备份内容不是有效对象".to_string())
+    }
+}
+
+pub fn apply_backup_bytes(
+    storage: &Storage,
+    bytes: &[u8],
+    device_id: &str,
+) -> Result<(usize, usize), String> {
+    let data = parse_backup_bytes(bytes)?;
+    let raw = serde_json::to_string(&data).unwrap_or_default();
+    apply_backup_data(storage, &raw, device_id)
+}
+
 pub fn merge_json(base: Value, over: Value) -> Value {
     match (base, over) {
         (Value::Object(mut b), Value::Object(o)) => {
@@ -230,6 +314,31 @@ mod tests {
         let legacy = parse_backup_time_ms("backup-2026-12-16T04-00-00.000Z.json");
         assert_eq!(desktop, legacy);
         assert_eq!(parse_backup_time_ms("junk"), 0);
+    }
+
+    #[test]
+    fn snapshot_name_and_zip_roundtrip() {
+        let name = format_snapshot_name();
+        assert!(name.starts_with("56-") && name.ends_with(".zip"), "{name}");
+        assert!(parse_backup_time_ms(&name) > 0);
+        assert_eq!(
+            parse_backup_time_ms("56-20261217-1330.zip"),
+            utc_ms(2026, 12, 17, 5, 30, 0, 0)
+        );
+        let mut config = LocalConfig::default();
+        config.webdav_password = "topsecret".into();
+        let mut ledger = MonthlyLedger::empty(2026, 12);
+        ledger.trips.push(Trip {
+            id: "a".into(),
+            date: "2026-12-16".into(),
+            arrival_income: 5000.0,
+            ..Default::default()
+        });
+        let zip = build_backup_zip(&config, &SharedSettings::default(), vec![ledger]);
+        let text = String::from_utf8_lossy(&zip);
+        assert!(!text.contains("topsecret"));
+        let data = parse_backup_bytes(&zip).unwrap();
+        assert_eq!(data.ledgers.unwrap().len(), 1);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use ledger_core::backup::{self, *};
 use ledger_core::ledger::*;
 use ledger_core::models::*;
-use ledger_core::{calc, storage, sync, webdav};
+use ledger_core::{calc, storage, sync, terminal, update, webdav};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -15,6 +15,34 @@ use ledger_core::webdav::WebdavOpts;
 struct AppState {
     storage: Mutex<Storage>,
     app_data_dir: PathBuf,
+    update_state: Mutex<UpdateState>,
+    update_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    last_snapshot_check_ms: Mutex<i64>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateState {
+    progress: update::DownloadProgress,
+    file_path: String,
+    running: bool,
+}
+
+impl Default for UpdateState {
+    fn default() -> Self {
+        UpdateState {
+            progress: update::DownloadProgress {
+                phase: "idle".into(),
+                source: String::new(),
+                downloaded: 0,
+                total: 0,
+                percent: 0,
+                message: String::new(),
+            },
+            file_path: String::new(),
+            running: false,
+        }
+    }
 }
 
 fn opts_from(config: &LocalConfig) -> WebdavOpts {
@@ -35,6 +63,18 @@ struct Bootstrap {
     today: String,
     current_year: i64,
     current_month: u32,
+    app_version: String,
+    years: Vec<i64>,
+    terminal_display: String,
+    update_sources: Vec<String>,
+}
+
+fn terminal_display_of(config: &LocalConfig) -> String {
+    let (model, ver) = match (&config.device_model, &config.android_version) {
+        (Some(m), v) if !m.is_empty() => (m.clone(), v.clone().unwrap_or_default()),
+        _ => terminal::device_info_from_build_prop(),
+    };
+    terminal::terminal_display(&model, &ver, config.terminal_id.as_deref())
 }
 
 #[tauri::command]
@@ -44,13 +84,29 @@ async fn get_bootstrap(state: tauri::State<'_, AppState>) -> Result<Bootstrap, S
     eprintln!("logistics-ledger: get_bootstrap locked, reading local data");
     let (y, m, d) = today_shanghai();
     let result = (|| {
+        let config = storage.read_local_config()?;
+        let mut years: Vec<i64> = storage
+            .list_ledger_months()
+            .into_iter()
+            .map(|(yy, _)| yy)
+            .collect();
+        years.push(y);
+        years.sort();
+        years.dedup();
         Ok(Bootstrap {
-            config: storage.read_local_config()?,
+            terminal_display: terminal_display_of(&config),
+            update_sources: config
+                .update_sources
+                .clone()
+                .unwrap_or_else(update::default_sources),
+            config,
             settings: storage.read_shared_settings()?,
             recent_plates: storage.read_recent_plates(),
             today: format!("{y:04}-{m:02}-{d:02}"),
             current_year: y,
             current_month: m,
+            app_version: update::CURRENT_VERSION.to_string(),
+            years,
         })
     })();
     match &result {
@@ -354,9 +410,10 @@ async fn test_webdav(config: LocalConfig) -> SimpleResult {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SaveConfigResult {
-    status: String, // need_confirm | saved | error
+    status: String, // need_confirm | ask_cloud | saved | error
     message: String,
     sync_message: Option<String>,
+    cloud_settings: Option<RemoteSettingsInfo>,
 }
 
 /// Legacy save flow: validate -> account/url/dir change needs confirmation
@@ -377,6 +434,7 @@ async fn save_webdav_config(
             status: "error".into(),
             message: "WebDAV 目录仅支持单层目录名（不要包含 / ）".into(),
             sync_message: None,
+            cloud_settings: None,
         });
     }
     config.webdav_dir = Some(dir);
@@ -385,6 +443,7 @@ async fn save_webdav_config(
             status: "error".into(),
             message: "请先填写完整的 WebDAV 地址、用户名和密码".into(),
             sync_message: None,
+            cloud_settings: None,
         });
     }
 
@@ -398,6 +457,7 @@ async fn save_webdav_config(
             status: "need_confirm".into(),
             message: "账号、地址或目录已变更。验证新配置成功后，本地原有数据将被清除并从新云端同步（旧云端数据不受影响）。是否确定更换？".into(),
             sync_message: None,
+            cloud_settings: None,
         });
     }
 
@@ -417,6 +477,7 @@ async fn save_webdav_config(
                     e
                 },
                 sync_message: None,
+                cloud_settings: None,
             })
         }
     };
@@ -427,6 +488,12 @@ async fn save_webdav_config(
     config.device_id = current.device_id.clone();
     config.theme = current.theme.clone();
     config.has_seen_onboarding = current.has_seen_onboarding;
+    config.theme_color = current.theme_color.clone();
+    config.terminal_id = current.terminal_id.clone();
+    config.device_model = current.device_model.clone();
+    config.android_version = current.android_version.clone();
+    config.update_sources = current.update_sources.clone();
+    config.cloud_settings_prompted = current.cloud_settings_prompted;
     stamp_file_meta(
         &mut config.created_at,
         &mut config.updated_at,
@@ -435,6 +502,32 @@ async fn save_webdav_config(
         &current.device_id,
     );
     storage.write_local_config(&config)?;
+
+    // 新设备首连：云端已有设置且本地从未同步过 → 先弹窗问是否拉取，
+    // 用户选择后再走 confirm_cloud_settings 完成同步。
+    let local_settings = storage.read_shared_settings()?;
+    let first_connect = local_settings.last_sync_time.trim().is_empty()
+        && !current.cloud_settings_prompted.unwrap_or(false)
+        && remote_files.iter().any(|f| f == "shared-settings.json");
+    if first_connect {
+        let info = fetch_remote_settings(&storage).ok().map(|s| RemoteSettingsInfo {
+            station_name: s.station_name.clone(),
+            stations: s.stations.len(),
+            vehicles: s.vehicles.len(),
+            tonnages: s.tonnages.len(),
+            rate_years: s
+                .fazhan_revenue_rate_by_year
+                .as_ref()
+                .map(|m| m.len())
+                .unwrap_or(0),
+        });
+        return Ok(SaveConfigResult {
+            status: "ask_cloud".into(),
+            message: "检测到云端已有设置（站点/线路/比例），是否拉取到本机？".into(),
+            sync_message: None,
+            cloud_settings: info,
+        });
+    }
 
     let data_files = remote_files
         .iter()
@@ -455,15 +548,129 @@ async fn save_webdav_config(
     } else {
         result.error.clone().unwrap_or_else(|| "同步失败".to_string())
     };
+    let terminal_note = assign_terminal_cloud(&storage, &opts).unwrap_or_default();
     Ok(SaveConfigResult {
         status: "saved".into(),
-        message,
+        message: format!("{message}{terminal_note}"),
         sync_message: Some(sync_message),
+        cloud_settings: None,
     })
 }
 
+/// 首连弹窗选择后完成同步：pull=true 拉取云端设置，false 本机设置覆盖云端。
 #[tauri::command]
-async fn sync_now(state: tauri::State<'_, AppState>) -> Result<sync::SyncResult, String> {
+async fn confirm_cloud_settings(
+    state: tauri::State<'_, AppState>,
+    pull: bool,
+) -> Result<SaveConfigResult, String> {
+    let storage = state.storage.lock().unwrap();
+    let mut config = storage.read_local_config()?;
+    config.cloud_settings_prompted = Some(true);
+    storage.write_local_config(&config)?;
+    let opts = opts_from(&config);
+    let result = sync::sync_all_ex(&storage, &opts, &config.device_id, !pull);
+    let sync_message = if result.ok {
+        format!(
+            "同步完成：上传 {}，下载 {}，合并 {}",
+            result.uploaded, result.downloaded, result.merged
+        )
+    } else {
+        result.error.clone().unwrap_or_else(|| "同步失败".to_string())
+    };
+    let terminal_note = if result.ok {
+        assign_terminal_cloud(&storage, &opts).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Ok(SaveConfigResult {
+        status: if result.ok { "saved".into() } else { "error".into() },
+        message: format!(
+            "{}{terminal_note}",
+            if pull { "已拉取云端设置" } else { "已保留本机设置" }
+        ),
+        sync_message: Some(sync_message),
+        cloud_settings: None,
+    })
+}
+
+/// 云端终端编号分配：读 terminals.json，认回/分配 dj56vNN 并回写。
+/// 失败不阻断同步，返回提示文案（成功时含编号）。
+fn assign_terminal_cloud(storage: &Storage, opts: &WebdavOpts) -> Option<String> {
+    let mut config = storage.read_local_config().ok()?;
+    let registry_json = webdav::webdav_download(opts, "terminals.json").unwrap_or_default();
+    let registry = terminal::parse_registry(&registry_json);
+    let (model, ver) = match (&config.device_model, &config.android_version) {
+        (Some(m), v) if !m.is_empty() => (m.clone(), v.clone().unwrap_or_default()),
+        _ => terminal::device_info_from_build_prop(),
+    };
+    let (next, id, is_new) = terminal::assign_terminal(
+        registry,
+        &config.device_id,
+        &model,
+        &ver,
+        &now_shanghai_iso(),
+    );
+    let body = serde_json::to_string_pretty(&next).ok()?;
+    webdav::webdav_upload(opts, "terminals.json", &body).ok()?;
+    if config.terminal_id.as_deref() != Some(id.as_str()) {
+        config.terminal_id = Some(id.clone());
+        if config.device_model.is_none() && !model.is_empty() {
+            config.device_model = Some(model);
+        }
+        if config.android_version.is_none() && !ver.is_empty() {
+            config.android_version = Some(ver);
+        }
+        storage.write_local_config(&config).ok()?;
+    }
+    Some(if is_new {
+        format!("；本机终端编号 {id}")
+    } else {
+        String::new()
+    })
+}
+
+/// 同步前云端快照：手动同步必留一份；自动同步距上次快照超 24 小时才留，
+/// 避免 5 分钟自动同步反复上传整包。保留最近 5 份，超了删最旧。
+fn snapshot_before_sync(
+    state: &AppState,
+    storage: &Storage,
+    opts: &WebdavOpts,
+    manual: bool,
+) {
+    let now = now_ms();
+    if !manual {
+        let mut last = state.last_snapshot_check_ms.lock().unwrap();
+        if now - *last < 60 * 60 * 1000 {
+            return;
+        }
+        *last = now;
+        let newest = webdav::list_backups(opts)
+            .into_iter()
+            .filter(|b| b.name.starts_with("56-"))
+            .map(|b| b.time_ms)
+            .max()
+            .unwrap_or(0);
+        if newest > 0 && now - newest < 24 * 60 * 60 * 1000 {
+            return;
+        }
+    }
+    let Ok(config) = storage.read_local_config() else { return };
+    let Ok(settings) = storage.read_shared_settings() else { return };
+    let Ok(ledgers) = collect_local_ledgers(storage) else { return };
+    if ledgers.is_empty() {
+        return;
+    }
+    let zip = build_backup_zip(&config, &settings, ledgers);
+    if webdav::create_snapshot(opts, &zip).is_ok() {
+        webdav::prune_snapshots(opts, 5);
+    }
+}
+
+#[tauri::command]
+async fn sync_now(
+    state: tauri::State<'_, AppState>,
+    manual: Option<bool>,
+) -> Result<sync::SyncResult, String> {
     let storage = state.storage.lock().unwrap();
     let config = storage.read_local_config()?;
     if !config.configured() {
@@ -475,7 +682,13 @@ async fn sync_now(state: tauri::State<'_, AppState>) -> Result<sync::SyncResult,
             error: Some("请先在设置中填写 WebDAV 信息".to_string()),
         });
     }
-    Ok(sync::sync_all(&storage, &opts_from(&config), &config.device_id))
+    let opts = opts_from(&config);
+    snapshot_before_sync(&state, &storage, &opts, manual.unwrap_or(false));
+    let result = sync::sync_all(&storage, &opts, &config.device_id);
+    if result.ok {
+        let _ = assign_terminal_cloud(&storage, &opts);
+    }
+    Ok(result)
 }
 
 #[derive(Serialize)]
@@ -563,12 +776,13 @@ async fn create_backup(state: tauri::State<'_, AppState>) -> Result<BackupResult
         .map(|l| l.trips.iter().filter(|t| !t.deleted()).count())
         .sum();
     let months = ledgers.len();
-    let data = build_backup_data(&config, &settings, ledgers);
-    let content = serde_json::to_string_pretty(&data).unwrap();
-    webdav::create_backup(&opts_from(&config), &content)
+    let zip = build_backup_zip(&config, &settings, ledgers);
+    let opts = opts_from(&config);
+    let info = webdav::create_snapshot(&opts, &zip)
         .map_err(|e| format!("备份创建失败：{e}"))?;
+    webdav::prune_snapshots(&opts, 5);
     Ok(BackupResult {
-        message: format!("备份已创建（含 {months} 个月账本、{trips} 条分录）"),
+        message: format!("云端快照 {} 已创建（含 {months} 个月账本、{trips} 条分录，保留最近5份）", info.name),
         ledgers: months,
         trips,
     })
@@ -581,9 +795,16 @@ async fn restore_backup(state: tauri::State<'_, AppState>, path: String) -> Resu
     if !config.configured() {
         return Err("请先配置 WebDAV 后再恢复备份".to_string());
     }
-    let content = webdav::restore_backup(&opts_from(&config), &path)
-        .map_err(|e| format!("备份恢复失败：{e}"))?;
-    let (ledgers, trips) = apply_backup_data(&storage, &content, &config.device_id)
+    // 恢复前先给当前数据留一份快照，恢复错了还能回来
+    let opts = opts_from(&config);
+    snapshot_before_sync(&state, &storage, &opts, true);
+    let bytes = if path.starts_with('/') {
+        webdav::webdav_download_bytes(&opts, &path)
+    } else {
+        webdav::restore_backup(&opts, &path).map(|s| s.into_bytes())
+    }
+    .map_err(|e| format!("备份恢复失败：{e}"))?;
+    let (ledgers, trips) = apply_backup_bytes(&storage, &bytes, &config.device_id)
         .map_err(|e| format!("备份恢复失败：{e}"))?;
     Ok(BackupResult {
         message: format!("备份已恢复（含 {ledgers} 个月账本、{trips} 条分录）"),
@@ -592,7 +813,36 @@ async fn restore_backup(state: tauri::State<'_, AppState>, path: String) -> Resu
     })
 }
 
-/// Write an export file (CSV/HTML) into app data exports dir; returns path.
+/// 导出目录候选：Download/dj56（文件管理可见）→ 应用外部目录 → 内部目录。
+fn export_dirs(app_data_dir: &PathBuf) -> Vec<PathBuf> {
+    vec![
+        PathBuf::from("/storage/emulated/0/Download/dj56"),
+        PathBuf::from(
+            "/storage/emulated/0/Android/data/com.logistics.ledger.mobile/files/exports",
+        ),
+        app_data_dir.join("exports"),
+    ]
+}
+
+fn write_export(app_data_dir: &PathBuf, file_name: &str, content: &[u8]) -> Result<String, String> {
+    let safe: String = file_name
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    let name = if safe.is_empty() { "export.csv".to_string() } else { safe };
+    let mut last_err = String::new();
+    for dir in export_dirs(app_data_dir) {
+        match std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::write(dir.join(&name), content))
+        {
+            Ok(()) => return Ok(dir.join(&name).to_string_lossy().to_string()),
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    Err(format!("导出失败：{last_err}"))
+}
+
+/// Write an export file (CSV/HTML); returns the actual path written.
 #[tauri::command]
 async fn export_file(
     state: tauri::State<'_, AppState>,
@@ -600,15 +850,225 @@ async fn export_file(
     content: String,
 ) -> Result<String, String> {
     let _guard = state.storage.lock().unwrap();
-    let safe: String = file_name
-        .chars()
-        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
-        .collect();
-    let dir = state.app_data_dir.join("exports");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建导出目录失败：{e}"))?;
-    let path = dir.join(if safe.is_empty() { "export.csv".into() } else { safe });
-    std::fs::write(&path, content).map_err(|e| format!("导出失败：{e}"))?;
-    Ok(path.to_string_lossy().to_string())
+    write_export(&state.app_data_dir, &file_name, content.as_bytes())
+}
+
+#[tauri::command]
+async fn delete_backup(state: tauri::State<'_, AppState>, path: String) -> Result<String, String> {
+    let storage = state.storage.lock().unwrap();
+    let config = storage.read_local_config()?;
+    if !config.configured() {
+        return Err("请先配置 WebDAV".to_string());
+    }
+    webdav::webdav_delete_path(&opts_from(&config), &path)?;
+    Ok("快照已删除".to_string())
+}
+
+/// 导出备份到本地文件（56-时间.zip，含全部账本+设置，不含密码）。
+#[tauri::command]
+async fn export_backup_local(state: tauri::State<'_, AppState>) -> Result<BackupResult, String> {
+    let storage = state.storage.lock().unwrap();
+    let config = storage.read_local_config()?;
+    let settings = storage.read_shared_settings()?;
+    let ledgers = collect_local_ledgers(&storage)?;
+    let trips: usize = ledgers
+        .iter()
+        .map(|l| l.trips.iter().filter(|t| !t.deleted()).count())
+        .sum();
+    let months = ledgers.len();
+    let zip = build_backup_zip(&config, &settings, ledgers);
+    let name = format_snapshot_name();
+    let path = write_export(&state.app_data_dir, &name, &zip)?;
+    Ok(BackupResult {
+        message: format!("备份已导出：{path}（含 {months} 个月账本、{trips} 条分录）"),
+        ledgers: months,
+        trips,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportFileInfo {
+    name: String,
+    path: String,
+    size: u64,
+}
+
+/// 列本地可导入的备份文件（导出目录 + Download 根目录的 56-*.zip）。
+#[tauri::command]
+async fn list_import_files(state: tauri::State<'_, AppState>) -> Result<Vec<ImportFileInfo>, String> {
+    let _guard = state.storage.lock().unwrap();
+    let mut dirs = export_dirs(&state.app_data_dir);
+    dirs.push(PathBuf::from("/storage/emulated/0/Download"));
+    let mut out = Vec::new();
+    for dir in dirs {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let lower = name.to_lowercase();
+                if (lower.starts_with("56-") && lower.ends_with(".zip"))
+                    || (lower.starts_with("backup-") && lower.ends_with(".json"))
+                {
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    out.push(ImportFileInfo {
+                        name,
+                        path: entry.path().to_string_lossy().to_string(),
+                        size,
+                    });
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.name.cmp(&a.name));
+    out.dedup_by(|a, b| a.path == b.path);
+    Ok(out)
+}
+
+/// 从本地备份文件导入恢复（zip 或旧 json）。
+#[tauri::command]
+async fn import_backup_file(
+    state: tauri::State<'_, AppState>,
+    path: String,
+) -> Result<BackupResult, String> {
+    let storage = state.storage.lock().unwrap();
+    let config = storage.read_local_config()?;
+    let allowed = export_dirs(&state.app_data_dir)
+        .iter()
+        .any(|d| path.starts_with(&d.to_string_lossy().to_string()))
+        || path.starts_with("/storage/emulated/0/Download/");
+    if !allowed {
+        return Err("只能导入导出目录或 Download 里的备份文件".to_string());
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("读取备份文件失败：{e}"))?;
+    let (ledgers, trips) = apply_backup_bytes(&storage, &bytes, &config.device_id)
+        .map_err(|e| format!("导入恢复失败：{e}"))?;
+    Ok(BackupResult {
+        message: format!("已从本地备份恢复（含 {ledgers} 个月账本、{trips} 条分录）"),
+        ledgers,
+        trips,
+    })
+}
+
+/// 前端原生桥上报机型/安卓版本，存入本机配置供终端显示与云端注册。
+#[tauri::command]
+async fn set_device_info(
+    state: tauri::State<'_, AppState>,
+    model: String,
+    android_version: String,
+) -> Result<String, String> {
+    let storage = state.storage.lock().unwrap();
+    let mut config = storage.read_local_config()?;
+    if !model.trim().is_empty() {
+        config.device_model = Some(model.trim().to_string());
+    }
+    if !android_version.trim().is_empty() {
+        config.android_version = Some(android_version.trim().to_string());
+    }
+    storage.write_local_config(&config)?;
+    Ok(terminal_display_of(&config))
+}
+
+#[tauri::command]
+async fn check_update(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<update::UpdateInfo>, String> {
+    let sources = {
+        let storage = state.storage.lock().unwrap();
+        storage
+            .read_local_config()
+            .ok()
+            .and_then(|c| c.update_sources)
+            .unwrap_or_else(update::default_sources)
+    };
+    update::check_update_with_sources(update::CURRENT_VERSION, &sources)
+}
+
+/// 开始加速下载更新包（后台线程多源竞速），前端轮询 update_status。
+#[tauri::command]
+async fn start_update_download(
+    state: tauri::State<'_, AppState>,
+    info: update::UpdateInfo,
+) -> Result<String, String> {
+    {
+        let mut st = state.update_state.lock().unwrap();
+        if st.running {
+            return Ok("正在下载中".to_string());
+        }
+        st.running = true;
+        st.file_path = String::new();
+        st.progress = update::DownloadProgress {
+            phase: "probing".into(),
+            source: String::new(),
+            downloaded: 0,
+            total: info.size,
+            percent: 0,
+            message: "正在探测加速线路…".into(),
+        };
+    }
+    state
+        .update_cancel
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let sources = {
+        let storage = state.storage.lock().unwrap();
+        storage
+            .read_local_config()
+            .ok()
+            .and_then(|c| c.update_sources)
+            .unwrap_or_else(update::default_sources)
+    };
+    let dest = state
+        .app_data_dir
+        .join("updates")
+        .join(&info.asset_name);
+    let cancel = state.update_cancel.clone();
+    // 状态共享：用全局静态承载进度，避免跨线程借用 AppState
+    let shared = UPDATE_SHARED.clone();
+    {
+        let mut g = shared.lock().unwrap();
+        *g = UpdateState {
+            progress: state.update_state.lock().unwrap().progress.clone(),
+            file_path: String::new(),
+            running: true,
+        };
+    }
+    std::thread::spawn(move || {
+        let shared2 = shared.clone();
+        let result = update::download_update(&info, &sources, &dest, &cancel, &|p| {
+            if let Ok(mut g) = shared2.lock() {
+                g.progress = p;
+            }
+        });
+        let mut g = shared.lock().unwrap();
+        g.running = false;
+        match result {
+            Ok(()) => {
+                g.file_path = dest.to_string_lossy().to_string();
+                g.progress.phase = "done".into();
+                g.progress.percent = 100;
+            }
+            Err(e) => {
+                g.progress.phase = "error".into();
+                g.progress.message = e;
+            }
+        }
+    });
+    Ok("开始下载".to_string())
+}
+
+static UPDATE_SHARED: std::sync::LazyLock<std::sync::Arc<Mutex<UpdateState>>> =
+    std::sync::LazyLock::new(|| std::sync::Arc::new(Mutex::new(UpdateState::default())));
+
+#[tauri::command]
+async fn update_status() -> Result<UpdateState, String> {
+    Ok(UPDATE_SHARED.lock().unwrap().clone())
+}
+
+#[tauri::command]
+async fn cancel_update(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state
+        .update_cancel
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -636,6 +1096,9 @@ pub fn run() {
             app.manage(AppState {
                 storage: Mutex::new(Storage::new(app_data_dir.clone())),
                 app_data_dir,
+                update_state: Mutex::new(UpdateState::default()),
+                update_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                last_snapshot_check_ms: Mutex::new(0),
             });
             Ok(())
         })
@@ -657,7 +1120,17 @@ pub fn run() {
             list_backups,
             create_backup,
             restore_backup,
-            export_file
+            delete_backup,
+            export_file,
+            export_backup_local,
+            list_import_files,
+            import_backup_file,
+            confirm_cloud_settings,
+            set_device_info,
+            check_update,
+            start_update_download,
+            update_status,
+            cancel_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

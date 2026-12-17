@@ -15,10 +15,13 @@ pub struct WebdavOpts {
 impl WebdavOpts {
     fn cloud_dir(&self) -> String {
         let cleaned = self.dir.trim().trim_matches('/');
-        format!("/{}", if cleaned.is_empty() { "logistics_station_ledger" } else { cleaned })
+        format!("/{}", if cleaned.is_empty() { "56" } else { cleaned })
     }
     fn build_url(&self, path: &str) -> String {
         format!("{}{}", self.url.trim_end_matches('/'), path)
+    }
+    pub fn with_dir(&self, dir: &str) -> WebdavOpts {
+        WebdavOpts { dir: dir.to_string(), ..self.clone() }
     }
     fn auth_header(&self) -> String {
         format!(
@@ -187,6 +190,21 @@ pub struct BackupInfo {
 pub fn list_backups(opts: &WebdavOpts) -> Vec<BackupInfo> {
     let cloud_dir = opts.cloud_dir();
     let mut by_name: std::collections::BTreeMap<String, BackupInfo> = Default::default();
+    // 新版快照在同步目录根下：56-时间.zip
+    if let Ok(Some(files)) = list_remote_dir(opts, &cloud_dir) {
+        for name in files {
+            if name.starts_with("56-") && name.ends_with(".zip") {
+                by_name.insert(
+                    name.clone(),
+                    BackupInfo {
+                        time_ms: crate::backup::parse_backup_time_ms(&name),
+                        path: format!("{cloud_dir}/{name}"),
+                        name,
+                    },
+                );
+            }
+        }
+    }
     for dir_name in ["backups", "backup"] {
         let dir_path = format!("{cloud_dir}/{dir_name}");
         if let Ok(Some(files)) = list_remote_dir(opts, &dir_path) {
@@ -251,6 +269,113 @@ pub fn restore_backup(opts: &WebdavOpts, backup_path: &str) -> Result<String, St
     } else {
         last_error
     })
+}
+
+fn request_bytes(
+    opts: &WebdavOpts,
+    method: &str,
+    url: &str,
+    body: Option<&[u8]>,
+    content_type: &str,
+) -> Result<(u16, Vec<u8>), String> {
+    let req = agent()
+        .request(method, url)
+        .set("Authorization", &opts.auth_header());
+    let result = match body {
+        Some(content) => req.set("Content-Type", content_type).send_bytes(content),
+        None => req.call(),
+    };
+    match result {
+        Ok(resp) => {
+            let status = resp.status();
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut resp.into_reader(), &mut buf);
+            Ok((status, buf))
+        }
+        Err(ureq::Error::Status(status, resp)) => {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut resp.into_reader(), &mut buf);
+            Ok((status, buf))
+        }
+        Err(ureq::Error::Transport(t)) => Err(format!("网络请求失败：{t}")),
+    }
+}
+
+pub fn webdav_upload_bytes(opts: &WebdavOpts, file_name: &str, content: &[u8]) -> Result<(), String> {
+    let path = format!("{}/{file_name}", opts.cloud_dir());
+    let (status, _) = request_bytes(opts, "PUT", &opts.build_url(&path), Some(content), "application/zip")?;
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(format!("HTTP {status}"))
+    }
+}
+
+pub fn webdav_download_bytes(opts: &WebdavOpts, path: &str) -> Result<Vec<u8>, String> {
+    let full = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("{}/{path}", opts.cloud_dir())
+    };
+    let (status, body) = request_bytes(opts, "GET", &opts.build_url(&full), None, "")?;
+    if (200..300).contains(&status) {
+        Ok(body)
+    } else {
+        Err(format!("HTTP {status}"))
+    }
+}
+
+pub fn webdav_delete_path(opts: &WebdavOpts, path: &str) -> Result<(), String> {
+    let full = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("{}/{path}", opts.cloud_dir())
+    };
+    let (status, _) = request_bytes(opts, "DELETE", &opts.build_url(&full), None, "")?;
+    if (200..300).contains(&status) || status == 404 {
+        Ok(())
+    } else {
+        Err(format!("删除失败（HTTP {status}）"))
+    }
+}
+
+/// 列任意云端目录；Ok(None) = 目录不存在。
+pub fn webdav_list_dir(opts: &WebdavOpts, dir_name: &str) -> Result<Option<Vec<String>>, String> {
+    let path = format!("/{}", dir_name.trim().trim_matches('/'));
+    match list_remote_dir(opts, &path)? {
+        None => Ok(None),
+        Some(files) => Ok(Some(
+            files.into_iter().filter(|n| n != dir_name.trim_matches('/')).collect(),
+        )),
+    }
+}
+
+/// 云端快照：56-时间.zip 直接存同步目录根下，保留最近 keep 份。
+pub fn create_snapshot(opts: &WebdavOpts, zip_bytes: &[u8]) -> Result<BackupInfo, String> {
+    ensure_dir(opts, &opts.cloud_dir())?;
+    let name = crate::backup::format_snapshot_name();
+    webdav_upload_bytes(opts, &name, zip_bytes)
+        .map_err(|e| format!("快照上传失败：{e}"))?;
+    Ok(BackupInfo {
+        time_ms: crate::backup::parse_backup_time_ms(&name),
+        path: format!("{}/{name}", opts.cloud_dir()),
+        name,
+    })
+}
+
+pub fn prune_snapshots(opts: &WebdavOpts, keep: usize) -> usize {
+    let mut snaps: Vec<BackupInfo> = list_backups(opts)
+        .into_iter()
+        .filter(|b| b.name.starts_with("56-") && b.name.ends_with(".zip"))
+        .collect();
+    snaps.sort_by(|a, b| b.time_ms.cmp(&a.time_ms));
+    let mut deleted = 0;
+    for old in snaps.into_iter().skip(keep) {
+        if webdav_delete_path(opts, &old.path).is_ok() {
+            deleted += 1;
+        }
+    }
+    deleted
 }
 
 /// Parse basenames out of a PROPFIND multistatus body, tolerating any

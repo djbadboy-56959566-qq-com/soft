@@ -1,1 +1,11 @@
-{"assets":["dj56-v2.0.1-x86_64.apk","dj56-v2.0.1-arm64.apk"],"build":"bash build.sh","name":"dj56","notes":"物流站点账本 Rust 版（Tauri 2）Android APK。\n\n- dj56-v{version}-x86_64.apk：ApkStart / x86_64 模拟器用\n- dj56-v{version}-arm64.apk：安卓手机用（arm64）\n- 修复启动卡在「加载中」：命令改为 async、启动超时与可见错误提示\n- 数据格式与旧版兼容（ledger-YYYY-MM.json / shared-settings.json，坚果云 WebDAV 同步）\n- debug 签名测试包，不要覆盖安装到装有旧版数据的手机上（签名不同会失败，卸载会清本地数据）\n\n源码在仓库 `logistics-ledger/` 目录。联系方式 TG: @djkyc","title":"dj56 物流站点账本 V{version}","version_file":"src-tauri/tauri.conf.json","version_pattern":"\"version\": \"([^\"]+)\""}
+{
+  "name": "dj56v",
+  "version": "0.1.03",
+  "assets": [
+    "dj56v-v0.1.03-x86_64.apk",
+    "dj56v-v0.1.03-arm64.apk"
+  ],
+  "build": "bash build.sh",
+  "title": "dj56v 物流站点账本 V{version}",
+  "notes": "物流站点账本 dj56v（Rust/Tauri 2）Android APK。\n\n- dj56v-v{version}-x86_64.apk：ApkStart / x86_64 模拟器用\n- dj56v-v{version}-arm64.apk：安卓手机用（arm64）\n- 五页满屏：首页趋势/年度概览、录入（车牌两段、临时加价、最近录入）、仪表盘查改流水、报表月/年、设置基础/线路站点/关于\n- 公式：每车利润 = 到站收入 + 发站现付 − 送货 − 赔偿 − 车运价 − 临时加价；发站/到站按比例分，水分超初计记 0\n- WebDAV 同步（坚果云等，目录 56）、云端快照、本地备份 56-时间.zip\n- 在线更新加速多源下载、失败切源、下载完自动安装\n- 数据格式与旧版兼容；只保留最新一版 Release，首版 v0.1.01 存档在仓库 logistics-ledger/archive/\n\n源码与文档在仓库 logistics-ledger/ 目录。\n联系方式：微信 adjleivs（暗号 dj56）· Telegram @djkyc · Email aff@v.cd"
+}

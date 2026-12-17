@@ -6,4 +6,7 @@ pub mod models;
 pub mod storage;
 pub mod sync;
 pub mod timeutil;
+pub mod terminal;
+pub mod update;
 pub mod webdav;
+pub mod ziputil;

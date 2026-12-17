@@ -1,36 +1,110 @@
-# 物流站点账本 · Rust 移动端
+# 物流站点账本 dj56v
 
-Tauri 2（Rust 内核 + 原生 HTML/CSS/JS 前端）重写的移动端，替代旧 Expo/React Native 版。
-数据格式、WebDAV 目录与文件名与旧版完全兼容（`ledger-YYYY-MM.json`、`shared-settings.json`、
-默认目录 `logistics_station_ledger`、备份 `backup/`），旧版同步到坚果云的数据可直接拉取。
+物流站点每车记账的安卓软件，Rust（Tauri 2）编写：Rust 内核管数据、同步与计算，
+界面用系统 WebView，体积小（单包约 9–10MB）、占用低。数据格式与旧版兼容，
+旧版同步到坚果云的数据新版可直接拉取。
 
-## 结构
-- `core/` — 纯 Rust 核心逻辑（模型、公式、存储、WebDAV、同步、备份），`cargo test` 可独立跑
-- `src-tauri/` — Tauri 应用壳与命令层（全部命令串行加锁）
-- `ui/` — 前端（无框架，浏览器打开 `ui/index.html` 有模拟数据可预览）
+当前版本：**v0.1.03**。发布包在仓库 Releases 页，只保留最新一版；
+首版 v0.1.01 双架构包永久存档在 `archive/` 目录，不放在发布页面。
 
-## 工具链
-- Rust：`~/workspace/rust-toolchain/`（rustup，含 aarch64/x86_64 Android targets）
-- Android：`~/workspace/android-toolchain/`（JDK 17、SDK 35、NDK 27）
-- 环境脚本：`./env.sh`（source 后可用 cargo / cargo tauri）
+## 功能
 
-## 构建
+- **首页**：本月总收入利润趋势（按天柱状，亏损日红柱，点柱看当天），
+  年度概览（年份选择、总车次/总收入利润/发站应/到站应/总水分/累计赔偿，
+  每卡带月均与公式说明、每月利润图），右上角主题色（Theme Color）自选配置。
+- **录入**：车牌分两段（省份简称+字母，输拼音首字母点选省份，第二段自动大写），
+  车运价、临时加价（超重/临时加运费，选填）、发站初计、发站现付、送货、赔偿、
+  到站收入；保存/新增/清空；下方最近录入列表点一条进编辑。
+  发站/到站默认跟默认固定线路，车型/吨位与设置挂钩。
+- **仪表盘**：筛选全在此页（线路/发站/到站联动、年份、月份、车牌、车型、
+  按日期/利润排序、只看亏损），查询汇总与流水表格（每页 10 车分页），
+  点一行展开修改全部金额（含临时加价）或删除，改完报表自动重算。
+- **报表**：月度/年度总报表切换，黄色提示到站超初计与亏损车次，
+  汇总卡片、记录明细（每页 10 车分页，点行进编辑），打印预览、导出 CSV；
+  年度含每月明细表与水分逐月累积。
+- **设置**：基础（站点名称、发站比例、同步与备份、WebDAV 配置）、
+  线路站点（站点自建、固定线路增删设默认、车型吨位增删）、
+  关于（版本、检查更新、功能介绍、仓库地址、联系方式）。
+- 全软件满屏一页不用拖拉；欢迎提示可勾选不再显示；
+  终端自动识别机型与安卓版本，编号 dj56v01、dj56v02…按接入云端顺序分配。
+
+## 公式说明
+
+- 每车利润 = 到站收入 + 发站现付 − 送货 − 赔偿 − 车运价 − 临时加价。
+- 先筛选再汇总：按年份+月份取记录，再按线路、发站、到站、车牌、车型过滤，
+  已删除不算，逐项相加。总收入利润为每车利润相加；车运价汇总含临时加价
+  （明细分开显示）；送货赔偿、发站总现付逐车相加。
+- 发站应收入利润 = Σ每车利润 × 发站比例；到站应收入利润 = Σ每车利润 × (1 − 发站比例)。
+  发站比例在设置页自定（如发站 45% / 到站 55%，到站自动补满 100），
+  也可按年度+线路单独配，未配用全局；亏损同比例分担。
+- 水分：每车记。发站初计是发站统计毛利，到站收入是收到的实毛利；
+  到站超过初计时按到站收入算利润，该车水分记 0、不抵扣其它车；
+  每月相加，年度累积 12 个月，报表黄色提示超初计车数、超出合计与车牌。
+- 亏损车明细红色显示，报表顶部提示亏损车数与合计，汇总照常扣亏损。
+
+验算例：一车车运价 2000、发站初计 5200、发站现付 300、送货 100、赔偿 50、
+到站收入 5000，利润 3150；发站 45% 得 1417.50，到站 55% 得 1732.50，水分 200。
+
+## 安装与在线更新
+
+- `dj56v-v<版本>-x86_64.apk`：ApkStart / x86_64 模拟器用。
+- `dj56v-v<版本>-arm64.apk`：安卓手机用（arm64）。最低安卓 7.0。
+- 覆盖安装保留数据（同签名）。手机上装有旧版且本地数据未同步时，
+  不要卸载旧版、不要用不同签名包覆盖，先确认数据已同步或备份。
+- 在线更新：设置 → 关于 → 检查更新（也可双击版本号）。
+  更新从本仓库 Releases 拉取，内置多个加速线路并行测速选最快、
+  失败自动切源、断点续传、GitHub 直连兜底，下载完自动拉起安装，数据保留。
+  加速线路可在关于页增删、恢复默认。
+
+## WebDAV 同步与备份
+
+- 设置 → 基础 → WebDAV 配置（扩展模式，默认收缩，点标题展开）：
+  服务器内置坚果云（`https://dav.jianguoyun.com/dav/`）、
+  InfiniCLOUD（`https://dav.infini-cloud.net/dav/`）与自定义；
+  填地址、账号、密码（坚果云用应用密码，不是登录密码）、目录（默认 `56`），
+  测试连接后保存配置。旧目录 `logistics_station_ledger` 的数据同步前自动迁移。
+- 同步：自动同步开关 + 立即同步，多设备读写同一份账；
+  数据按月存 `ledger-YYYY-MM.json`，共享设置 `shared-settings.json`。
+  新设备第一次连云端时软件会弹窗问是否拉取云端设置（站点/线路/比例）。
+- 云端快照：同步前自动留一份，保留最近 5 份、超了删最旧，可恢复可删除。
+- 本地备份：导出备份到本地 / 从本地导入恢复。备份文件名为 `56-时间.zip`
+  （如 `56-20261217-1330.zip`），含全部月份录入数据与设置，不含 WebDAV 密码。
+
+## 构建方法
+
+工具链：Rust（rustup，含 aarch64/x86_64 Android targets）、JDK 17、
+Android SDK 35 / build-tools 35、NDK 27、Gradle 8.13、AGP 8.8.2、Kotlin 2.0.21。
+
 ```bash
-source ./env.sh
-cd core && cargo test          # 核心逻辑测试
-cd .. && cargo tauri android init --ci   # 首次生成 Android 工程（已生成可跳过）
-cargo tauri android build --apk --target x86_64   # ApkStart 测试包
+cd core && cargo test                 # 核心逻辑测试
+cargo tauri android build --apk --target x86_64   # ApkStart 包
 cargo tauri android build --apk --target aarch64  # 手机包
 ```
-产物在 `src-tauri/gen/android/app/build/outputs/apk/` 下。
-测试包用 debug 签名；正式签名需在 `src-tauri/gen/android/app/build.gradle.kts`
-配置 release signingConfig 后重新构建（签名文件不要进仓库、不要发聊天）。
 
-注意：本机 SDK 只有 35、Java 直连下载易超时，`src-tauri/gen/android/` 已手动降级
-（compile/targetSdk 35、AGP 8.8.2、Kotlin 2.0.21、Gradle 8.13 本地 zip、
-`android.useAndroidX=true`、release 用 debug 签名）。重跑 `cargo tauri android init`
-会覆盖这些改动，需按上面清单重新打补丁；构建前先 `unset http_proxy https_proxy`
-（env.sh 的本地镜像转发靠 init.d 脚本，不走代理变量）。
+仓库根目录的 `build.sh` 是 GitHub Actions 流水线用的完整构建脚本：
+装工具链、生成 Android 工程并打全部补丁（SDK 35、AGP/Kotlin/Gradle 固定版本、
+R8 压缩+资源收缩与 keep 规则、原生桥 MainActivity、Manifest 权限与 FileProvider、
+图标），双架构打包并清理旧 Release。前端 `ui/app.src.js` 经 esbuild 转译压缩为
+`ui/app.js`（ES2019 + IIFE + minify，兼容旧 WebView）。
 
-## 口径说明
-计算公式暂时沿用旧移动端口径，集中在 `core/src/calc.rs`，待用户定版后统一修改。
+签名说明：测试包用固定 debug 签名以便覆盖升级。签名私钥不在仓库里；
+CI 从仓库 Actions secret `DJ56_DEBUG_KEYSTORE_B64` 读取（keystore 文件的 base64，
+标准 debug 口令），流水线需把该 secret 传入 build.sh 的环境变量。
+未配置时 CI 包签名每次都会变，无法覆盖安装上一版。
+
+## 版本与发布规则
+
+- 发布名 `dj56v-v<版本>-x86_64.apk` / `dj56v-v<版本>-arm64.apk`，
+  一个软件版本、两个架构包，功能相同，不分 A/B 版。
+- 推送 `logistics-ledger/` 变更触发流水线构建并发布 Release
+  （tag `dj56v-v<版本>`）；只保留 dj56v 最新一版 Release，
+  旧版自动清理，不动仓库里其它项目的 Release。
+- 首版 v0.1.01 双架构包永久存档在 `archive/` 目录，不进发布页面。
+- 源码在本目录：`core/`（Rust 内核）、`src-tauri/`（Tauri 壳与命令层）、
+  `ui/`（原生 HTML/CSS/JS 前端）。
+
+## 联系方式
+
+- 微信：adjleivs（暗号 dj56）
+- Telegram：@djkyc
+- Email：aff@v.cd

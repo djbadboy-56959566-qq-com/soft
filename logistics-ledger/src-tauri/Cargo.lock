@@ -1531,8 +1531,9 @@ dependencies = [
 
 [[package]]
 name = "ledger-core"
-version = "2.0.0"
+version = "0.1.1"
 dependencies = [
+ "flate2",
  "serde",
  "serde_json",
  "ureq",
@@ -1621,7 +1622,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "logistics-ledger"
-version = "2.0.0"
+version = "0.1.3"
 dependencies = [
  "ledger-core",
  "serde",
@@ -3339,7 +3340,9 @@ dependencies = [
  "log",
  "once_cell",
  "rustls",
+ "rustls-webpki",
  "url",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -3603,6 +3606,12 @@ dependencies = [
  "soup3-sys",
  "system-deps 9.0.1",
 ]
+
+[[package]]
+name = "webpki-roots"
+version = "0.25.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f20c57d8d7db6d3b86154206ae5d8fba62dd39573114de97c2cb0578251f8e1"
 
 [[package]]
 name = "webview2-com"

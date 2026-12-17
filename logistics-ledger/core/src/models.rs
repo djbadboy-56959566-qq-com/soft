@@ -29,6 +29,9 @@ pub struct Trip {
     pub departure_cash: f64,
     #[serde(default)]
     pub freight: f64,
+    /// 临时加价（超重/临时加运费），旧数据无此字段默认 0。
+    #[serde(default)]
+    pub temp_surcharge: f64,
     #[serde(default)]
     pub in_kind_compensation: f64,
     #[serde(default)]
@@ -75,6 +78,20 @@ fn default_station_status() -> String {
     "运行中".to_string()
 }
 
+/// 固定线路（设置-线路维护，录入默认与仪表盘筛选共用）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FixedRoute {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub departure_station: String,
+    #[serde(default)]
+    pub arrival_station: String,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalConfig {
@@ -100,6 +117,22 @@ pub struct LocalConfig {
     pub last_entry_arrival_station: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_seen_onboarding: Option<bool>,
+    /// 主题色 Theme Color（#rrggbb），None 用默认蓝。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_color: Option<String>,
+    /// 终端编号 dj56v01/v02…，连云端后按接入顺序分配。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub android_version: Option<String>,
+    /// 在线更新加速源（前缀模板列表），None 用内置多源。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_sources: Option<Vec<String>>,
+    /// 新设备首连云端设置弹窗是否已问过。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_settings_prompted: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,7 +154,9 @@ fn default_theme() -> String {
 pub fn default_webdav_url() -> String {
     "https://dav.jianguoyun.com/dav/".to_string()
 }
-pub const DEFAULT_WEBDAV_DIR: &str = "logistics_station_ledger";
+pub const DEFAULT_WEBDAV_DIR: &str = "56";
+/// 旧版默认目录；新目录为空时自动从旧目录迁移数据，避免旧云端数据看不见。
+pub const LEGACY_WEBDAV_DIR: &str = "logistics_station_ledger";
 
 impl Default for LocalConfig {
     fn default() -> Self {
@@ -137,6 +172,12 @@ impl Default for LocalConfig {
             last_entry_departure_station: None,
             last_entry_arrival_station: None,
             has_seen_onboarding: None,
+            theme_color: None,
+            terminal_id: None,
+            device_model: None,
+            android_version: None,
+            update_sources: None,
+            cloud_settings_prompted: None,
             created_at: None,
             updated_at: None,
             created_by_device_id: None,
@@ -192,6 +233,13 @@ pub struct SharedSettings {
         Option<BTreeMap<String, BTreeMap<String, f64>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fazhan_revenue_rate: Option<f64>,
+    /// 全局发站占比（0-1），到站自动补满；年度+线路配置优先于它。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fazhan_rate: Option<f64>,
+    #[serde(default)]
+    pub fixed_routes: Vec<FixedRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_route_id: Option<String>,
     #[serde(default)]
     pub last_sync_time: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,7 +285,7 @@ impl Default for SharedSettings {
             .iter()
             .map(|s| s.to_string())
             .collect(),
-            tonnages: ["17T", "27T", "30T", "32T", "33T", "34T"]
+            tonnages: ["17T", "27T", "32T", "34T"]
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
@@ -248,6 +296,9 @@ impl Default for SharedSettings {
             fazhan_revenue_rate_by_year: Some(BTreeMap::new()),
             fazhan_revenue_rate_by_year_and_route: Some(BTreeMap::new()),
             fazhan_revenue_rate: None,
+            fazhan_rate: None,
+            fixed_routes: Vec::new(),
+            default_route_id: None,
             last_sync_time: String::new(),
             created_at: None,
             updated_at: None,
@@ -373,10 +424,10 @@ mod tests {
         assert_eq!(s.station_name, "默认站点");
         assert_eq!(s.stations.len(), 4);
         assert_eq!(s.vehicles.len(), 14);
-        assert_eq!(s.tonnages.len(), 6);
+        assert_eq!(s.tonnages.len(), 4);
         let c = LocalConfig::default();
         assert_eq!(c.webdav_url, "https://dav.jianguoyun.com/dav/");
-        assert_eq!(c.dir(), "logistics_station_ledger");
+        assert_eq!(c.dir(), "56");
     }
 
     #[test]

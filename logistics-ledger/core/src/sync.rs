@@ -69,6 +69,9 @@ pub fn settings_signature(settings: &SharedSettings) -> String {
         "fazhanRevenueRateByYear": settings.fazhan_revenue_rate_by_year.clone().unwrap_or_default(),
         "fazhanRevenueRateByYearAndRoute": settings.fazhan_revenue_rate_by_year_and_route.clone().unwrap_or_default(),
         "fazhanRevenueRate": settings.fazhan_revenue_rate,
+        "fazhanRate": settings.fazhan_rate,
+        "fixedRoutes": settings.fixed_routes,
+        "defaultRouteId": settings.default_route_id,
     });
     stable_stringify(&value)
 }
@@ -106,8 +109,19 @@ struct Counters {
 }
 
 pub fn sync_all(storage: &Storage, opts: &WebdavOpts, device_id: &str) -> SyncResult {
+    sync_all_ex(storage, opts, device_id, false)
+}
+
+/// local_wins_first：新设备首连时用户在弹窗选择不拉取云端设置，
+/// 本机设置上传覆盖云端（账本仍按合并规则）。
+pub fn sync_all_ex(
+    storage: &Storage,
+    opts: &WebdavOpts,
+    device_id: &str,
+    local_wins_first: bool,
+) -> SyncResult {
     let mut c = Counters { uploaded: 0, downloaded: 0, merged: 0 };
-    match sync_inner(storage, opts, device_id, &mut c) {
+    match sync_inner(storage, opts, device_id, &mut c, local_wins_first) {
         Ok(()) => SyncResult {
             ok: true,
             uploaded: c.uploaded,
@@ -122,6 +136,35 @@ pub fn sync_all(storage: &Storage, opts: &WebdavOpts, device_id: &str) -> SyncRe
             merged: c.merged,
             error: Some(error),
         },
+    }
+}
+
+/// 目录改名迁移：新目录 56 无数据而旧目录 logistics_station_ledger
+/// 有数据时，把旧数据文件复制到新目录，避免旧云端数据看不见。
+/// 任何一步失败都静默放弃迁移（同步本身照常进行/报错）。
+fn migrate_legacy_dir(opts: &WebdavOpts) {
+    if opts.dir.trim().trim_matches('/') != crate::models::DEFAULT_WEBDAV_DIR {
+        return;
+    }
+    let is_data = |f: &str| {
+        f == "shared-settings.json" || f == "terminals.json" || parse_ledger_file_name(f).is_some()
+    };
+    let Ok(Some(current)) = webdav::webdav_list_dir(opts, crate::models::DEFAULT_WEBDAV_DIR)
+    else {
+        return;
+    };
+    if current.iter().any(|f| is_data(f)) {
+        return;
+    }
+    let Ok(Some(legacy)) = webdav::webdav_list_dir(opts, crate::models::LEGACY_WEBDAV_DIR)
+    else {
+        return;
+    };
+    let legacy_opts = opts.with_dir(crate::models::LEGACY_WEBDAV_DIR);
+    for file in legacy.iter().filter(|f| is_data(f)) {
+        if let Ok(content) = webdav::webdav_download(&legacy_opts, file) {
+            let _ = webdav::webdav_upload(opts, file, &content);
+        }
     }
 }
 
@@ -168,8 +211,10 @@ fn sync_inner(
     opts: &WebdavOpts,
     device_id: &str,
     c: &mut Counters,
+    local_wins_first: bool,
 ) -> Result<(), String> {
     let now_iso = now_shanghai_iso();
+    migrate_legacy_dir(opts);
     let remote_files = webdav::webdav_list(opts)
         .map_err(|e| if e.is_empty() { "获取云端文件列表失败".to_string() } else { e })?;
     let remote_set: BTreeSet<&str> = remote_files.iter().map(|s| s.as_str()).collect();
@@ -185,7 +230,12 @@ fn sync_inner(
         let remote_sig = settings_signature(&remote_settings);
         let is_first_sync = local_settings.last_sync_time.trim().is_empty();
 
-        if is_first_sync {
+        if is_first_sync && local_wins_first {
+            let mut to_upload = local_settings.clone();
+            stamp_settings(&mut to_upload, device_id, &now_iso);
+            upload(opts, c, "shared-settings.json", &serde_json::to_string(&to_upload).unwrap())?;
+            storage.write_shared_settings(&to_upload)?;
+        } else if is_first_sync {
             // Cloud wins; only a just-typed station name is kept.
             let local_name = local_settings.station_name.trim().to_string();
             let keep = !local_name.is_empty()
