@@ -6,22 +6,26 @@ on:
       tag:
         description: Release tag to upload packages to
         required: true
-        default: flectar-mail-lite-v0.1.1
-      run_win_macx64:
-        description: Run id with Windows x64/arm64 and macOS x64 artifacts
-        required: true
-      run_linux:
-        description: Run id with Linux x64/arm64 artifacts
+        default: flectar-mail-lite-v0.1.2
+      run_all:
+        description: Main build run id with all platform artifacts
         required: true
       run_android:
-        description: Run id with Android artifact
-        required: true
+        description: Optional override run id for the Android artifact
+        required: false
+        default: ""
       run_ios:
-        description: Run id with iOS artifact
-        required: true
+        description: Optional override run id for the iOS artifact
+        required: false
+        default: ""
       run_macarm:
-        description: Run id with macOS arm64 artifact
-        required: true
+        description: Optional override run id for the macOS arm64 artifact
+        required: false
+        default: ""
+      oem_from_tag:
+        description: Previous release tag holding the OEM archive
+        required: false
+        default: flectar-mail-lite-v0.1.1
 
 permissions:
   contents: write
@@ -31,67 +35,125 @@ jobs:
   upload:
     runs-on: ubuntu-22.04
     steps:
-      - name: Download Windows and macOS x64 packages
+      - name: Download all packages from the main run
         uses: actions/download-artifact@v4
         with:
-          run-id: ${{ inputs.run_win_macx64 }}
+          run-id: ${{ inputs.run_all }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: pkg/winmac
-      - name: Download Linux packages
-        uses: actions/download-artifact@v4
-        with:
-          run-id: ${{ inputs.run_linux }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: pkg/linux
-      - name: Download Android package
+          path: pkg/all
+      - name: Download Android override
+        if: inputs.run_android != ''
         uses: actions/download-artifact@v4
         with:
           run-id: ${{ inputs.run_android }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           name: flectar-mail-android-signed-arm64
-          path: pkg/android
-      - name: Download iOS package
+          path: pkg/override-android
+      - name: Download iOS override
+        if: inputs.run_ios != ''
         uses: actions/download-artifact@v4
         with:
           run-id: ${{ inputs.run_ios }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           name: flectar-mail-ios-arm64
-          path: pkg/ios
-      - name: Download macOS arm64 package
+          path: pkg/override-ios
+      - name: Download macOS arm64 override
+        if: inputs.run_macarm != ''
         uses: actions/download-artifact@v4
         with:
           run-id: ${{ inputs.run_macarm }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           name: flectar-mail-macos-arm64
-          path: pkg/macarm
+          path: pkg/override-macarm
       - name: Rename, verify and upload to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p out
-          cp pkg/winmac/flectar-mail-windows-x64/flectar-mail-windows-x64.zip out/flectar-mail-lite-windows-x64.zip
-          cp pkg/winmac/flectar-mail-windows-arm64/flectar-mail-windows-arm64.zip out/flectar-mail-lite-windows-arm64.zip
-          cp pkg/linux/flectar-mail-linux-x64/appimage/flectar-mail.AppImage out/flectar-mail-lite-linux-x64.AppImage
-          cp pkg/linux/flectar-mail-linux-arm64/appimage/flectar-mail.AppImage out/flectar-mail-lite-linux-arm64.AppImage
-          cp pkg/macarm/flectar-mail-macos-arm64.zip out/flectar-mail-lite-macos-arm64.zip
-          cp pkg/winmac/flectar-mail-macos-x64/flectar-mail-macos-x64.zip out/flectar-mail-lite-macos-x64.zip
-          cp pkg/ios/flectar-mail-ios-arm64.ipa out/flectar-mail-lite-ios-arm64.ipa
-          cp pkg/android/flectar-mail.apk out/flectar-mail-lite-android-arm64.apk
+          find pkg -type f | sort
+          pick() {
+            dest="$1"; shift
+            for glob in "$@"; do
+              for f in $glob; do
+                if [ -f "$f" ]; then cp "$f" "out/$dest"; echo "$dest <- $f"; return 0; fi
+              done
+            done
+            echo "MISSING $dest ($*)" >&2; exit 1
+          }
+          pick flectar-mail-lite-windows-x64.zip \
+            'pkg/all/flectar-mail-windows-x64/flectar-mail-windows-x64.zip' \
+            'pkg/all/flectar-mail-windows-x64/target/flectar-mail-windows-x64.zip'
+          pick flectar-mail-lite-windows-x64-setup.exe \
+            'pkg/all/flectar-mail-windows-x64/flectar-mail-windows-x64-setup.exe' \
+            'pkg/all/flectar-mail-windows-x64/target/flectar-mail-windows-x64-setup.exe'
+          pick flectar-mail-lite-windows-arm64.zip \
+            'pkg/all/flectar-mail-windows-arm64/flectar-mail-windows-arm64.zip' \
+            'pkg/all/flectar-mail-windows-arm64/target/flectar-mail-windows-arm64.zip'
+          pick flectar-mail-lite-windows-arm64-setup.exe \
+            'pkg/all/flectar-mail-windows-arm64/flectar-mail-windows-arm64-setup.exe' \
+            'pkg/all/flectar-mail-windows-arm64/target/flectar-mail-windows-arm64-setup.exe'
+          pick flectar-mail-lite-macos-arm64.zip \
+            'pkg/override-macarm/flectar-mail-macos-arm64.zip' \
+            'pkg/all/flectar-mail-macos-arm64/flectar-mail-macos-arm64.zip' \
+            'pkg/all/flectar-mail-macos-arm64/target/macos/flectar-mail-macos-arm64.zip'
+          pick flectar-mail-lite-macos-arm64.dmg \
+            'pkg/override-macarm/flectar-mail-macos-arm64.dmg' \
+            'pkg/all/flectar-mail-macos-arm64/flectar-mail-macos-arm64.dmg' \
+            'pkg/all/flectar-mail-macos-arm64/target/macos/flectar-mail-macos-arm64.dmg'
+          pick flectar-mail-lite-macos-x64.zip \
+            'pkg/all/flectar-mail-macos-x64/flectar-mail-macos-x64.zip' \
+            'pkg/all/flectar-mail-macos-x64/target/macos/flectar-mail-macos-x64.zip'
+          pick flectar-mail-lite-macos-x64.dmg \
+            'pkg/all/flectar-mail-macos-x64/flectar-mail-macos-x64.dmg' \
+            'pkg/all/flectar-mail-macos-x64/target/macos/flectar-mail-macos-x64.dmg'
+          pick flectar-mail-lite-linux-x64.AppImage \
+            'pkg/all/flectar-mail-linux-x64/appimage/flectar-mail.AppImage' \
+            'pkg/all/flectar-mail-linux-x64/target/appimage/flectar-mail.AppImage'
+          pick flectar-mail-lite-linux-x64.deb \
+            'pkg/all/flectar-mail-linux-x64/deb/*.deb' \
+            'pkg/all/flectar-mail-linux-x64/target/deb/*.deb'
+          pick flectar-mail-lite-linux-arm64.AppImage \
+            'pkg/all/flectar-mail-linux-arm64/appimage/flectar-mail.AppImage' \
+            'pkg/all/flectar-mail-linux-arm64/target/appimage/flectar-mail.AppImage'
+          pick flectar-mail-lite-linux-arm64.deb \
+            'pkg/all/flectar-mail-linux-arm64/deb/*.deb' \
+            'pkg/all/flectar-mail-linux-arm64/target/deb/*.deb'
+          pick flectar-mail-lite-linux-x64.rpm \
+            'pkg/all/flectar-mail-rpm-x64/flectar-mail.rpm' \
+            'pkg/all/flectar-mail-rpm-x64/target/rpm/flectar-mail.rpm'
+          pick flectar-mail-lite-linux-arm64.rpm \
+            'pkg/all/flectar-mail-rpm-arm64/flectar-mail.rpm' \
+            'pkg/all/flectar-mail-rpm-arm64/target/rpm/flectar-mail.rpm'
+          pick flectar-mail-lite-linux-x64.flatpak \
+            'pkg/all/flectar-mail-flatpak-x64/flectar-mail.flatpak' \
+            'pkg/all/flectar-mail-flatpak-x64/target/flatpak/flectar-mail.flatpak'
+          pick flectar-mail-lite-linux-arm64.flatpak \
+            'pkg/all/flectar-mail-flatpak-arm64/flectar-mail.flatpak' \
+            'pkg/all/flectar-mail-flatpak-arm64/target/flatpak/flectar-mail.flatpak'
+          pick flectar-mail-lite-android-arm64.apk \
+            'pkg/override-android/flectar-mail.apk' \
+            'pkg/all/flectar-mail-android-signed-arm64/flectar-mail.apk'
+          pick flectar-mail-lite-ios-arm64.ipa \
+            'pkg/override-ios/flectar-mail-ios-arm64.ipa' \
+            'pkg/all/flectar-mail-ios-arm64/flectar-mail-ios-arm64.ipa'
           ls -la out
+          test "$(ls out | wc -l)" -eq 18
           for z in out/flectar-mail-lite-windows-x64.zip out/flectar-mail-lite-windows-arm64.zip; do
             echo "== $z"; unzip -l "$z"
             if unzip -l "$z" | grep -qiE 'pdfium\.(dll|so|dylib)'; then echo "pdfium must not be packaged"; exit 1; fi
           done
           gh release upload "${{ inputs.tag }}" out/* --clobber --repo "${{ github.repository }}"
-      - name: Carry over OEM first-edition archive
+      - name: Carry over OEM archive and publish checksums
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p oem
-          gh release download flectar-mail-lite-v0.1.0 --repo "${{ github.repository }}" \
+          gh release download "${{ inputs.oem_from_tag }}" --repo "${{ github.repository }}" \
             --pattern 'OEM-flectar-mail-lite-v0.10-B.7z' --dir oem
           echo "415038e998140d68c6880c98cc5745b8bdb7a4fde9123369ee74c389cc463cff  oem/OEM-flectar-mail-lite-v0.10-B.7z" | sha256sum -c -
-          ls -la oem
-          gh release upload "${{ inputs.tag }}" oem/OEM-flectar-mail-lite-v0.10-B.7z --clobber --repo "${{ github.repository }}"
+          cp oem/OEM-flectar-mail-lite-v0.10-B.7z out/
+          (cd out && sha256sum flectar-mail-lite-* OEM-* > SHA256SUMS && cat SHA256SUMS)
+          gh release upload "${{ inputs.tag }}" out/OEM-flectar-mail-lite-v0.10-B.7z out/SHA256SUMS \
+            --clobber --repo "${{ github.repository }}"
