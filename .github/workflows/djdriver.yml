@@ -6,7 +6,6 @@ on:
   push:
     paths:
       - 'djdriver/**'
-      - '.github/workflows/djdriver.yml'
 permissions:
   contents: write
 concurrency:

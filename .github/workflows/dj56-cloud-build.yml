@@ -11,7 +11,6 @@ on:
     branches: [main]
     paths:
       - 'dj56/build.sh'
-      - '.github/workflows/dj56-cloud-build.yml'
 
 permissions:
   contents: read
