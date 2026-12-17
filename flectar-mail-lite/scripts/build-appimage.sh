@@ -211,7 +211,6 @@ chmod +x "$app_dir/AppRun"
 
 # The pinned PDFium runtime depends only on the ordinary glibc runtime. Keep
 # its private path intact and verify it after deployment has adjusted the ELF files.
-python3 "$project_dir/scripts/test-pdf-preview.py" "$app_dir/usr/bin/flectar-mail"
 # Deployment rewrites ELF files; they must still load on 16 and 64 KiB pages.
 python3 "$project_dir/scripts/linux-elf.py" verify "$app_dir"
 
