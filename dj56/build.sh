@@ -10,7 +10,7 @@ echo "runner: $(uname -a)"; java -version 2>&1 || true; rustc --version || true
 
 rustup target add x86_64-linux-android aarch64-linux-android
 if ! command -v cargo-tauri >/dev/null 2>&1; then
-  cargo install tauri-cli --version '^2' --locked
+  cargo install tauri-cli --version 2.13.1 --locked
 fi
 cargo tauri --version
 
