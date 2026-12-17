@@ -155,3 +155,12 @@
 - 发布：soft Release Flectar-Mail-Lite-v0.1.1（tag flectar-mail-lite-v0.1.1），9 资产=8 包+OEM 存档（OEM 41,596,329 B，CI 内 sha256 校验与保全值一致）。8 包 MiB：Win x64 37.08、Win arm64 35.35、mac arm64 33.76、mac x64 36.43、Linux x64 38.15、Linux arm64 37.15、Android 39.08、iOS 34.38。8 包直链 HEAD 全 200。旧发布 v0.1.0（id 484509918）与旧 tag 已删，Lite 发布只剩 v0.1.1。
 - 签名：Android 自有密钥签名（CI 验签过）；Windows 未签名；macOS ad-hoc 未公证；Linux 未签名；iOS 未签名侧载。
 - 未实测（需实机）：4 处修复的实机手感、WebDAV 真同步、TG/微信推送到达、附件自动下载、在线更新覆盖替换、Android 真机、opt-z 流畅度。
+
+## v0.1.2 发布结果（2026-12-18）
+- 包格式与官方 beta.1 对齐：Windows x64/arm64 ZIP+setup.exe、macOS arm64/x64 ZIP+DMG、Linux x64/arm64 AppImage+Flatpak+RPM+DEB、Android APK、iOS IPA、SHA256SUMS，再加 OEM 存档共 20 资产。官方 altstore-source.json 未复制。复用上游打包脚本，全部去 pdfium/gpu-renderer（DEB/RPM/Flatpak/AppImage/macOS 脚本同步），setup.exe 用上游 Inno Setup 流程（Lite 品牌+独立 AppId，CI 无人值守安装/卸载验证过）。
+- 2 bug 修复：①WebDAV 展开图标原是 ⌄/⌃ 文本字符、UI 字体无此字形实机空白，换源码 Lucide chevron-down/up.svg 图标 24px、heading 色常显行右侧。②在线更新下载失败根因是共享 http 客户端 30 秒总超时，37MB ZIP 每条线路都中途断、报 error decoding response body；改专用客户端流式落盘（连接 15s、读 60s、无总超时）、Accept-Encoding: identity、校验 >1MiB 与 ZIP 魔数、gh-proxy→ghfast→直连自动切换。下载由旧版本执行，修复从 v0.1.2 往后生效，v0.1.1→v0.1.2 可能仍失败一次需手动下载。
+- 编译 run：主 50031806571（Win/Android/RPM/Flatpak/mac arm 成功；Linux AppImage 因残留 PDF 测试失败、iOS 排队取消、mac Intel DMG 因 hdiutil 临时卷过小失败且被 tee 掩盖）；Linux+iOS 重跑 50039921416 成功；mac Intel 修复 hdiutil 显式 -size 后重跑 50094157882 成功；主 run 产物被仓库清理工具删除后 Win/Android/RPM/Flatpak/mac arm 重编 50119402996 成功；上传 50139658880。源码 mail lite 492d9f22。
+- 发布 soft Release Flectar-Mail-Lite-v0.1.2（tag flectar-mail-lite-v0.1.2），20 资产直链 HEAD 全 200，OEM sha256 与保全值一致，旧 v0.1.1 发布/tag 已删，Lite 只剩 v0.1.2。
+- 大小 MiB：Win x64 ZIP 37.08/setup 26.35、Win arm64 ZIP 35.35/setup 24.83、mac arm64 ZIP 30.37/DMG 33.21、mac x64 ZIP 32.76/DMG 36.83、Linux x64 AppImage 34.72/DEB 28.07/RPM 27.56/Flatpak 25.55、Linux arm64 AppImage 33.87/DEB 29.12/RPM 28.38/Flatpak 24.80、Android 39.08、iOS 34.38、OEM 39.67。
+- 签名：Android 自有密钥（CI 验签+模拟器 JNI）；Windows 未签名；macOS ad-hoc 未公证；Linux 未签名（RPM 未签名）；iOS 未签名侧载。
+- 未实测：WebDAV 图标实机、setup.exe/DMG/DEB/RPM/Flatpak 实机安装、v0.1.1→v0.1.2 与 v0.1.2 起在线更新、账户页空白、WebDAV 真同步、TG/微信推送、附件自动下载、Android 真机。
