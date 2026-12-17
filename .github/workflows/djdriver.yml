@@ -1,0 +1,131 @@
+# Dj驱动备份 独立流水线: 只在 djdriver/ 变更或手动触发时运行
+# 不动 Dj记事本 / dj56 的流水线, 改其他项目不构建 djdriver
+name: djdriver
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'djdriver/**'
+      - '.github/workflows/djdriver.yml'
+permissions:
+  contents: write
+concurrency:
+  group: djdriver
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache zig
+        id: cache-zig
+        uses: actions/cache@v4
+        with:
+          path: zig-dist
+          key: zig-0.14.1-windows-x86_64
+      - name: Install zig
+        if: steps.cache-zig.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://ziglang.org/download/0.14.1/zig-x86_64-windows-0.14.1.zip -OutFile zig.zip
+          Expand-Archive zig.zip -DestinationPath zig-dist
+      - name: Set zig path
+        shell: pwsh
+        run: |
+          $zig = (Get-ChildItem zig-dist -Recurse -Filter zig.exe).FullName
+          echo "ZIG=$zig" >> $env:GITHUB_ENV
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            djdriver/src-b/target
+          key: djdriver-cargo-${{ hashFiles('djdriver/src-b/Cargo.lock') }}
+          restore-keys: djdriver-cargo-
+      - name: Install Rust target
+        run: rustup target add x86_64-pc-windows-gnu
+
+      - name: Build A + B
+        working-directory: djdriver
+        run: python build.py all
+
+      - name: Package
+        shell: pwsh
+        working-directory: djdriver
+        run: |
+          Copy-Item "build/dj driver-A.exe" dj-driver-A.exe
+          Copy-Item "build/dj driver-B.exe" dj-driver-B.exe
+          Get-FileHash dj-driver-A.exe -Algorithm SHA256
+          Get-FileHash dj-driver-B.exe -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: djdriver
+          path: |
+            djdriver/dj-driver-A.exe
+            djdriver/dj-driver-B.exe
+
+      - name: Publish release + backfill sha256
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = (Get-Content djdriver/update/version-a.txt -TotalCount 1).Trim()
+          $tag = "djdriver-v$ver"
+          $shaA = (Get-FileHash djdriver/dj-driver-A.exe -Algorithm SHA256).Hash.ToLower()
+          $shaB = (Get-FileHash djdriver/dj-driver-B.exe -Algorithm SHA256).Hash.ToLower()
+          Write-Host "tag=$tag shaA=$shaA shaB=$shaB"
+
+          # 只保留 djdriver 最新一版: 删除其他 djdriver-* Release
+          $tags = gh release list --limit 100 --json tagName --jq '.[].tagName'
+          foreach ($t in $tags) {
+            if ($t -like 'djdriver-*' -and $t -ne $tag) {
+              Write-Host "delete old release $t"
+              gh release delete $t --yes --cleanup-tag
+            }
+          }
+
+          $notes = @"
+          Dj驱动备份$ver - 驱动备份/还原小工具, 单文件免安装。重装系统前备份第三方驱动, 重装后还原, 避免设备黄色问号。
+
+          ## 选哪个版本
+          - **A版 dj-driver-A.exe**: 32位全系版, Windows 95/98/ME/2000/XP/Vista/7/8/8.1/10/11 32位系统(64位系统也能打开), 老机器/32位精简系统用这个。联系方式 VX :adjlevis
+          - **B版 dj-driver-B.exe**: 64位现代版, Windows 7/8/8.1/10/11 64位系统(含精简版), 现在绝大多数电脑用这个。联系方式 WX:adjlevis
+
+          ## 功能
+          - 默认勾选非微软驱动+全选, 一键备份为标准驱动包(每驱动一文件夹, 原始 inf/cat/sys/dll), 设备管理器/pnputil/一键还原.bat 都能还原, 不被本软件绑架
+          - 还原带兼容检查: 位数/架构不匹配的驱动包标出跳过, 不强装
+          - 在线更新: 状态栏右侧检查更新, 三加速线路轮换, 下载校验 sha256
+          - 单文件运行, 不写注册表不生成文件(点备份才建 DriversBackUp 文件夹)
+
+          源码与说明见仓库 djdriver/ 目录。
+          "@
+          Set-Content -Path notes.md -Value $notes -Encoding utf8
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag djdriver/dj-driver-A.exe djdriver/dj-driver-B.exe --clobber
+            gh release edit $tag --title "Dj驱动备份$ver" --notes-file notes.md
+          } else {
+            gh release create $tag djdriver/dj-driver-A.exe djdriver/dj-driver-B.exe --title "Dj驱动备份$ver" --notes-file notes.md
+          }
+          if ($LASTEXITCODE -ne 0) { throw "release publish failed" }
+
+          # 回填云端资产真实 sha256 到在线更新版本文件
+          foreach ($pair in @(@('djdriver/update/version-a.txt', $shaA), @('djdriver/update/version-b.txt', $shaB))) {
+            $lines = Get-Content $pair[0]
+            $lines[2] = $pair[1]
+            Set-Content -Path $pair[0] -Value $lines -Encoding utf8
+          }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add djdriver/update/version-a.txt djdriver/update/version-b.txt
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "djdriver: backfill release sha256 [skip ci]"
+            git push
+          } else {
+            Write-Host "sha256 unchanged, no backfill commit"
+          }

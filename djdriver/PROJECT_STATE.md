@@ -1,0 +1,37 @@
+# Dj驱动备份 — 项目状态
+
+## 定位
+驱动备份/还原单文件工具，复刻并加强原版 driver.exe（VB6 驱动备份1.0，24KB）。
+发布目标：GitHub soft 仓库 `djdriver/` 目录（主对话核对成品后发布，本目录即 djdriver/ 内容）。
+
+## 版本与规格（用户已确认）
+- 当前版本 1.0.1，标题「Dj驱动备份1.0.1 · A版 VX :adjlevis」/「Dj驱动备份1.0.1 · B版 WX:adjlevis」
+- A版 `dj driver-A.exe`：32位纯C、ANSI老接口、无运行库、PE子系统4.0，目标 Win95-11，≤100KB
+- B版 `dj driver-B.exe`：64位 Rust、原生Win32界面（无WebView2/.NET），Win7-11含精简，≤1MB
+- 两版单文件、原版绿色图标（dj-driver.ico，从原版提取 32x32）
+- 界面照原版排版：设备类型/设备名称/配置文件列表，左下非微软驱动+全选，
+  备份按钮下还原，右下驱动信息四行，底部状态栏（右侧检查更新链接），左下版本标识
+- 功能：注册表Class枚举、非微软判定(oem*.inf或厂商非Microsoft)、INF解析信息、
+  标准驱动包备份(DriversBackUp\<驱动名>\)、INF去重、DriverStore整包优先、
+  老系统SourceDisksFiles清单复制、驱动信息.txt/备份报告.txt/一键还原.bat、
+  还原列表+兼容检查+setupapi安装、在线更新(WinINet动态加载/三镜像轮换/sha256/bat替换重启)
+
+## 在线更新
+- 版本文件 update/version-a.txt、version-b.txt（版本/下载地址/sha256/更新内容）
+- 拉取地址 raw.githubusercontent.com/.../soft/main/djdriver/update/version-{a,b}.txt
+- 镜像轮换：gh-proxy.com、ghfast.top、ghproxy.net、GitHub直连
+- 状态栏右侧「检查更新」，发现新版黄色提示+「点击更新」；双击标题手动检查
+- A版老系统HTTPS失败静默；B版手写WinINet FFI+自带sha256/WaitOnAddress桩(Win7兼容)
+
+## 构建
+- `python build.py all`（本地与GitHub Actions共用；A版zig cc，B版cargo x86_64-pc-windows-gnu）
+- Linux交叉编译B版用 zigcc-x64.sh 做链接器包装；Windows runner 用自带MinGW
+- 独立流水线建议文件：workflows/djdriver.yml（发布时放仓库 .github/workflows/，
+  不动 Dj记事本与 dj56 的流水线）
+
+## 已知风险 / 待真机验证
+- Win95/98/ME/XP 真机未测（A版导入表全为老API、子系统4.0，理论可跑）
+- 精简系统真机未测（设计上只依赖核心DLL；B版UCRT在无更新的Win7精简版可能缺失，
+  届时用A版兜底；CI用MinGW链接msvcrt可缓解）
+- 真驱动还原未测（需管理员+真实硬件）；Wine自测只验枚举/备份/列表/兼容提示
+- ListView勾选框需comctl32 4.70+（Win95 OSR2.5+/98+），原版Win95首版可能无勾选框
