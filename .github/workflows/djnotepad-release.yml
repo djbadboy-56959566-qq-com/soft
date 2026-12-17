@@ -80,6 +80,9 @@ jobs:
                   log = proj / 'build.log'
                   if log.exists():
                       all_lines = log.read_text(errors='replace').splitlines()
+                      for l in all_lines:
+                          if 'com.android.tools.build' in l or l.strip().startswith(('agp','kotlin')):
+                              print('::error::GRADLELINE ' + l.strip()[:300])
                       idx = [i for i,l in enumerate(all_lines) if 'what went wrong' in l.lower() or 'build failed' in l.lower()]
                       if idx:
                           lines = all_lines[idx[0]:idx[0]+9]
