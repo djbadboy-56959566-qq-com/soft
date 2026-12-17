@@ -1796,6 +1796,11 @@ done
 echo '--- patched gradle files ---'; cat "$ROOT_GRADLE"; cat src-tauri/gen/android/gradle/libs.versions.toml 2>/dev/null || true; echo '---'
 sed -i -E 's#^distributionUrl=.*#distributionUrl=https\\://services.gradle.org/distributions/gradle-8.13-bin.zip#' \
   src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties
+TAURI_ANDROID_DIR="$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -maxdepth 3 -type d -path '*/tauri-2.13.1/mobile/android' 2>/dev/null | head -1)"
+if [ -n "$TAURI_ANDROID_DIR" ] && [ -f src-tauri/gen/android/tauri.settings.gradle ]; then
+  TAURI_ANDROID_DIR="$TAURI_ANDROID_DIR" python3 -c "import os,pathlib,re; f=pathlib.Path('src-tauri/gen/android/tauri.settings.gradle'); f.write_text(re.sub(r'new File\(\"[^\"]*tauri-2.13.1/mobile/android\"\)', 'new File(\"' + os.environ['TAURI_ANDROID_DIR'] + '\")', f.read_text()))"
+  echo "tauri.settings.gradle -> $TAURI_ANDROID_DIR"
+fi
 grep -q 'android.useAndroidX=true' src-tauri/gen/android/gradle.properties || echo 'android.useAndroidX=true' >> src-tauri/gen/android/gradle.properties
 python3 - <<'PYPATCH'
 import pathlib, re
@@ -2001,7 +2006,19 @@ p.write_text(s)
 print('debug signing pinned to fixed keystore')
 PYSIGN
 else
-  echo "WARNING: no fixed keystore (set DJ56_DEBUG_KEYSTORE_B64 secret + workflow env); signature will differ from local builds" >&2
+  KEYSTORE_PATH="$(mktemp -d)/dj56-debug.keystore"
+  KEYTOOL="${JAVA_HOME:+$JAVA_HOME/bin/}keytool"
+  "$KEYTOOL" -genkeypair -keystore "$KEYSTORE_PATH" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+  KEYSTORE_PATH="$KEYSTORE_PATH" python3 - <<'PYSIGN2'
+import os, pathlib, re
+p = pathlib.Path('src-tauri/gen/android/app/build.gradle.kts')
+s = p.read_text()
+ks = os.environ['KEYSTORE_PATH']
+s = re.sub(r'storeFile = file\("[^"]*"\)', f'storeFile = file("{ks}")', s, count=1)
+p.write_text(s)
+print('debug signing pinned to generated keystore')
+PYSIGN2
+  echo "WARNING: no fixed keystore secret; CI signature differs from local builds" >&2
 fi
 
 (cd core && cargo test)
