@@ -1,0 +1,9 @@
+//! 物流站点账本核心逻辑（数据格式与旧版完全兼容，P0 修复已移植）。
+pub mod backup;
+pub mod calc;
+pub mod ledger;
+pub mod models;
+pub mod storage;
+pub mod sync;
+pub mod timeutil;
+pub mod webdav;

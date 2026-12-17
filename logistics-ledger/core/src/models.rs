@@ -1,0 +1,390 @@
+//! Data models byte-compatible with the legacy app
+//! (packages/core/src/types.ts + defaults.ts). Unknown fields are preserved
+//! via `extra` flatten maps so old/new data round-trips losslessly.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+pub type Extra = Map<String, Value>;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Trip {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub departure_station: String,
+    #[serde(default)]
+    pub arrival_station: String,
+    #[serde(default)]
+    pub vehicle: String,
+    #[serde(default)]
+    pub plate: String,
+    #[serde(default)]
+    pub arrival_income: f64,
+    #[serde(default)]
+    pub departure_cash: f64,
+    #[serde(default)]
+    pub freight: f64,
+    #[serde(default)]
+    pub in_kind_compensation: f64,
+    #[serde(default)]
+    pub compensation: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_compensation: Option<String>,
+    #[serde(default)]
+    pub initial_calc: f64,
+    #[serde(default)]
+    pub tonnage: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_deleted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl Trip {
+    pub fn deleted(&self) -> bool {
+        self.is_deleted.unwrap_or(false)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Station {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_station_status")]
+    pub status: String,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+fn default_station_status() -> String {
+    "运行中".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalConfig {
+    #[serde(default = "default_webdav_url")]
+    pub webdav_url: String,
+    #[serde(default)]
+    pub webdav_user: String,
+    #[serde(default)]
+    pub webdav_password: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webdav_dir: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_sync: bool,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_entry_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_entry_departure_station: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_entry_arrival_station: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_seen_onboarding: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by_device_id: Option<String>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_theme() -> String {
+    "light".to_string()
+}
+pub fn default_webdav_url() -> String {
+    "https://dav.jianguoyun.com/dav/".to_string()
+}
+pub const DEFAULT_WEBDAV_DIR: &str = "logistics_station_ledger";
+
+impl Default for LocalConfig {
+    fn default() -> Self {
+        LocalConfig {
+            webdav_url: default_webdav_url(),
+            webdav_user: String::new(),
+            webdav_password: String::new(),
+            webdav_dir: Some(DEFAULT_WEBDAV_DIR.to_string()),
+            auto_sync: true,
+            theme: default_theme(),
+            device_id: String::new(),
+            last_entry_date: None,
+            last_entry_departure_station: None,
+            last_entry_arrival_station: None,
+            has_seen_onboarding: None,
+            created_at: None,
+            updated_at: None,
+            created_by_device_id: None,
+            updated_by_device_id: None,
+            extra: Extra::new(),
+        }
+    }
+}
+
+impl LocalConfig {
+    pub fn configured(&self) -> bool {
+        !self.webdav_user.trim().is_empty() && !self.webdav_password.is_empty()
+    }
+    pub fn dir(&self) -> String {
+        let d = self
+            .webdav_dir
+            .clone()
+            .unwrap_or_else(|| DEFAULT_WEBDAV_DIR.to_string());
+        let d = d.trim().trim_matches('/').to_string();
+        if d.is_empty() {
+            DEFAULT_WEBDAV_DIR.to_string()
+        } else {
+            d
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedSettings {
+    #[serde(default = "default_version")]
+    pub version: String,
+    #[serde(default = "default_station_name")]
+    pub station_name: String,
+    #[serde(default)]
+    pub stations: Vec<Station>,
+    #[serde(default)]
+    pub vehicles: Vec<String>,
+    #[serde(default)]
+    pub tonnages: Vec<String>,
+    #[serde(default)]
+    pub default_vehicle: String,
+    #[serde(default)]
+    pub default_tonnage: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_departure_station: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_arrival_station: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fazhan_revenue_rate_by_year: Option<BTreeMap<String, f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fazhan_revenue_rate_by_year_and_route:
+        Option<BTreeMap<String, BTreeMap<String, f64>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fazhan_revenue_rate: Option<f64>,
+    #[serde(default)]
+    pub last_sync_time: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by_device_id: Option<String>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+fn default_version() -> String {
+    "1.0".to_string()
+}
+fn default_station_name() -> String {
+    "默认站点".to_string()
+}
+
+impl Default for SharedSettings {
+    fn default() -> Self {
+        let station = |id: &str, name: &str| Station {
+            id: id.to_string(),
+            name: name.to_string(),
+            status: "运行中".to_string(),
+            extra: Extra::new(),
+        };
+        SharedSettings {
+            version: default_version(),
+            station_name: default_station_name(),
+            stations: vec![
+                station("st_kunming", "昆明"),
+                station("st_guangdong", "广东"),
+                station("st_jinghong", "景洪"),
+                station("st_dali", "大理"),
+            ],
+            vehicles: [
+                "9.6栏", "9.6柜", "9.6三桥", "12柜", "13.7柜", "13.7宽", "13.7侧",
+                "13.7宽.侧", "14宽.侧", "15柜", "15宽.侧", "13.7板", "16板", "17.5板",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            tonnages: ["17T", "27T", "30T", "32T", "33T", "34T"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            default_vehicle: "9.6柜".to_string(),
+            default_tonnage: "17T".to_string(),
+            default_departure_station: Some(String::new()),
+            default_arrival_station: Some(String::new()),
+            fazhan_revenue_rate_by_year: Some(BTreeMap::new()),
+            fazhan_revenue_rate_by_year_and_route: Some(BTreeMap::new()),
+            fazhan_revenue_rate: None,
+            last_sync_time: String::new(),
+            created_at: None,
+            updated_at: None,
+            created_by_device_id: None,
+            updated_by_device_id: None,
+            extra: Extra::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthlyLedger {
+    #[serde(default = "default_version")]
+    pub version: String,
+    pub year: i64,
+    pub month: u32,
+    #[serde(default)]
+    pub trips: Vec<Trip>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by_device_id: Option<String>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl MonthlyLedger {
+    pub fn empty(year: i64, month: u32) -> Self {
+        MonthlyLedger {
+            version: default_version(),
+            year,
+            month,
+            trips: Vec::new(),
+            created_at: None,
+            updated_at: None,
+            created_by_device_id: None,
+            updated_by_device_id: None,
+            extra: Extra::new(),
+        }
+    }
+    pub fn file_name(year: i64, month: u32) -> String {
+        format!("ledger-{year}-{month:02}.json")
+    }
+}
+
+/// Legacy normalizeSharedSettings: ensure rate maps exist; fold the old
+/// scalar fazhanRevenueRate into the current year and drop it.
+pub fn normalize_shared_settings(mut s: SharedSettings) -> SharedSettings {
+    if s.fazhan_revenue_rate_by_year.is_none() {
+        s.fazhan_revenue_rate_by_year = Some(BTreeMap::new());
+    }
+    if let Some(rate) = s.fazhan_revenue_rate.take() {
+        if rate.is_finite() {
+            let (y, _, _) = crate::timeutil::today_shanghai();
+            s.fazhan_revenue_rate_by_year
+                .get_or_insert_with(BTreeMap::new)
+                .entry(y.to_string())
+                .or_insert(rate);
+        }
+    }
+    s
+}
+
+/// nanoid-compatible id (21 chars, URL-safe alphabet), seeded from time,
+/// pid and a counter through xorshift — uniqueness, not secrecy.
+pub fn new_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    const ALPHABET: &[u8] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+    let mut state = (crate::timeutil::now_ms() as u64)
+        ^ ((std::process::id() as u64) << 32)
+        ^ COUNTER.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
+    if state == 0 {
+        state = 0x2545_F491_4F6C_DD1D;
+    }
+    let mut out = String::with_capacity(21);
+    for _ in 0..21 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        out.push(ALPHABET[(state % 64) as usize] as char);
+    }
+    out
+}
+
+pub fn generate_device_id() -> String {
+    let a = new_id();
+    let b = new_id();
+    format!(
+        "dev_{}_{}{}",
+        radix36(crate::timeutil::now_ms() as u64),
+        &a[..8],
+        &b[..8]
+    )
+}
+
+fn radix36(mut n: u64) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    if n == 0 {
+        return "0".to_string();
+    }
+    let mut out = Vec::new();
+    while n > 0 {
+        out.push(DIGITS[(n % 36) as usize] as char);
+        n /= 36;
+    }
+    out.iter().rev().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_legacy() {
+        let s = SharedSettings::default();
+        assert_eq!(s.station_name, "默认站点");
+        assert_eq!(s.stations.len(), 4);
+        assert_eq!(s.vehicles.len(), 14);
+        assert_eq!(s.tonnages.len(), 6);
+        let c = LocalConfig::default();
+        assert_eq!(c.webdav_url, "https://dav.jianguoyun.com/dav/");
+        assert_eq!(c.dir(), "logistics_station_ledger");
+    }
+
+    #[test]
+    fn trip_roundtrip_preserves_unknown_fields() {
+        let raw = r#"{"id":"a1","date":"2026-12-01","departureStation":"昆明","arrivalStation":"广东","vehicle":"9.6柜","plate":"云A12345","arrivalIncome":100,"departureCash":20,"freight":50,"inKindCompensation":0,"compensation":0,"initialCalc":70,"tonnage":"17T","createdAt":"2026-12-01T10:00:00.000+08:00","updatedAt":"2026-12-01T10:00:00.000+08:00","futureField":{"x":1}}"#;
+        let trip: Trip = serde_json::from_str(raw).unwrap();
+        let out = serde_json::to_string(&trip).unwrap();
+        assert!(out.contains("futureField"));
+        assert!(out.contains("\"arrivalIncome\":100.0") || out.contains("\"arrivalIncome\":100"));
+    }
+}

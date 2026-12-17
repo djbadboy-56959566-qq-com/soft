@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>物流站点账本</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="toast" class="toast hidden"></div>
+<main id="app" class="app"><div class="loading"><div>加载中...</div>
+<div id="boot-status" style="margin-top:12px;font-size:14px;color:#666">正在加载页面脚本...</div></div></main>
+<nav id="tabbar" class="tabbar"></nav>
+<div id="modal-root"></div>
+<div id="print-area" class="print-area"></div>
+<script>
+window.__bootLog = [];
+window.addEventListener("error", function (e) {
+  var el = document.querySelector("#boot-status");
+  if (el) el.textContent = "页面脚本出错：" + (e.message || "未知错误") +
+    (e.filename ? "（" + e.filename + ":" + e.lineno + "）" : "");
+});
+</script>
+<script src="app.js" onload="window.__appJsLoaded=true" onerror="document.querySelector('#boot-status').textContent='页面脚本 app.js 加载失败，请截图反馈'"></script>
+<script>
+setTimeout(function () {
+  var el = document.querySelector("#boot-status");
+  if (el && !window.__ledgerBooted && el.textContent.indexOf("出错") < 0 && el.textContent.indexOf("失败") < 0) {
+    el.textContent = window.__appJsLoaded
+      ? "页面脚本已加载但启动未完成，请截图反馈（启动阶段）"
+      : "页面脚本未启动或启动超时，请截图反馈（脚本加载阶段）";
+  }
+}, 10000);
+</script>
+</body>
+</html>
