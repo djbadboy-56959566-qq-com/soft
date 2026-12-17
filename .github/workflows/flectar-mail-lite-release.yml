@@ -6,7 +6,7 @@ on:
       tag:
         description: Release tag to upload packages to
         required: true
-        default: flectar-mail-lite-v0.1.0-beta.1
+        default: flectar-mail-lite-v0.1.1
       run_win_macx64:
         description: Run id with Windows x64/arm64 and macOS x64 artifacts
         required: true
@@ -84,3 +84,14 @@ jobs:
             if unzip -l "$z" | grep -qiE 'pdfium\.(dll|so|dylib)'; then echo "pdfium must not be packaged"; exit 1; fi
           done
           gh release upload "${{ inputs.tag }}" out/* --clobber --repo "${{ github.repository }}"
+      - name: Carry over OEM first-edition archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p oem
+          gh release download flectar-mail-lite-v0.1.0 --repo "${{ github.repository }}" \
+            --pattern 'OEM-flectar-mail-lite-v0.10-B.7z' --dir oem
+          echo "415038e998140d68c6880c98cc5745b8bdb7a4fde9123369ee74c389cc463cff  oem/OEM-flectar-mail-lite-v0.10-B.7z" | sha256sum -c -
+          ls -la oem
+          gh release upload "${{ inputs.tag }}" oem/OEM-flectar-mail-lite-v0.10-B.7z --clobber --repo "${{ github.repository }}"
