@@ -49,10 +49,12 @@ jobs:
         run: rustup target add x86_64-pc-windows-msvc
 
       - name: Build A
+        if: false  # 先本地实测包直接上传; 云端构建等 dj56 Flectar 工作流跑完再启用验证
         working-directory: djdriver
         continue-on-error: true
         run: python build.py a
       - name: Build B
+        if: false
         working-directory: djdriver
         continue-on-error: true
         run: python build.py b
@@ -61,11 +63,9 @@ jobs:
         shell: pwsh
         working-directory: djdriver
         run: |
-          # 云端构建成功用云端包, 失败自动用仓库内本地实测包兜底
-          if (Test-Path "build/dj driver-A.exe") { Copy-Item "build/dj driver-A.exe" dj-driver-A.exe; Write-Host "A: cloud build" }
-          else { Copy-Item "release/dj-driver-A.exe" dj-driver-A.exe; Write-Host "A: local tested fallback" }
-          if (Test-Path "build/dj driver-B.exe") { Copy-Item "build/dj driver-B.exe" dj-driver-B.exe; Write-Host "B: cloud build" }
-          else { Copy-Item "release/dj-driver-B.exe" dj-driver-B.exe; Write-Host "B: local tested fallback" }
+          # 本地修复版实测包直接上传(云端构建验证后置)
+          Copy-Item "release/dj-driver-A.exe" dj-driver-A.exe
+          Copy-Item "release/dj-driver-B.exe" dj-driver-B.exe
           Get-FileHash dj-driver-A.exe -Algorithm SHA256
           Get-FileHash dj-driver-B.exe -Algorithm SHA256
       - uses: actions/upload-artifact@v4
