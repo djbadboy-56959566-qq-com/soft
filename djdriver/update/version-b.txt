@@ -1,4 +1,4 @@
 1.0.1
 https://github.com/djbadboy-56959566-qq-com/soft/releases/download/djdriver-v1.0.1/dj-driver-B.exe
-a085df0323f4d375b903fbc19f6a2f0785f262f290bc453efcf3c73ac60fb822
+0d5d597748fcf5b1c03d5a26aaa5ecdeeb26e9386c9ad6e1ed566e0f19328229
 首个版本: A版32位全系 / B版64位现代, 驱动备份与还原
