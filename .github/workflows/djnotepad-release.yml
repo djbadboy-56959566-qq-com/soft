@@ -77,7 +77,14 @@ jobs:
               notes = cfg.get('notes', '').format(version=version)
               print(f"=== {name} V{version} ({tag}) ===", flush=True)
 
-              run(['bash', '-lc', cfg['build']], cwd=proj)
+              try:
+                  run(['bash', '-lc', cfg['build'] + ' 2>&1 | tee build.log; test ${PIPESTATUS[0]} -eq 0'], cwd=proj)
+              except Exception:
+                  log = proj / 'build.log'
+                  if log.exists():
+                      for line in log.read_text(errors='replace').splitlines()[-60:]:
+                          print('::error::' + line.replace('%', '%25')[:500])
+                  raise
               assets = [str(proj / a) for a in cfg['assets']]
               for a in assets:
                   if not pathlib.Path(a).exists():
@@ -109,3 +116,11 @@ jobs:
                   run(['git', 'commit', '-m', 'auto-release: update version files [skip ci]'])
                   run(['git', 'push'])
           PYEOF
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: '*/build.log'
+          if-no-files-found: ignore
