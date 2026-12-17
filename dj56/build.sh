@@ -1786,7 +1786,14 @@ APP_GRADLE=src-tauri/gen/android/app/build.gradle.kts
 ROOT_GRADLE=src-tauri/gen/android/build.gradle.kts
 # 固定本地验证过的工具链与 SDK；release 开 R8（keep 规则见下）
 sed -i -E 's/compileSdk = [0-9]+/compileSdk = 35/; s/targetSdk = [0-9]+/targetSdk = 35/' "$APP_GRADLE"
-sed -i -E 's#(com\.android\.tools\.build:gradle:)[0-9.]+#\18.8.2#; s#(org\.jetbrains\.kotlin:kotlin-gradle-plugin:)[0-9.]+#\12.0.21#' "$ROOT_GRADLE"
+echo '--- generated gradle files ---'; cat "$ROOT_GRADLE"; cat src-tauri/gen/android/gradle/libs.versions.toml 2>/dev/null || true; echo '---'
+sed -i -E 's#(com\.android\.tools\.build:gradle:)[0-9][0-9A-Za-z.+-]*#\18.8.2#; s#(org\.jetbrains\.kotlin:kotlin-gradle-plugin:)[0-9][0-9A-Za-z.+-]*#\12.0.21#' "$ROOT_GRADLE"
+# 新版 Tauri 模板可能用 version catalog / plugins DSL 声明 AGP/Kotlin 版本，一并钉住
+for f in src-tauri/gen/android/gradle/libs.versions.toml src-tauri/gen/android/settings.gradle.kts "$ROOT_GRADLE" "$APP_GRADLE"; do
+  [ -f "$f" ] || continue
+  sed -i -E 's#^(agp|androidGradlePlugin|android-gradle-plugin)[[:space:]]*=[[:space:]]*"[^"]*"#\1 = "8.8.2"#; s#^(kotlin|kotlinVersion)[[:space:]]*=[[:space:]]*"[^"]*"#\1 = "2.0.21"#; s#(id\("com\.android\.application"\) version ")[^"]*"#\18.8.2"#; s#(id\("org\.jetbrains\.kotlin\.android"\) version ")[^"]*"#\12.0.21"#' "$f"
+done
+echo '--- patched gradle files ---'; cat "$ROOT_GRADLE"; cat src-tauri/gen/android/gradle/libs.versions.toml 2>/dev/null || true; echo '---'
 sed -i -E 's#^distributionUrl=.*#distributionUrl=https\\://services.gradle.org/distributions/gradle-8.13-bin.zip#' \
   src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties
 grep -q 'android.useAndroidX=true' src-tauri/gen/android/gradle.properties || echo 'android.useAndroidX=true' >> src-tauri/gen/android/gradle.properties
