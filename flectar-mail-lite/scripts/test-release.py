@@ -269,23 +269,15 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 android_version_code(version)
 
-    def test_flatpak_pdfium_builds_the_pinned_release(self):
-        module = (SCRIPTS.parent / "packaging/flatpak/pdfium.yml").read_text()
-        # The Flatpaks build from source the PDFium branch that the other
-        # packages download, so every package previews PDFs the same way.
-        pinned = load_script("stage-pdfium")
-        self.assertIn(
-            "  - type: git\n    url: https://pdfium.googlesource.com/pdfium\n"
-            f"    # branch {pinned.RELEASE}\n    commit: ",
-            module,
-        )
-        self.assertIn(f"DEPS file of\n# the {pinned.RELEASE} branch", module)
-        self.assertIn("install -Dm0755 out/Release/libpdfium.so /app/lib/flectar-mail/libpdfium.so", module)
+    def test_flatpak_has_no_pdfium_module(self):
+        # Lite cuts PDF preview: neither manifest builds or bundles pdfium,
+        # and neither enables the GPU renderer.
         for manifest in ("packaging/flatpak/com.flectar.mail.yml", "packaging/flathub/com.flectar.mail.yml"):
             text = (SCRIPTS.parent / manifest).read_text()
             with self.subTest(manifest=manifest):
-                self.assertIn("\nmodules:\n  # PDFium built from source; the app checks the PDF preview against it below.\n  - pdfium.yml\n", text)
-                self.assertIn("      - python3 scripts/test-pdf-preview.py /app/bin/flectar-mail\n", text)
+                self.assertNotIn("- pdfium.yml", text)
+                self.assertNotIn("test-pdf-preview", text)
+                self.assertNotIn("gpu-renderer", text)
 
     def test_flathub_manifest_follows_the_bundle(self):
         bundle = (SCRIPTS.parent / "packaging/flatpak/com.flectar.mail.yml").read_text()
@@ -323,18 +315,13 @@ class ReleaseTests(unittest.TestCase):
         def modules(text):
             return [line for line in text.split("\nmodules:\n")[1].splitlines() if line.startswith("  - ")]
 
-        self.assertEqual(modules(template), ["  - pdfium.yml", "  - name: flectar-mail"])
+        self.assertEqual(modules(template), ["  - name: flectar-mail"])
         self.assertEqual(modules(template), modules(bundle))
         self.assertEqual(commands(template), commands(bundle))
         self.assertEqual(environment(template), environment(bundle) - {"FLECTAR_UPDATE_CHECKS"})
         # Flathub accepts only software built from source.
-        pdfium = flathub.PDFIUM_MODULE.read_text()
-        self.assertNotIn("type: archive", pdfium + bundle + template)
-        self.assertNotIn("pdfium-binaries", pdfium + bundle + template)
-        # Every file the module lists from beside it ships with the manifest.
-        local_files = re.findall(r"^    path: (\S+)$", pdfium, re.MULTILINE)
-        self.assertEqual(local_files, [path.name for path in flathub.PDFIUM_FILES])
-        self.assertNotIn("format=TEXT", pdfium)
+        self.assertNotIn("type: archive", bundle + template)
+        self.assertNotIn("pdfium-binaries", bundle + template)
 
         commit = "0123456789abcdef0123456789abcdef01234567"
         release = flathub.manifest(tag="v0.1.0-beta.1", commit=commit)
@@ -347,12 +334,11 @@ class ReleaseTests(unittest.TestCase):
         local = flathub.manifest(local=True)
         self.assertIn("      - type: dir\n        path: .\n        skip:\n          - .artifacts\n", local)
         self.assertIn("          - .flathub-local.yml\n      - packaging/flatpak/cargo-sources.json\n", local)
-        self.assertIn("\nmodules:\n  # PDFium built from source; the app checks the PDF preview against it below.\n  - packaging/flatpak/pdfium.yml\n", local)
         self.assertNotIn("type: git", local)
         self.assertEqual(flathub.LOCAL_MANIFEST.parent, SCRIPTS.parent)
         with tempfile.TemporaryDirectory() as directory:
             flathub.write(Path(directory), tag="v0.1.0", commit=commit)
-            for name in ("cargo-sources.json", "pdfium.yml", "generate_shim_headers.py"):
+            for name in ("cargo-sources.json",):
                 self.assertEqual(
                     (Path(directory) / name).read_bytes(),
                     (SCRIPTS.parent / "packaging/flatpak" / name).read_bytes(),
@@ -367,7 +353,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID", names)
         bundle = (SCRIPTS.parent / "packaging/flatpak/com.flectar.mail.yml").read_text()
         passed = bundle.split("      secret-env:\n")[1].split("    build-commands:\n")[0]
-        self.assertEqual(re.findall(r"^        - (\S+)$", passed, re.MULTILINE), names)
+        self.assertEqual(re.findall(r"^        - (\S+)$", passed, re.MULTILINE), names + ["FLECTAR_LITE_BUILD_STAMP"])
         workflow = (SCRIPTS.parent / ".github/workflows/native-platforms.yml").read_text()
         job = workflow.split("\n  flatpak:\n")[1].split("\n  flathub:\n")[0]
         checked = job.split("for name in ")[1].split("; do\n")[0].split()
@@ -924,7 +910,7 @@ output.write_text(json.dumps({
 
                     # Both packages carry this architecture's PDFium, and every
                     # staged ELF file is checked for the machine's page sizes.
-                    self.assertEqual((root / "pdfium-targets.txt").read_text().split(), [pdfium, pdfium])
+                    self.assertFalse((root / "pdfium-targets.txt").exists())
                     calls = [
                         json.loads(line)
                         for line in (root / "linux-elf-calls.jsonl").read_text().splitlines()
@@ -983,7 +969,8 @@ output.write_text(json.dumps({
                     if arg == "--features"
                     for feature in args[index + 1].split(",")
                 }
-                self.assertTrue({"remote-content", "gpu-renderer"} <= enabled)
+                self.assertTrue({"remote-content"} <= enabled)
+                self.assertNotIn("gpu-renderer", enabled)
 
     def test_versions_and_tags(self):
         for version in ("0.1.0", "1.2.3-alpha.1", "1.2.3-beta.2", "1.2.3-rc.3"):
@@ -1474,11 +1461,8 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
             entitlements = str(root / "platform/macos/flectar-mail.entitlements")
             log = [json.loads(line) for line in calls.read_text().splitlines()]
             self.assertEqual(log, [
-                ["codesign", "--force", "--sign", "-", f"{app}/Contents/Frameworks/libpdfium.dylib"],
                 ["codesign", "--force", "--options", "runtime", "--entitlements", entitlements, "--sign", "-", app],
                 ["codesign", "--display", "--verbose=2", app],
-                # The PDF worker must still load PDFium under the hardened runtime.
-                ["test-pdf-preview", f"{app}/Contents/MacOS/flectar-mail"],
                 ["codesign", "--verify", "--deep", "--strict", app],
             ])
             # The only exception lets the worker load the ad-hoc signed PDFium.

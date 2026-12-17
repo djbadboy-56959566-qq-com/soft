@@ -56,7 +56,7 @@ mkdir -p "$build_dir"
 # Include both renderer choices; CPU remains the initial runtime selection.
 # FLECTAR_APP_FEATURES can enable additional application features.
 app_features="${FLECTAR_APP_FEATURES:-}"
-build_args=(--locked --bin flectar-mail --manifest-path "$project_dir/Cargo.toml" --release --no-default-features --features remote-content,gpu-renderer)
+build_args=(--locked --bin flectar-mail --manifest-path "$project_dir/Cargo.toml" --release --no-default-features --features remote-content)
 if [[ -n "$app_features" ]]; then
   build_args+=(--features "$app_features")
 fi
@@ -81,13 +81,14 @@ fi
 rm -rf "$app_dir"
 mkdir -p \
   "$app_dir/usr/bin" \
+  "$app_dir/usr/lib" \
   "$app_dir/usr/share/applications" \
   "$app_dir/usr/share/doc/flectar-mail/google-sans-flex" \
   "$app_dir/usr/share/icons/hicolor/512x512/apps" \
   "$app_dir/usr/share/icons/hicolor/scalable/apps" \
   "$app_dir/usr/share/metainfo"
 cp "$executable" "$app_dir/usr/bin/flectar-mail"
-python3 "$project_dir/scripts/stage-pdfium.py" "$pdfium_target" "$app_dir/usr/lib/flectar-mail"
+# Lite: PDF preview is cut, no pdfium in the package.
 app_version="$(python3 "$project_dir/scripts/stage-linux-metadata.py" --arch "$machine" "$app_dir")"
 cp "$project_dir/resources/app-icon/flectar-mail-masked-512.png" "$app_dir/usr/share/icons/hicolor/512x512/apps/com.flectar.mail.png"
 cp "$project_dir/resources/app-icon/flectar-mail-masked.svg" "$app_dir/usr/share/icons/hicolor/scalable/apps/com.flectar.mail.svg"

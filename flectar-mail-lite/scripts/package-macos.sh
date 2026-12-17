@@ -9,11 +9,9 @@ architecture="${3:-$(uname -m)}"
 case "$architecture" in
   arm64|aarch64)
     asset_architecture="arm64"
-    pdfium_target="mac-arm64"
     ;;
   x64|x86_64|amd64)
     asset_architecture="x64"
-    pdfium_target="mac-x64"
     ;;
   *)
     printf 'Unsupported macOS architecture: %s\n' "$architecture" >&2
@@ -35,19 +33,14 @@ mkdir -p \
   "$app_dir/Contents/Library/LaunchAgents" \
   "$app_dir/Contents/Resources/Licenses/Flectar Mail" \
   "$app_dir/Contents/Resources/Licenses/Google Sans Flex" \
-  "$app_dir/Contents/Resources/Licenses/Noto Emoji" \
-  "$app_dir/Contents/Resources/Licenses/PDFium"
+  "$app_dir/Contents/Resources/Licenses/Noto Emoji"
 cp "$binary_path" "$app_dir/Contents/MacOS/flectar-mail"
 # Registered with Login Items through SMAppService for "Start automatically".
 cp "$project_dir/platform/macos/com.flectar.mail.login.plist" \
   "$app_dir/Contents/Library/LaunchAgents/com.flectar.mail.login.plist"
 plutil -lint "$app_dir/Contents/Library/LaunchAgents/com.flectar.mail.login.plist"
 
-python3 "$project_dir/scripts/stage-pdfium.py" \
-  "$pdfium_target" "$app_dir/Contents/Frameworks" \
-  --licenses-destination "$app_dir/Contents/Resources/Licenses/PDFium"
-chmod 0755 "$app_dir/Contents/Frameworks/libpdfium.dylib"
-
+# Lite: PDF preview is cut, no pdfium in the package.
 # Every size follows Apple's macOS icon grid (resources/app-icon/generate.py),
 # so the Dock shows the icon at the size of other apps' icons.
 iconutil -c icns "$project_dir/resources/app-icon/flectar-mail.iconset" \
@@ -74,7 +67,6 @@ sed \
 
 # Sign nested code before the containing app. Distribution signing and
 # notarization replace these ad-hoc identities when Apple credentials exist.
-codesign --force --sign - "$app_dir/Contents/Frameworks/libpdfium.dylib"
 # The hardened runtime ignores DYLD_ variables, so other programs can't load
 # code into the app to read its keychain items. Its library validation would
 # refuse the PDFium library that the PDF worker loads with dlopen()
@@ -91,10 +83,6 @@ if [[ ! "$signature" =~ $runtime_flag ]]; then
   printf 'The app is not signed with the hardened runtime:\n%s\n' "$signature" >&2
   exit 1
 fi
-# The PDF preview test runs the signed app, so it also shows that the
-# hardened runtime still lets the worker load PDFium.
-python3 "$project_dir/scripts/test-pdf-preview.py" "$app_dir/Contents/MacOS/flectar-mail"
-
 mkdir -p "$output_dir"
 ditto -c -k --sequesterRsrc --keepParent "$app_dir" "$archive_path.zip"
 printf 'Built %s\n' "$archive_path.zip"
