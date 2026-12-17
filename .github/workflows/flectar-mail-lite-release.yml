@@ -22,6 +22,10 @@ on:
         description: Optional override run id for the Linux artifacts
         required: false
         default: ""
+      run_macx64:
+        description: Optional override run id for the macOS x64 artifact
+        required: false
+        default: ""
       run_macarm:
         description: Optional override run id for the macOS arm64 artifact
         required: false
@@ -77,6 +81,14 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           name: flectar-mail-linux-arm64
           path: pkg/override-linux-arm64
+      - name: Download macOS x64 override
+        if: inputs.run_macx64 != ''
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_macx64 }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: flectar-mail-macos-x64
+          path: pkg/override-macx64
       - name: Download macOS arm64 override
         if: inputs.run_macarm != ''
         uses: actions/download-artifact@v4
@@ -122,9 +134,11 @@ jobs:
             'pkg/all/flectar-mail-macos-arm64/flectar-mail-macos-arm64.dmg' \
             'pkg/all/flectar-mail-macos-arm64/target/macos/flectar-mail-macos-arm64.dmg'
           pick flectar-mail-lite-macos-x64.zip \
+            'pkg/override-macx64/flectar-mail-macos-x64.zip' \
             'pkg/all/flectar-mail-macos-x64/flectar-mail-macos-x64.zip' \
             'pkg/all/flectar-mail-macos-x64/target/macos/flectar-mail-macos-x64.zip'
           pick flectar-mail-lite-macos-x64.dmg \
+            'pkg/override-macx64/flectar-mail-macos-x64.dmg' \
             'pkg/all/flectar-mail-macos-x64/flectar-mail-macos-x64.dmg' \
             'pkg/all/flectar-mail-macos-x64/target/macos/flectar-mail-macos-x64.dmg'
           pick flectar-mail-lite-linux-x64.AppImage \
