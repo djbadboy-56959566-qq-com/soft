@@ -68,13 +68,18 @@ def build_b(zig):
         cargo = str(tc / "cargo" / "bin" / "cargo")
     else:
         cargo = shutil.which("cargo") or "cargo"
-    env["RUSTFLAGS"] = f"-C link-arg={BUILD / 'icon.res'}"
-    if sys.platform.startswith("linux"):
+    if sys.platform.startswith("win"):
+        # Windows 云端: MSVC 目标 + 静态 CRT, 不依赖 MinGW/UCRT dll
+        target = "x86_64-pc-windows-msvc"
+        env["RUSTFLAGS"] = f"-C link-arg={BUILD / 'icon.res'} -C target-feature=+crt-static"
+    else:
+        target = "x86_64-pc-windows-gnu"
+        env["RUSTFLAGS"] = f"-C link-arg={BUILD / 'icon.res'}"
         # Linux 交叉编译: 用 zig cc 做链接器(过滤 rust 传的 mingw 参数)
         env["CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER"] = str(ROOT / "zigcc-x64.sh")
-    run([cargo, "build", "--release", "--target", "x86_64-pc-windows-gnu"],
+    run([cargo, "build", "--release", "--target", target],
         cwd=ROOT / "src-b", env=env)
-    src = ROOT / "src-b" / "target" / "x86_64-pc-windows-gnu" / "release" / "dj-driver-b.exe"
+    src = ROOT / "src-b" / "target" / target / "release" / "dj-driver-b.exe"
     out = BUILD / "dj driver-B.exe"
     shutil.copy(src, out)
     print(f"B版: {out} {out.stat().st_size} 字节")
