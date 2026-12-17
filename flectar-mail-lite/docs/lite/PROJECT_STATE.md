@@ -146,3 +146,12 @@
 2. 设置-常规页签 `System` 没变中文，改「系统」（外观/阅读/撰写/系统四页签全中文）。
 3. 存储页 WebDAV 备份/同步行右边加展开图标 ⌄（展开变 ⌃），样式已贴用户看过。
 4. 设置-账户页标题下面大块空白，添加账号和账号列表被顶到下面；内容往上移紧跟标题，不留空块，样式已贴用户看过。注：截图左边菜单重复是长截图拼接，不是程序问题，不修。
+
+## v0.1.1 发布结果（2026-12-17）
+- 4 处必修 bug 已修并进包：写邮件未选发件人不加载 account-1 偏好、不报红字，选发件人后重加载偏好并清 notice，未选发送给中文提示（默认发件仍空、2925 不进发件列表）；设置-常规页签 System 译「系统」（po msgctxt "settings tab"）；存储页 WebDAV 行加 ⌄/⌃ 展开收起图标；设置-账户页隐藏分组卡改 if false 不占高，标题下大块空白去掉。预审：Slint 全图编译、core lite 单测 8/8、rustfmt、cargo metadata 全过；实机手感待用户验收。
+- 版本号正式三段 0.1.1（Cargo.toml/app.slint 标题与关于页/Android versionName+versionCode 1019999/iOS MARKETING_VERSION/三处 Cargo.lock 同步）；在线更新 version_newer 能识别 beta.1→0.1.1，Windows 更新包按架构选。
+- Android 正式版构建门槛修复：改正式版本号后生产构建强制微软注册 ID（FLECTAR_MICROSOFT_ANDROID_CLIENT_ID）+重定向 URI，Lite 没有内置注册、v0.1.0 APK 本就是无内置微软登录构建的。build-android-release.sh 改为没配 ID 时照常构建（与 v0.1.0 一致），配了仍严格校验。
+- 编译 run：主 run 49997157422（Linux x64 27 分、Linux arm64 36 分、Win x64 46 分、Win arm64 43 分、mac Intel 89 分、mac Apple 140 分、iOS 149 分全 success；Android 首跑因上述门槛 1 分钟失败），Android 单独重跑 run 49998831635（38 分 success，含验签+模拟器 JNI 测试）；上传 run 50022880509。源码 mail lite cdfad337（4 bug+0.1.1 在 b66e3174，Android 门槛修复 cdfad337），soft 同步 db007f28，上传 workflow 加 OEM 搬运步（旧 tag 下载→sha256 校验→传新 tag）b43d0f04。
+- 发布：soft Release Flectar-Mail-Lite-v0.1.1（tag flectar-mail-lite-v0.1.1），9 资产=8 包+OEM 存档（OEM 41,596,329 B，CI 内 sha256 校验与保全值一致）。8 包 MiB：Win x64 37.08、Win arm64 35.35、mac arm64 33.76、mac x64 36.43、Linux x64 38.15、Linux arm64 37.15、Android 39.08、iOS 34.38。8 包直链 HEAD 全 200。旧发布 v0.1.0（id 484509918）与旧 tag 已删，Lite 发布只剩 v0.1.1。
+- 签名：Android 自有密钥签名（CI 验签过）；Windows 未签名；macOS ad-hoc 未公证；Linux 未签名；iOS 未签名侧载。
+- 未实测（需实机）：4 处修复的实机手感、WebDAV 真同步、TG/微信推送到达、附件自动下载、在线更新覆盖替换、Android 真机、opt-z 流畅度。

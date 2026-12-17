@@ -4,7 +4,7 @@
 
 ## 下载安装（免安装包）
 
-当前发布 Flectar-Mail-Lite-v0.1.0：https://github.com/djbadboy-56959566-qq-com/soft/releases/tag/flectar-mail-lite-v0.1.0
+当前发布 Flectar-Mail-Lite-v0.1.1：https://github.com/djbadboy-56959566-qq-com/soft/releases/tag/flectar-mail-lite-v0.1.1
 
 Release 里 8 个包按系统选一个：
 
