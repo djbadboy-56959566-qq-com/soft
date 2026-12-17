@@ -29,6 +29,13 @@ for cand in "${JAVA_HOME_17_X64:-}" /usr/lib/jvm/java-17-openjdk-amd64 /usr/lib/
 done
 export PATH="$JAVA_HOME/bin:$PATH"
 echo "JAVA_HOME=$JAVA_HOME"
+if ! "$JAVA_HOME/bin/java" -version 2>&1 | grep -q 'version "17'; then
+  echo "JDK17 not found, downloading Temurin 17"
+  curl -sL "https://api.adoptium.net/v3/binary/latest/17/ga/linux/x64/jdk/hotspot/normal/eclipse" -o /tmp/jdk17.tar.gz
+  mkdir -p /tmp/jdk17 && tar xzf /tmp/jdk17.tar.gz -C /tmp/jdk17 --strip-components=1
+  export JAVA_HOME=/tmp/jdk17
+  export PATH="$JAVA_HOME/bin:$PATH"
+fi
 java -version
 
 # 图标（双环+56）：二进制不进仓库，base64 内嵌生成

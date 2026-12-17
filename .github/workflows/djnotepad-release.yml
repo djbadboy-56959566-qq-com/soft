@@ -82,8 +82,13 @@ jobs:
               except Exception:
                   log = proj / 'build.log'
                   if log.exists():
-                      lines = [l for l in log.read_text(errors='replace').splitlines() if any(k in l.lower() for k in ('error','failed','failure','panic','no such','not found','exception','unable','denied'))]
-                      for line in (lines[-9:] or log.read_text(errors='replace').splitlines()[-9:]):
+                      all_lines = log.read_text(errors='replace').splitlines()
+                      idx = [i for i,l in enumerate(all_lines) if 'what went wrong' in l.lower() or 'build failed' in l.lower()]
+                      if idx:
+                          lines = all_lines[idx[-1]:idx[-1]+9]
+                      else:
+                          lines = [l for l in all_lines if any(k in l.lower() for k in ('error','failed','panic','no such','exception'))][-9:]
+                      for line in lines:
                           print('::error::' + line.replace('%', '%25')[:500])
                   raise
               assets = [str(proj / a) for a in cfg['assets']]
