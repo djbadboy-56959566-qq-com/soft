@@ -1,4 +1,4 @@
-name: Build fnos
+name: 编译-fnos飞牛
 
 on:
   push:

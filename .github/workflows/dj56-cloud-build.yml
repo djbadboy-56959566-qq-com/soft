@@ -1,4 +1,4 @@
-name: dj56 Cloud Build
+name: 编译-dj56
 
 # dj56 云端构建验证（手动触发）：本地验证过的 gen/android 工程已在仓库，
 # 云端不再现生成；Java17/Gradle8.13/AGP8.8.2/Kotlin2.0.21 在 build.sh 钉死；

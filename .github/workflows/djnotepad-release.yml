@@ -1,4 +1,4 @@
-name: DjNotepad Release
+name: 自动发布-dj-notepad
 
 # Generic release pipeline for every tool in this repo.
 # A tool opts in by adding <tool>/release.json + a build script.

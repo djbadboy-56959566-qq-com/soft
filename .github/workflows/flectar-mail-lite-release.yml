@@ -1,4 +1,4 @@
-name: Flectar Mail Lite release upload
+name: 邮箱发布-Flectar Mail Lite
 
 on:
   workflow_dispatch:

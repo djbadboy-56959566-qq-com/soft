@@ -1,4 +1,4 @@
-name: dj56 Release
+name: 发布-dj56
 
 # dj56 本地编译、直接上传发布：云端不编译。
 # 推送 dj56/dist/ 里的本地包或手动触发时，把包发到 Release，只保留最新一版。

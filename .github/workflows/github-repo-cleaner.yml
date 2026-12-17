@@ -24,7 +24,7 @@
 # 跑完回主页看，发行版里会出现对应版本号，点进去下 zip 解压就能用。
 # v2.1：打包加 --icon gsoft/icon.ico，exe 有图标了；图标文件在 gsoft/icon.ico，
 # 没传图标打包会直接报错停下，不会悄悄打出一个没图标的 exe。
-name: Build github-repo-cleaner.exe
+name: 清理工具-github-repo-cleaner
 
 permissions:
   contents: write
@@ -32,8 +32,9 @@ permissions:
 on:
   workflow_dispatch:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    paths:
+      - 'gsoft/**'
 
 jobs:
   build-windows:

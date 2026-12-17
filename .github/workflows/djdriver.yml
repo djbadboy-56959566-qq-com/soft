@@ -1,6 +1,6 @@
 # Dj驱动备份 独立流水线: 只在 djdriver/ 变更或手动触发时运行
 # 不动 Dj记事本 / dj56 的流水线, 改其他项目不构建 djdriver
-name: djdriver
+name: 驱动备份-djdriver
 on:
   workflow_dispatch:
   push:
