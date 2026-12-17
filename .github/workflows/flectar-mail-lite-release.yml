@@ -18,6 +18,10 @@ on:
         description: Optional override run id for the iOS artifact
         required: false
         default: ""
+      run_linux:
+        description: Optional override run id for the Linux artifacts
+        required: false
+        default: ""
       run_macarm:
         description: Optional override run id for the macOS arm64 artifact
         required: false
@@ -57,6 +61,22 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           name: flectar-mail-ios-arm64
           path: pkg/override-ios
+      - name: Download Linux x64 override
+        if: inputs.run_linux != ''
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_linux }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: flectar-mail-linux-x64
+          path: pkg/override-linux-x64
+      - name: Download Linux arm64 override
+        if: inputs.run_linux != ''
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_linux }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: flectar-mail-linux-arm64
+          path: pkg/override-linux-arm64
       - name: Download macOS arm64 override
         if: inputs.run_macarm != ''
         uses: actions/download-artifact@v4
@@ -108,15 +128,23 @@ jobs:
             'pkg/all/flectar-mail-macos-x64/flectar-mail-macos-x64.dmg' \
             'pkg/all/flectar-mail-macos-x64/target/macos/flectar-mail-macos-x64.dmg'
           pick flectar-mail-lite-linux-x64.AppImage \
+            'pkg/override-linux-x64/appimage/flectar-mail.AppImage' \
+            'pkg/override-linux-x64/target/appimage/flectar-mail.AppImage' \
             'pkg/all/flectar-mail-linux-x64/appimage/flectar-mail.AppImage' \
             'pkg/all/flectar-mail-linux-x64/target/appimage/flectar-mail.AppImage'
           pick flectar-mail-lite-linux-x64.deb \
+            'pkg/override-linux-x64/deb/*.deb' \
+            'pkg/override-linux-x64/target/deb/*.deb' \
             'pkg/all/flectar-mail-linux-x64/deb/*.deb' \
             'pkg/all/flectar-mail-linux-x64/target/deb/*.deb'
           pick flectar-mail-lite-linux-arm64.AppImage \
+            'pkg/override-linux-arm64/appimage/flectar-mail.AppImage' \
+            'pkg/override-linux-arm64/target/appimage/flectar-mail.AppImage' \
             'pkg/all/flectar-mail-linux-arm64/appimage/flectar-mail.AppImage' \
             'pkg/all/flectar-mail-linux-arm64/target/appimage/flectar-mail.AppImage'
           pick flectar-mail-lite-linux-arm64.deb \
+            'pkg/override-linux-arm64/deb/*.deb' \
+            'pkg/override-linux-arm64/target/deb/*.deb' \
             'pkg/all/flectar-mail-linux-arm64/deb/*.deb' \
             'pkg/all/flectar-mail-linux-arm64/target/deb/*.deb'
           pick flectar-mail-lite-linux-x64.rpm \
