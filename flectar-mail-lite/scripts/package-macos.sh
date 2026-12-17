@@ -94,8 +94,12 @@ rm -rf "$staging"
 mkdir -p "$staging"
 ditto "$app_dir" "$staging/Flectar Mail.app"
 ln -s /Applications "$staging/Applications"
+# hdiutil undersizes its temporary volume for the Intel app and fails with
+# "No space left on device" despite a nearly empty runner disk; size it
+# explicitly from the staging folder plus headroom.
+staging_mb="$(du -sm "$staging" | awk '{print $1}')"
 hdiutil create -volname "Flectar Mail" -srcfolder "$staging" -ov -format UDZO \
-  "$archive_path.dmg"
+  -size "$((staging_mb + 256))m" "$archive_path.dmg"
 hdiutil verify "$archive_path.dmg"
 codesign --verify --deep --strict "$app_dir"
 rm -rf "$staging"
