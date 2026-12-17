@@ -14134,3 +14134,9 @@ msgstr "走加速下载（gh-proxy → ghfast → 直连），下载好自动覆
 
 msgid "Test connection"
 msgstr "测试连接"
+
+#. The tab of General settings for language, startup and notifications.
+#: ui/dialogs/settings-dialog.slint
+msgctxt "settings tab"
+msgid "System"
+msgstr "系统"

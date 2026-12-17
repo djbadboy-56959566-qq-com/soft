@@ -3433,8 +3433,11 @@ export component SettingsDialog inherits Rectangle {
                                 text-color: root.secondary-text;
                                 font-size: TypeScale.secondary;
                             }
-                            Rectangle {
-                                visible: false; // Lite C1: profiles cut
+                            // Lite C1: profiles cut. Conditional, not
+                            // visible: false — an invisible element still
+                            // reserves its height in the layout, which
+                            // left a large blank under the page title.
+                            if false : Rectangle {
                                 height: profiles-toggle.y + profiles-toggle.height + (root.compact ? 18px : 16px);
                                 background: root.surface;
                                 border-radius: LayoutMetrics.container-radius;
@@ -3515,7 +3518,8 @@ export component SettingsDialog inherits Rectangle {
                                     vertical-alignment: center;
                                 }
                             }
-                            for profile in root.mail_profiles : Rectangle { visible: false; // Lite C1: profiles cut
+                            if false : VerticalLayout { // Lite C1: profiles cut (conditional: no layout height)
+                            for profile in root.mail_profiles : Rectangle {
                                 height: max(66px, profile-count.y + profile-count.height + 14px);
                                 background: root.surface;
                                 border-radius: LayoutMetrics.container-radius;
@@ -3566,6 +3570,7 @@ export component SettingsDialog inherits Rectangle {
                                     tooltip-text: @tr("Delete profile");
                                     clicked => { root.confirm-profile-removal(profile); }
                                 }
+                            }
                             }
                             Rectangle {
                                 height: root.compact ? (root.oauth_in_progress ? 372px : 320px) : (root.oauth_in_progress ? 264px : 204px);

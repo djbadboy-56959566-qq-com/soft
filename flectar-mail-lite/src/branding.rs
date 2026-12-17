@@ -34,13 +34,11 @@ pub(crate) mod update {
     /// Only releases whose tag starts with this are Lite releases; the
     /// soft repository holds other projects too.
     pub(crate) const TAG_PREFIX: &str = "flectar-mail-lite-";
-    /// The Windows portable ZIP inside a release, by name fragment.
-    pub(crate) const WINDOWS_ASSET_HINT: &str = "windows";
     /// Master switch for update checks.
     pub(crate) const ENABLED: bool = true;
     /// When this build was made, in Unix milliseconds, injected by the
-    /// release workflow (`FLECTAR_LITE_BUILD_STAMP`). The version stays
-    /// 0.1.0-beta.1 across Lite rebuilds, so a release whose ZIP was
+    /// release workflow (`FLECTAR_LITE_BUILD_STAMP`). Rebuilds may keep
+    /// the same version, so a release whose ZIP was
     /// uploaded after this stamp is the update signal; 0 in builds
     /// without the stamp.
     pub(crate) const BUILD_STAMP_MS: i64 = match option_env!("FLECTAR_LITE_BUILD_STAMP") {

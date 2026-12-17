@@ -788,7 +788,7 @@ export component EmailComposer inherits Rectangle {
                             root.save-signature();
                             return accept;
                         }
-                        if ((event.modifiers.control || event.modifiers.meta) && event.text == Key.Return && root.can-send) {
+                        if ((event.modifiers.control || event.modifiers.meta) && event.text == Key.Return && (root.can-send || root.selected-account-id <= 0)) {
                             root.submit(true);
                             return accept;
                         }
@@ -1242,6 +1242,9 @@ export component EmailComposer inherits Rectangle {
             attachment-picker-supported: root.attachment-picker-supported;
             attachment-summary: root.attachment-summary;
             can-send: root.can-send;
+            // Lite: Send stays clickable with no account chosen so it
+            // can prompt to choose one instead of sitting disabled.
+            send-needs-account: root.selected-account-id <= 0 && !root.sending;
             has-content: root.has-content;
             sending: root.sending;
             shrinking-photos: root.shrinking-photos;

@@ -407,8 +407,7 @@ pub fn unused_file_name(name: &str, exists: impl Fn(&str) -> bool) -> String {
 
 /// Whether the newest Lite release is an update for this build.
 ///
-/// The version stays `0.1.0-beta.1` across Lite rebuilds, so version
-/// alone cannot tell. A release counts as new when any of these hold:
+/// Rebuilds may keep the same version, so version alone cannot tell. A release counts as new when any of these hold:
 /// its version is higher, or its Windows ZIP asset was uploaded after
 /// this build was made (`build_stamp_ms`, injected by the release
 /// workflow; 0 for builds without one) by more than the upload slack,
@@ -435,6 +434,23 @@ pub fn update_available(
     // whole build-plus-upload window, not just the upload.
     const UPLOAD_SLACK_MS: i64 = 3 * 60 * 60 * 1000;
     asset_updated_ms > build_stamp_ms.saturating_add(UPLOAD_SLACK_MS)
+}
+
+/// Whether `name` is the Windows ZIP for `arch` (`std::env::consts::ARCH`).
+/// A release carries both x64 and arm64 ZIPs and their order is not
+/// guaranteed, so matching plain "windows" can download the wrong
+/// architecture. Unknown architectures accept any Windows ZIP.
+pub fn is_windows_asset_for_arch(name: &str, arch: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if !lower.ends_with(".zip") {
+        return false;
+    }
+    let hints: &[&str] = match arch {
+        "x86_64" => &["windows-x64", "windows-x86_64", "windows-amd64"],
+        "aarch64" => &["windows-arm64", "windows-aarch64"],
+        _ => &["windows"],
+    };
+    hints.iter().any(|hint| lower.contains(hint))
 }
 
 /// `a` is a newer dotted version than `b` (`0.1.0-beta.2` > `0.1.0-beta.1`
@@ -652,5 +668,31 @@ mod tests {
             build,
             0
         ));
+        // The installed 0.1.0-beta.1 must see 0.1.1 as an update even
+        // without asset times, and 0.1.1 must not see beta.1 as one.
+        assert!(version_newer("0.1.1", "0.1.0-beta.1"));
+        assert!(!version_newer("0.1.0-beta.1", "0.1.1"));
+        assert!(update_available("0.1.0-beta.1", "0.1.1", 0, build, 0));
+        assert!(!update_available("0.1.1", "0.1.0-beta.1", 0, build, 0));
+    }
+
+    #[test]
+    fn windows_asset_matches_architecture() {
+        // arm64 listed first must not be picked on an x64 machine.
+        let names = [
+            "flectar-mail-lite-0.1.1-windows-arm64.zip",
+            "flectar-mail-lite-0.1.1-windows-x64.zip",
+            "flectar-mail-lite-0.1.1-macos-arm64.zip",
+            "OEM-flectar-mail-lite-v0.10-B.7z",
+        ];
+        let pick = |arch| {
+            names
+                .iter()
+                .find(|name| is_windows_asset_for_arch(name, arch))
+        };
+        assert_eq!(pick("x86_64"), Some(&names[1]));
+        assert_eq!(pick("aarch64"), Some(&names[0]));
+        assert!(!is_windows_asset_for_arch(names[2], "aarch64"));
+        assert!(!is_windows_asset_for_arch(names[3], "x86_64"));
     }
 }

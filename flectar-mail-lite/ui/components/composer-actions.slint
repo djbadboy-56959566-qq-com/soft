@@ -936,6 +936,8 @@ export component ComposerFooter inherits Rectangle {
     in property <bool> attachment-picker-supported: true;
     in property <string> attachment-summary: "";
     in property <bool> can-send: false;
+    // No sending account chosen: Send prompts to choose one.
+    in property <bool> send-needs-account: false;
     in property <bool> has-content: false;
     in property <bool> sending: false;
     // Photos are being shrunk to go out, or a forward's files are on their way, which a draft
@@ -1005,7 +1007,7 @@ export component ComposerFooter inherits Rectangle {
                 icon: @image-url("../icons/lucide/filled/paper-airplane.svg");
                 has-icon: true;
                 primary: true;
-                enabled: root.can-send && !root.sending;
+                enabled: (root.can-send || root.send-needs-account) && !root.sending;
                 clicked => { root.submit(true); }
             }
 

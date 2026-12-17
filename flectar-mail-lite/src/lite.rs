@@ -1352,8 +1352,8 @@ fn set_update_status(status: String, available: bool, busy: bool) {
     });
 }
 
-/// Check the soft repo's Releases for a newer Lite build. The version
-/// stays the official beta's, so same-version rebuilds are told apart
+/// Check the soft repo's Releases for a newer Lite build. Rebuilds may
+/// keep the same version, so same-version rebuilds are told apart
 /// by the Windows ZIP's upload time against this build's stamp
 /// (`branding::update::BUILD_STAMP_MS`, injected by the release
 /// workflow) — see `lite_core::update_available`.
@@ -1440,11 +1440,11 @@ async fn fetch_latest_release() -> Result<Option<ReleaseInfo>, String> {
             continue;
         };
         let assets = release["assets"].as_array().cloned().unwrap_or_default();
+        // Both Windows architectures ship in one release, arm64 first:
+        // pick this machine's ZIP, not the first "windows" one.
         let asset = assets.iter().find(|asset| {
             asset["name"].as_str().is_some_and(|name| {
-                let lower = name.to_ascii_lowercase();
-                lower.contains(crate::branding::update::WINDOWS_ASSET_HINT)
-                    && lower.ends_with(".zip")
+                lite_core::is_windows_asset_for_arch(name, std::env::consts::ARCH)
             })
         });
         let Some(asset) = asset else { continue };

@@ -149,9 +149,10 @@ export component LiteWebdavCard inherits Rectangle {
                     vertical-alignment: center;
                 }
                 Text {
-                    text: root.expanded ? "▾" : "▸";
+                    text: root.expanded ? "⌃" : "⌄";
                     color: root.faint-text;
-                    font-size: TypeScale.body;
+                    font-size: TypeScale.subtitle;
+                    font-weight: 700;
                     vertical-alignment: center;
                 }
             }

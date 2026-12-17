@@ -1846,7 +1846,11 @@ impl ComposeSession {
             if let Some(sender_email) = sender_email {
                 preferences.set_composer_sender_email(sender_email.into());
             }
-            preferences.invoke_composer_account_changed(ui.get_account_id());
+            // Lite: no sending account chosen yet (-1) loads nothing and
+            // is not an error; choosing one loads its preferences then.
+            if ui.get_account_id() > 0 {
+                preferences.invoke_composer_account_changed(ui.get_account_id());
+            }
         }
         self.editor.borrow_mut().reset();
         {
@@ -4179,6 +4183,15 @@ impl ComposeSession {
         if self.send_action.get().is_some() || ui.get_sending() {
             return;
         }
+        // Lite: with no sending account chosen, say so instead of
+        // silently doing nothing (preferences never load unchosen).
+        if account_id <= 0 {
+            ui.set_notice(
+                UiMessage::plain("Choose the account this message should be sent from."),
+                true,
+            );
+            return;
+        }
         if send && !preferences.get_composer_preferences_ready() {
             return;
         }
@@ -4206,13 +4219,6 @@ impl ComposeSession {
                 *self.placeholder_warning.borrow_mut() = left;
                 return;
             }
-        }
-        if account_id <= 0 {
-            ui.set_notice(
-                UiMessage::plain("Choose the account this message should be sent from."),
-                true,
-            );
-            return;
         }
         // A message without a subject, or that mentions a file it doesn't
         // carry, goes once the user says so (#236).
@@ -4650,6 +4656,19 @@ impl ComposeSession {
     /// The message is sent from `account_id` now. The next new message
     /// starts from it too, as the last account mail was written from.
     fn account_chosen(self: &Rc<Self>, account_id: i32) {
+        // Lite: unchosen (-1) is a valid start, not account -1 to load.
+        if account_id <= 0 {
+            self.reset_preferences();
+            if let Some(host) = self.host() {
+                host.ui().set_notice(UiMessage::EMPTY, false);
+            }
+            return;
+        }
+        // Choosing an account clears any stale error (e.g. the old
+        // unchosen-account notice) before its preferences load.
+        if let Some(host) = self.host() {
+            host.ui().set_notice(UiMessage::EMPTY, false);
+        }
         if let Some(app) = self
             .composers()
             .and_then(|composers| composers.app.upgrade())
@@ -4666,6 +4685,10 @@ impl ComposeSession {
     /// Load the sending account's identities and signatures, then choose
     /// the sender and insert the default signature.
     fn load_preferences(self: &Rc<Self>, account_id: i32) {
+        if account_id <= 0 {
+            self.reset_preferences();
+            return;
+        }
         let (Some(composers), Some(host)) = (self.composers(), self.host()) else {
             return;
         };
@@ -4737,6 +4760,8 @@ impl ComposeSession {
         else {
             return;
         };
+        // Preferences loaded: no stale load error stays on screen.
+        ui.set_notice(UiMessage::EMPTY, false);
         // How the message starts, before its signature goes in to match.
         self.choose_starting_format(&config.settings);
         // A draft, and a message edited as new, keep their own request.
