@@ -1,0 +1,129 @@
+name: dj56 Release
+
+# Generic release pipeline for every tool in this repo.
+# A tool opts in by adding <tool>/release.json + a build script.
+# Pushing changes inside a tool folder builds it and publishes a Release
+# tagged <name>-v<version>. No workflow edits needed for new tools.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'dj56/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Build and release changed projects
+        env:
+          INPUT_PROJECT: dj56
+          EVENT: ${{ github.event_name }}
+          DJ56_DEBUG_KEYSTORE_B64: ${{ secrets.DJ56_DEBUG_KEYSTORE_B64 }}
+        run: |
+          python3 - << 'PYEOF'
+          import json, os, re, subprocess, sys, pathlib, hashlib
+
+          root = pathlib.Path('.')
+          projects = sorted(p.parent for p in root.glob('*/release.json'))
+
+          def run(cmd, cwd=None, check=True):
+              print('+', ' '.join(cmd), flush=True)
+              return subprocess.run(cmd, cwd=cwd, check=check)
+
+          # Decide which projects to release
+          selected = []
+          inp = os.environ.get('INPUT_PROJECT', '').strip()
+          if inp:
+              selected = [pathlib.Path(inp)]
+          elif os.environ.get('EVENT') == 'workflow_dispatch':
+              selected = projects
+          else:
+              diff = subprocess.run(['git', 'diff', '--name-only', 'HEAD~1', 'HEAD'],
+                                    capture_output=True, text=True).stdout.splitlines()
+              print('changed files:', diff)
+              if any(f.startswith('.github/workflows/') for f in diff):
+                  selected = projects
+              else:
+                  changed_dirs = {f.split('/')[0] for f in diff if '/' in f}
+                  selected = [p for p in projects if p.name in changed_dirs]
+
+          print('releasing:', [str(p) for p in selected])
+          repo = os.environ['GITHUB_REPOSITORY']
+          any_update = False
+
+          for proj in selected:
+              cfg = json.loads((proj / 'release.json').read_text(encoding='utf-8'))
+              name = cfg['name']
+              version = cfg.get('version')
+              if not version:
+                  text = (proj / cfg['version_file']).read_text(encoding='utf-8')
+                  version = re.search(cfg['version_pattern'], text).group(1)
+              tag = f"{name}-v{version}"
+              title = cfg.get('title', f"{name} V{{version}}").format(version=version)
+              notes = cfg.get('notes', '').format(version=version)
+              print(f"=== {name} V{version} ({tag}) ===", flush=True)
+
+              try:
+                  run(['bash', '-lc', cfg['build'] + ' 2>&1 | tee build.log; test ${PIPESTATUS[0]} -eq 0'], cwd=proj)
+              except Exception:
+                  log = proj / 'build.log'
+                  if log.exists():
+                      all_lines = log.read_text(errors='replace').splitlines()
+                      idx = [i for i,l in enumerate(all_lines) if 'what went wrong' in l.lower() or 'build failed' in l.lower()]
+                      if idx:
+                          lines = all_lines[idx[0]:idx[0]+9]
+                      else:
+                          lines = [l for l in all_lines if any(k in l.lower() for k in ('error','failed','panic','no such','exception'))][-9:]
+                      for line in lines:
+                          print('::error::' + line.replace('%', '%25')[:500])
+                  raise
+              assets = [str(proj / a) for a in cfg['assets']]
+              for a in assets:
+                  if not pathlib.Path(a).exists():
+                      sys.exit(f'missing asset {a}')
+
+              exists = subprocess.run(['gh', 'release', 'view', tag],
+                                      capture_output=True).returncode == 0
+              if exists:
+                  run(['gh', 'release', 'upload', tag, *assets, '--clobber'])
+                  run(['gh', 'release', 'edit', tag, '--title', title, '--notes', notes])
+              else:
+                  run(['gh', 'release', 'create', tag, *assets,
+                       '--title', title, '--notes', notes])
+
+              if cfg.get('update_file') and cfg.get('update_asset'):
+                  asset_path = proj / cfg['update_asset']
+                  sha = hashlib.sha256(asset_path.read_bytes()).hexdigest()
+                  url = f"https://github.com/{repo}/releases/download/{tag}/{cfg['update_asset']}"
+                  (proj / cfg['update_file']).write_text(
+                      f"{version}\n{url}\n{sha}\n", encoding='utf-8')
+                  any_update = True
+
+          if any_update:
+              run(['git', 'config', 'user.name', 'github-actions[bot]'])
+              run(['git', 'config', 'user.email',
+                   '41898282+github-actions[bot]@users.noreply.github.com'])
+              run(['git', 'add', '-A'])
+              if subprocess.run(['git', 'diff', '--cached', '--quiet']).returncode != 0:
+                  run(['git', 'commit', '-m', 'auto-release: update version files [skip ci]'])
+                  run(['git', 'push'])
+          PYEOF
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: '*/build.log'
+          if-no-files-found: ignore

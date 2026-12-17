@@ -1,4 +1,4 @@
-name: Soft Auto Release
+name: DjNotepad Release
 
 # Generic release pipeline for every tool in this repo.
 # A tool opts in by adding <tool>/release.json + a build script.
@@ -8,12 +8,9 @@ name: Soft Auto Release
 on:
   push:
     branches: [main]
+    paths:
+      - 'dj-notepad/**'
   workflow_dispatch:
-    inputs:
-      project:
-        description: "Project folder to release (empty = all with release.json)"
-        required: false
-        default: ""
 
 permissions:
   contents: write
@@ -30,7 +27,7 @@ jobs:
 
       - name: Build and release changed projects
         env:
-          INPUT_PROJECT: ${{ inputs.project }}
+          INPUT_PROJECT: dj-notepad
           EVENT: ${{ github.event_name }}
           DJ56_DEBUG_KEYSTORE_B64: ${{ secrets.DJ56_DEBUG_KEYSTORE_B64 }}
         run: |
@@ -85,7 +82,7 @@ jobs:
                       all_lines = log.read_text(errors='replace').splitlines()
                       idx = [i for i,l in enumerate(all_lines) if 'what went wrong' in l.lower() or 'build failed' in l.lower()]
                       if idx:
-                          lines = all_lines[idx[-1]:idx[-1]+9]
+                          lines = all_lines[idx[0]:idx[0]+9]
                       else:
                           lines = [l for l in all_lines if any(k in l.lower() for k in ('error','failed','panic','no such','exception'))][-9:]
                       for line in lines:
