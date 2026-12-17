@@ -26,7 +26,7 @@ export ANDROID_NDK_HOME="$NDK_HOME"
 if [ -d /usr/lib/jvm/java-17-openjdk-amd64 ]; then
   export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 fi
-export PATH="$JAVA_HOME/bin:$PATH"
+export PATH="${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}/bin:$PATH"
 java -version
 
 # 图标（双环+56）：二进制不进仓库，base64 内嵌生成
@@ -1786,8 +1786,10 @@ import pathlib, re
 p = pathlib.Path('src-tauri/gen/android/app/build.gradle.kts')
 s = p.read_text()
 # release 块开 R8 + 资源收缩（debug 块保持关）
-s = s.replace('getByName("release") {', 'getByName("release") {\n            isMinifyEnabled = true\n            isShrinkResources = true', 1) \
+s = s.replace('getByName("release") {', 'getByName("release") {\n            signingConfig = signingConfigs.getByName("debug")\n            isMinifyEnabled = true\n            isShrinkResources = true', 1) \
     if 'isMinifyEnabled = true' not in s else s
+if 'signingConfig = signingConfigs.getByName("debug")' not in s:
+    s = s.replace('getByName("release") {', 'getByName("release") {\n            signingConfig = signingConfigs.getByName("debug")', 1)
 if 'proguardFiles' not in s:
     s = s.replace('isShrinkResources = true',
       'isShrinkResources = true\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")', 1)
@@ -1986,7 +1988,7 @@ fi
 
 (cd core && cargo test)
 cargo tauri android build --apk --target x86_64
-cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "dj56v-v${VERSION}-x86_64.apk"
+ls src-tauri/gen/android/app/build/outputs/apk/universal/release/; cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "dj56v-v${VERSION}-x86_64.apk"
 cargo tauri android build --apk --target aarch64
 cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "dj56v-v${VERSION}-arm64.apk"
 ls -lh dj56v-v*.apk
