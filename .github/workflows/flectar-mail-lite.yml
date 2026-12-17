@@ -407,6 +407,10 @@ jobs:
 
       - name: Create ad-hoc signed app bundle
         run: |
+          set -o pipefail
+          # Intel runners run out of disk at hdiutil; drop build intermediates.
+          rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
+          df -h . | tail -1
           mkdir -p target/macos
           if ./scripts/package-macos.sh \
             target/release/flectar-mail target/macos \
