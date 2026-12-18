@@ -51,12 +51,17 @@ jobs:
       - name: Build A
         shell: cmd
         working-directory: djdriver
-        run: set PYTHONUTF8=1 && python build.py a > build-a.log 2>&1 || (type build-a.log & type build-a.log >> %GITHUB_STEP_SUMMARY% & exit /b 1)
+        env:
+          # cmd 里 set PYTHONUTF8=1 && 会把尾随空格带进值, Python 启动即 fatal; 必须用 env 注入
+          PYTHONUTF8: "1"
+        run: python build.py a > build-a.log 2>&1 || (type build-a.log & type build-a.log >> %GITHUB_STEP_SUMMARY% & exit /b 1)
         # 日志含产物大小; 成功时摘要由 Package 步骤输出
       - name: Build B
         shell: cmd
         working-directory: djdriver
-        run: set PYTHONUTF8=1 && python build.py b > build-b.log 2>&1 || (type build-b.log & type build-b.log >> %GITHUB_STEP_SUMMARY% & exit /b 1)
+        env:
+          PYTHONUTF8: "1"
+        run: python build.py b > build-b.log 2>&1 || (type build-b.log & type build-b.log >> %GITHUB_STEP_SUMMARY% & exit /b 1)
         # 日志含产物大小; 成功时摘要由 Package 步骤输出
 
       - name: Package

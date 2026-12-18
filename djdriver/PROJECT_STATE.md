@@ -37,7 +37,10 @@
 - ListView勾选框需comctl32 4.70+（Win95 OSR2.5+/98+），原版Win95首版可能无勾选框
 
 - 2026-12-18 云端构建验证：启用隔离流水线 Build A/B 纯验证（Publish 禁用，Release 保持本地实测包，version sha 不变）。
-- 2026-12-18 云端构建验证重试：构建日志随 artifact 上传便于定位。
-- 2026-12-18 云端 Build A 失败疑 zig 缓存损坏，换缓存键重装重试。
-- 2026-12-18 Build A 云端失败疑 pwsh 对原生命令 stderr 报错，改 cmd shell 重试。
-- 2026-12-18 Build A 仍失败，日志写入运行摘要定位。
+- 2026-12-18 云端 Build A 失败根因已定位（#7-#11 日志实证）：zig cc 编译本身成功、exe 已写出，
+  死在 build.py 最后打印中文「A版: … 字节」时 stdout 重定向到日志文件默认 cp1252，
+  UnicodeEncodeError 使脚本 exit 1。缓存/shell 均无关。昨晚 #3 同样报错，
+  只是 continue-on-error 掩盖、Package 用了 build/ 里已编出的 exe，看似云端成功。
+- 2026-12-18 修复：build.py 启动时 stdout/stderr reconfigure utf-8；
+  工作流 PYTHONUTF8 必须用 env 注入（cmd `set PYTHONUTF8=1 &&` 值带尾随空格，
+  Python 启动 fatal，#12 实证）。
