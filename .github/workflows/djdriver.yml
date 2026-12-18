@@ -22,7 +22,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: zig-dist
-          key: zig-0.14.1-windows-x86_64
+          key: zig-0.14.1-windows-x86_64-v2
       - name: Install zig
         if: steps.cache-zig.outputs.cache-hit != 'true'
         shell: pwsh
@@ -34,6 +34,7 @@ jobs:
         run: |
           $zig = (Get-ChildItem zig-dist -Recurse -Filter zig.exe).FullName
           echo "ZIG=$zig" >> $env:GITHUB_ENV
+          & $zig version
 
       - name: Cache cargo
         uses: actions/cache@v4
