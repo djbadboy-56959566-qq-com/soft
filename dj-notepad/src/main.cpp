@@ -1,4 +1,4 @@
-// Dj记事本 V1.5.14 - native Win32, single exe
+// Dj记事本 V1.5.15 - native Win32, single exe
 // Features: tabs, categories, encoding switch, cross-tab search,
 // tab & global password protection, code highlighting, line numbers.
 #define WIN32_LEAN_AND_MEAN
@@ -633,7 +633,7 @@ static bool SaveDataInner() {
 static bool SaveData() { return SaveDataInner(); }
 static std::wstring WelcomeText() {
     return
-        L"Dj记事本 V1.5.14\r\n"
+        L"Dj记事本 V1.5.15\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -662,7 +662,7 @@ static void DefaultTabs() {
     g_tabs.clear(); g_categories = {L"工作", L"代码", L"生活"};
     Tab t; t.title = L"欢迎"; t.category = L"";
     t.content = WelcomeText(); if (false) t.content =
-        L"Dj记事本 V1.5.14\r\n"
+        L"Dj记事本 V1.5.15\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -721,6 +721,9 @@ static HFONT g_fontUI = nullptr, g_fontTab = nullptr, g_fontEditor = nullptr,
              g_fontStatus = nullptr, g_fontGutter = nullptr;
 static RECT g_tabBarRect{}, g_editorRect{}, g_gutterRect{}, g_statusRect{};
 static int g_tabScroll = 0;
+static bool g_tabDragging = false, g_tabDragMoved = false, g_tabDragReorder = false;
+static int g_tabDragStartX = 0, g_tabDragStartScroll = 0, g_tabPressIdx = -1;
+static int g_tabDragMouseX = 0, g_tabDragOffsetX = 0, g_tabDragWidth = 0, g_tabDragTarget = 0;
 struct TabHit { int idx; RECT rc; };
 static std::vector<TabHit> g_tabHits;
 static RECT g_btnPrev{}, g_btnNext{}, g_btnPlus{};
@@ -747,7 +750,7 @@ enum Cmd {
     ID_CAT_FILTER_BASE = 1000,   // + category index
     ID_CAT_ASSIGN_BASE = 1100,   // + category index
 };
-static const UINT_PTR TIMER_AUTOSAVE = 1, TIMER_HIGHLIGHT = 2;
+static const UINT_PTR TIMER_AUTOSAVE = 1, TIMER_HIGHLIGHT = 2, TIMER_TABDRAG = 3;
 
 static std::vector<int> VisibleTabs() {
     std::vector<int> v;
@@ -889,8 +892,8 @@ static int EditorLineCount() {
 }
 static void UpdateTitleStatus() {
     Tab* t = Cur();
-    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.14" APP_SUFFIX)
-                           : L"Dj记事本 V1.5.14" APP_SUFFIX;
+    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.15" APP_SUFFIX)
+                           : L"Dj记事本 V1.5.15" APP_SUFFIX;
     SetWindowTextW(g_hwnd, title.c_str());
     InvalidateRect(g_hwnd, &g_statusRect, FALSE);
 }
@@ -935,6 +938,108 @@ static int TabWidth(HDC hdc, const std::wstring& title) {
     SIZE sz; GetTextExtentPoint32W(hdc, title.c_str(), (int)title.size(), &sz);
     return std::max(S(92), std::min(S(230), (int)sz.cx + S(36)));
 }
+// Right edge of the tab strip (before theme dots / scroll buttons / plus).
+// Must match the layout computed in PaintTabBar.
+static int TabStripRight() {
+    return g_tabBarRect.right - S(34) - S(10) - S(26) - S(26) - S(150);
+}
+// Starts (scroll offsets) of the visible tabs, plus total width / viewport /
+// max scroll. Resting scroll positions are tab starts (so no half tab peeks
+// in at the left edge), plus maxScroll itself so the last tab can sit flush
+// against the right edge.
+static bool TabScrollMetrics(std::vector<int>& vis, std::vector<int>& starts,
+                             int& total, int& avail, int& maxScroll) {
+    vis = VisibleTabs();
+    starts.clear(); total = 0;
+    avail = TabStripRight() - g_tabBarRect.left;
+    maxScroll = 0;
+    if (!g_hwnd || !g_fontTab || avail <= 0) return false;
+    HDC hdc = GetDC(g_hwnd);
+    if (!hdc) return false;
+    HFONT oldFont = (HFONT)SelectObject(hdc, g_fontTab);
+    for (int idx : vis) {
+        starts.push_back(total);
+        total += TabWidth(hdc, TabLabel(g_tabs[idx])) + S(3);
+    }
+    SelectObject(hdc, oldFont);
+    ReleaseDC(g_hwnd, hdc);
+    maxScroll = std::max(0, total - avail);
+    return true;
+}
+static std::vector<int> TabRestPositions(const std::vector<int>& starts, int maxScroll) {
+    std::vector<int> rest;
+    for (int s : starts) if (s <= maxScroll) rest.push_back(s);
+    if (rest.empty() || rest.back() != maxScroll) rest.push_back(maxScroll);
+    return rest;
+}
+static void ScrollTabsToRest(int dir) {
+    std::vector<int> vis, starts; int total, avail, maxScroll;
+    if (!TabScrollMetrics(vis, starts, total, avail, maxScroll)) return;
+    auto rest = TabRestPositions(starts, maxScroll);
+    int target = g_tabScroll;
+    if (dir > 0) {
+        for (int s : rest) if (s > g_tabScroll + 1) { target = s; break; }
+    } else {
+        for (int i = (int)rest.size() - 1; i >= 0; i--)
+            if (rest[i] < g_tabScroll - 1) { target = rest[i]; break; }
+    }
+    if (target != g_tabScroll) {
+        g_tabScroll = target;
+        InvalidateRect(g_hwnd, &g_tabBarRect, FALSE);
+    }
+}
+static void SnapTabScroll() {
+    std::vector<int> vis, starts; int total, avail, maxScroll;
+    if (!TabScrollMetrics(vis, starts, total, avail, maxScroll)) return;
+    g_tabScroll = std::max(0, std::min(g_tabScroll, maxScroll));
+    auto rest = TabRestPositions(starts, maxScroll);
+    int best = rest[0];
+    for (int s : rest)
+        if (std::abs(s - g_tabScroll) < std::abs(best - g_tabScroll)) best = s;
+    g_tabScroll = best;
+}
+// Insertion position (in the visible list without the dragged tab) for the
+// current drag mouse position.
+static void UpdateTabDragTarget() {
+    std::vector<int> vis, starts; int total, avail, maxScroll;
+    if (!TabScrollMetrics(vis, starts, total, avail, maxScroll)) return;
+    g_tabScroll = std::max(0, std::min(g_tabScroll, maxScroll));
+    int contentX = g_tabDragMouseX - g_tabBarRect.left + g_tabScroll;
+    int target = 0;
+    for (size_t i = 0; i < vis.size(); i++) {
+        if (vis[i] == g_tabPressIdx) continue;
+        int w = ((i + 1 < starts.size() ? starts[i + 1] : total) - S(3)) - starts[i];
+        if (starts[i] + w / 2 < contentX) target++;
+    }
+    g_tabDragTarget = target;
+}
+// Drop the dragged tab at the target position. Order is part of the saved
+// data; the current tab follows its content, then the dropped tab becomes
+// current (without a password prompt).
+static void ApplyTabReorder() {
+    int press = g_tabPressIdx;
+    if (press < 0 || press >= (int)g_tabs.size()) return;
+    auto vis = VisibleTabs();
+    std::vector<int> without;
+    for (int idx : vis) if (idx != press) without.push_back(idx);
+    int target = std::max(0, std::min(g_tabDragTarget, (int)without.size()));
+    int insertActual = target < (int)without.size() ? without[target]
+                       : (without.empty() ? press : without.back() + 1);
+    int finalIdx = insertActual > press ? insertActual - 1 : insertActual;
+    if (finalIdx == press) {
+        if (press != g_current) SelectTab(press, false);
+        return;
+    }
+    SyncFromEditor();
+    Tab t = g_tabs[press];
+    g_tabs.erase(g_tabs.begin() + press);
+    g_tabs.insert(g_tabs.begin() + finalIdx, std::move(t));
+    if (g_current == press) g_current = finalIdx;
+    else if (press < g_current && finalIdx >= g_current) g_current--;
+    else if (press > g_current && finalIdx <= g_current) g_current++;
+    MarkDirty();
+    SelectTab(finalIdx, false);
+}
 static void PaintTabBar(HDC hdc) {
     RECT rc = g_tabBarRect;
     HBRUSH bg = CreateSolidBrush(g_dark ? RGB(37,37,38) : RGB(243,244,246));
@@ -954,12 +1059,19 @@ static void PaintTabBar(HDC hdc) {
     g_tabHits.clear();
     HPEN pen = CreatePen(PS_SOLID, 1, RGB(160, 150, 135));
     HPEN oldPen = (HPEN)SelectObject(hdc, pen);
+    bool reorderPreview = g_tabDragging && g_tabDragReorder && g_tabDragMoved && g_tabPressIdx >= 0;
+    std::vector<int> drawOrder;
+    for (int idx : vis) if (!reorderPreview || idx != g_tabPressIdx) drawOrder.push_back(idx);
     int x = rc.left - g_tabScroll;
-    for (int idx : vis) {
+    for (size_t pos = 0; pos < drawOrder.size(); pos++) {
+        if (reorderPreview && (int)pos == g_tabDragTarget) x += g_tabDragWidth + S(3);
+        int idx = drawOrder[pos];
         int w = TabWidth(hdc, TabLabel(g_tabs[idx]));
         RECT tr = {x, rc.top, x + w, rc.bottom};
         if (tr.right > rc.left && tr.left < availRight) {
-            RECT clip = tr; clip.right = std::min((long)clip.right, (long)availRight);
+            RECT clip = tr;
+            clip.left = std::max((long)clip.left, (long)rc.left);
+            clip.right = std::min((long)clip.right, (long)availRight);
             bool active = (idx == g_current);
             {
                 RECT pill = {clip.left + S(2), clip.top + S(4),
@@ -1013,6 +1125,23 @@ static void PaintTabBar(HDC hdc) {
             g_tabHits.push_back({idx, clip});
         }
         x += w + S(3);
+    }
+    if (reorderPreview) {
+        int fw = g_tabDragWidth;
+        int fx = (int)std::max((long)rc.left,
+                     std::min((long)(g_tabDragMouseX - g_tabDragOffsetX), (long)(availRight - fw)));
+        RECT fr = {fx, rc.top + S(2), fx + fw, rc.bottom - S(2)};
+        HBRUSH fb = CreateSolidBrush(g_dark ? RGB(55,55,58) : RGB(255,255,255));
+        HPEN fp = CreatePen(PS_SOLID, 2, AccentColor());
+        HBRUSH ob2 = (HBRUSH)SelectObject(hdc, fb);
+        HPEN op4 = (HPEN)SelectObject(hdc, fp);
+        RoundRect(hdc, fr.left, fr.top + S(2), fr.right, fr.bottom - S(2), S(14), S(14));
+        SelectObject(hdc, ob2); SelectObject(hdc, op4);
+        DeleteObject(fb); DeleteObject(fp);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, g_dark ? RGB(255,255,255) : RGB(17,24,39));
+        std::wstring label = TabLabel(g_tabs[g_tabPressIdx]);
+        DrawTextW(hdc, label.c_str(), -1, &fr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
     // scroll buttons + plus
     auto drawBtn = [&](RECT r, const wchar_t* glyph, bool enabled) {
@@ -2624,7 +2753,7 @@ static bool VerifyPasswordDialog(const std::wstring& title, const std::wstring& 
 }
 
 // ---- online update ----
-#define APP_VERSION_A "1.5.14"
+#define APP_VERSION_A "1.5.15"
 static bool g_updating = false;
 static void SpawnCleanup();
 static void ShowAbout();
@@ -2816,7 +2945,7 @@ static LRESULT CALLBACK AboutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static void ShowAbout() {
     int w = S(460), h = S(320);
     RECT pr; GetWindowRect(g_hwnd, &pr);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.14",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.15",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         pr.left + ((pr.right-pr.left)-w)/2, pr.top + ((pr.bottom-pr.top)-h)/2, w, h,
         g_hwnd, nullptr, g_inst, nullptr);
@@ -2827,7 +2956,7 @@ static void ShowAbout() {
         SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
         return c;
     };
-    mkCtl(L"STATIC", L"Dj记事本 V1.5.14", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
+    mkCtl(L"STATIC", L"Dj记事本 V1.5.15", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
     mkCtl(L"STATIC",
           L"支持代码编辑高亮、编码切换、跨标签搜索，\r\n"
           L"以及标签与全局密码保护。\r\n\r\n"
@@ -3070,6 +3199,47 @@ static void SpawnCleanup() {
     }
 }
 // ---------- main window ----------
+// Double-click selects the whole contiguous token (letters/digits plus
+// _ - . @ / \ :), so a token like ghp_xxxx, a hyphenated name, a domain,
+// an email or a path is selected in one piece instead of stopping at the
+// first underscore/hyphen the way RichEdit's default word break does.
+// Edge punctuation is trimmed (mm-push: selects mm-push). Anything else
+// (Chinese text, spaces, other punctuation) keeps the default behaviour.
+static bool IsTokenChar(wchar_t c) {
+    return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') ||
+           (c >= L'0' && c <= L'9') || c == L'_' || c == L'-' || c == L'.' ||
+           c == L'@' || c == L'/' || c == L'\\' || c == L':';
+}
+static bool SelectTokenAtPoint(POINT pt) {
+    long idx = (long)SendMessageW(g_editor, EM_CHARFROMPOS, 0, (LPARAM)&pt);
+    if (idx < 0) return false;
+    std::wstring text = NormalizeForIndex(EditorText());
+    if (idx >= (long)text.size() || !IsTokenChar(text[idx])) return false;
+    // EM_CHARFROMPOS returns the nearest char; make sure the click really
+    // landed on it, not in blank space past the end of the line.
+    POINT p0{}, p1{};
+    SendMessageW(g_editor, EM_POSFROMCHAR, (WPARAM)&p0, idx);
+    SendMessageW(g_editor, EM_POSFROMCHAR, (WPARAM)&p1, idx + 1);
+    if (pt.y < p0.y - S(6) || pt.y > p0.y + S(30)) return false;
+    if (p1.y == p0.y && (pt.x < p0.x - S(2) || pt.x > p1.x + S(2))) return false;
+    long a = idx, b = idx;
+    while (a > 0 && IsTokenChar(text[a - 1])) a--;
+    while (b < (long)text.size() && IsTokenChar(text[b])) b++;
+    auto isEdge = [](wchar_t c) {
+        return c == L'.' || c == L'-' || c == L'/' || c == L'\\' ||
+               c == L'@' || c == L':';
+    };
+    while (a < b && isEdge(text[a])) a++;
+    while (b > a && isEdge(text[b - 1])) b--;
+    bool hasWord = false;
+    for (long i = a; i < b; i++)
+        if (!isEdge(text[i])) { hasWord = true; break; }
+    if (!hasWord || a >= b) return false;
+    CHARRANGE r{a, b};
+    SendMessageW(g_editor, EM_EXSETSEL, 0, (LPARAM)&r);
+    InvalidateRect(g_hwnd, &g_statusRect, FALSE);
+    return true;
+}
 static LRESULT CALLBACK EditorSubProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000)) {
         bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -3088,6 +3258,8 @@ static LRESULT CALLBACK EditorSubProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == WM_LBUTTONDBLCLK) {
         Tab* t = Cur();
         if (t && !t->unlocked) { PromptUnlockTab(g_current); return 0; }
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (SelectTokenAtPoint(pt)) return 0;
     }
     LRESULT r = CallWindowProcW(g_editorOldProc, hwnd, msg, wp, lp);
     if (msg == WM_MOUSEWHEEL || msg == WM_VSCROLL || msg == WM_KEYUP ||
@@ -3193,13 +3365,100 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             }
             if (PtInRect(&g_btnPlus, pt)) { NewTab(); return 0; }
-            if (PtInRect(&g_btnPrev, pt)) { g_tabScroll -= S(160); InvalidateRect(hwnd, &g_tabBarRect, FALSE); return 0; }
-            if (PtInRect(&g_btnNext, pt)) { g_tabScroll += S(160); InvalidateRect(hwnd, &g_tabBarRect, FALSE); return 0; }
-            for (auto& h : g_tabHits) {
-                if (PtInRect(&h.rc, pt)) {
-                    if (h.idx != g_current) SelectTab(h.idx, true);
-                    return 0;
+            if (PtInRect(&g_btnPrev, pt)) { ScrollTabsToRest(-1); return 0; }
+            if (PtInRect(&g_btnNext, pt)) { ScrollTabsToRest(1); return 0; }
+            // Press on a tab: a plain click selects it on release;
+            // dragging moves it to a new position. The strip itself is
+            // not drag-scrolled (original behaviour); scroll buttons step
+            // one whole tab so the left edge always aligns, no half tab.
+            if (pt.y >= g_tabBarRect.top && pt.y < g_tabBarRect.bottom &&
+                pt.x >= g_tabBarRect.left && pt.x < TabStripRight()) {
+                g_tabPressIdx = -1;
+                for (auto& h : g_tabHits)
+                    if (PtInRect(&h.rc, pt)) { g_tabPressIdx = h.idx; break; }
+                if (g_tabPressIdx < 0) return 0;
+                g_tabDragging = true;
+                g_tabDragMoved = false;
+                g_tabDragStartX = pt.x;
+                g_tabDragStartScroll = g_tabScroll;
+                g_tabDragReorder = true;
+                g_tabDragMouseX = pt.x;
+                g_tabDragTarget = 0; g_tabDragOffsetX = 0; g_tabDragWidth = S(92);
+                if (g_tabDragReorder) {
+                    std::vector<int> vis, starts; int total, avail, maxScroll;
+                    if (TabScrollMetrics(vis, starts, total, avail, maxScroll)) {
+                        for (size_t i = 0; i < vis.size(); i++) {
+                            if (vis[i] != g_tabPressIdx) continue;
+                            g_tabDragWidth = ((i + 1 < starts.size() ? starts[i + 1] : total) - S(3)) - starts[i];
+                            g_tabDragOffsetX = pt.x - (g_tabBarRect.left - g_tabScroll + starts[i]);
+                            g_tabDragTarget = (int)i;
+                            break;
+                        }
+                    }
                 }
+                SetCapture(hwnd);
+                SetTimer(hwnd, TIMER_TABDRAG, 30, nullptr);
+                return 0;
+            }
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (g_tabDragging) {
+                POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                g_tabDragMouseX = pt.x;
+                int dx = pt.x - g_tabDragStartX;
+                if (std::abs(dx) > S(4)) g_tabDragMoved = true;
+                if (g_tabDragMoved) {
+                    if (pt.x < g_tabBarRect.left + S(28)) g_tabScroll -= S(14);
+                    else if (pt.x > TabStripRight() - S(28)) g_tabScroll += S(14);
+                    UpdateTabDragTarget();
+                    InvalidateRect(hwnd, &g_tabBarRect, FALSE);
+                }
+                return 0;
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            if (g_tabDragging) {
+                POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                bool moved = g_tabDragMoved;
+                bool reorder = g_tabDragReorder;
+                int pressIdx = g_tabPressIdx;
+                g_tabDragging = false;
+                g_tabDragMoved = false;
+                g_tabDragReorder = false;
+                KillTimer(hwnd, TIMER_TABDRAG);
+                ReleaseCapture();
+                (void)reorder;
+                if (moved) {
+                    g_tabPressIdx = pressIdx;
+                    ApplyTabReorder();
+                    g_tabPressIdx = -1;
+                    SnapTabScroll();
+                    InvalidateRect(hwnd, &g_tabBarRect, FALSE);
+                } else if (pressIdx >= 0 && pressIdx != g_current) {
+                    g_tabPressIdx = -1;
+                    for (auto& h : g_tabHits)
+                        if (h.idx == pressIdx && PtInRect(&h.rc, pt)) {
+                            SelectTab(pressIdx, true);
+                            break;
+                        }
+                } else {
+                    g_tabPressIdx = -1;
+                }
+                return 0;
+            }
+            return 0;
+        }
+        case WM_CAPTURECHANGED: {
+            if (g_tabDragging) {
+                g_tabDragging = false;
+                g_tabDragMoved = false;
+                g_tabDragReorder = false;
+                g_tabPressIdx = -1;
+                KillTimer(hwnd, TIMER_TABDRAG);
+                SnapTabScroll();
+                InvalidateRect(hwnd, &g_tabBarRect, FALSE);
             }
             return 0;
         }
@@ -3247,7 +3506,17 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_TIMER:
-            if (wp == TIMER_AUTOSAVE) {
+            if (wp == TIMER_TABDRAG) {
+                if (g_tabDragging && g_tabDragReorder && g_tabDragMoved) {
+                    int before = g_tabScroll;
+                    if (g_tabDragMouseX < g_tabBarRect.left + S(28)) g_tabScroll -= S(14);
+                    else if (g_tabDragMouseX > TabStripRight() - S(28)) g_tabScroll += S(14);
+                    if (g_tabScroll != before) {
+                        UpdateTabDragTarget();
+                        InvalidateRect(hwnd, &g_tabBarRect, FALSE);
+                    }
+                }
+            } else if (wp == TIMER_AUTOSAVE) {
                 KillTimer(hwnd, TIMER_AUTOSAVE);
                 SyncFromEditor();
                 if (g_dirty) SaveData();
@@ -3336,7 +3605,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         bool unlocked = false;
         while (!unlocked) {
             std::wstring pw;
-            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.14",
+            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.15",
                     L"记事本已设置全局密码，请输入密码：", L"", true, false, pw)) {
                 return 0;
             }
@@ -3374,7 +3643,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
     int w = S(1100), h = S(760);
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.14",
+    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.15",
         WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, showCmd);

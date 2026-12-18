@@ -1,7 +1,7 @@
 # Dj记事本 PROJECT_STATE.md
 
 > 本文件是 Dj记事本的唯一状态基线。任务开始先读 `~/workspace/your_files/MUSE_GLOBAL_BASELINE.md` 第 0 节规则，再读本文件。
-> 最后更新：2026-12-15
+> 最后更新：2026-12-18
 
 ## 1. 基本信息
 
@@ -14,9 +14,9 @@
 - 联系方式（写在 About 里）：TG @djkyc
 - 专用旁聊：悟空记事本--搜索 Windows 单个 exe 软件
 
-## 2. 当前状态（2026-12-15）
+## 2. 当前状态（2026-12-18）
 
-- 本地源码版本：**V1.5.4**，A版（`DjNotepad-V1.5.4-A.exe`，Dj 图标）与 B版（`DjNotepad-V1.5.4-B.exe`，效果图青色样式）同发布，各自独立在线更新（version.txt / version-b.txt）。2026-12-15 21:05 CST 复核：两个更新文件均为 1.5.4 且指向带版本号的新文件名。
+- 本地源码版本：**V1.5.15**（A/B 同修：双击整串选中、标签任意拖动换位、标签栏对齐不露半截；拖动滚动不做、样式不变），用户 2026-12-18 样试确认后发布到 soft 仓库，只保留最新 Release。
 - 发布规则（用户 2026-12-15 确认）：一个项目只保留一个最新版本 Release，旧版自动删除；exe 资产名带版本号和版本别，如 `DjNotepad-V1.5.4-A.exe` / `DjNotepad-V1.5.4-B.exe`，升版本时同步改 release.json 的 assets/update_asset。
 - 已验证发布：V1.2 已发布到 soft 仓库 Release `dj-notepad-v1.2`，在线更新 version.txt 的 SHA256 与 Release exe 一致，验证通过。
 - V1.3：加入.wkbak 导入后曾自动发布 Release，但当时 version.txt 停在 1.2（连续推送触发的自动发布互相冲突）。
