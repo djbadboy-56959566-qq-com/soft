@@ -1,0 +1,96 @@
+# 8120C-Extract 独立流水线: 只在 onu/hg8120c/8120C-Extract/ 变更时云构建并直接发布
+# 只清理 hg8120c-* 旧 Release, 不动其他项目; 旧 telnet 工具包随新版保留
+name: HG8120C-8120C-Extract
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'onu/hg8120c/8120C-Extract/**'
+      - '.github/workflows/hg8120c-extract.yml'
+permissions:
+  contents: write
+concurrency:
+  group: hg8120c-extract
+  cancel-in-progress: false
+jobs:
+  build-publish:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            onu/hg8120c/8120C-Extract/target
+          key: hg8120c-extract-cargo-${{ hashFiles('onu/hg8120c/8120C-Extract/Cargo.lock') }}
+          restore-keys: hg8120c-extract-cargo-
+      - name: Build
+        working-directory: onu/hg8120c/8120C-Extract
+        run: cargo build --release
+      - name: Mock test
+        shell: pwsh
+        working-directory: onu/hg8120c/8120C-Extract
+        env:
+          PYTHONUTF8: "1"
+          ONT_USER: telecomadmin
+          ONT_PASS: mockpass
+          ONT_NO_PAUSE: "1"
+        run: |
+          $mock = Start-Process python -ArgumentList 'tests/mock_ont.py','18099','mock.log' -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 2
+          try {
+            & target/release/8120C-Extract.exe 127.0.0.1:18099
+            if ($LASTEXITCODE -ne 0) { throw "exe exit $LASTEXITCODE" }
+          } finally {
+            Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue
+          }
+          $out = Get-Content -Raw -Encoding UTF8 target/release/8120C-11items-local-only.txt
+          foreach ($needle in @('FAKELOID1234567890YN','fakeloidpass','PON 状态: O5','发送光功率: 2.10 dBm','超级密码: mockpass')) {
+            if ($out -notlike "*$needle*") { throw "mock output missing: $needle" }
+          }
+          Write-Host "mock test ok"
+      - name: Package and publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: "1"
+        run: |
+          $cargo = Get-Content -Raw onu/hg8120c/8120C-Extract/Cargo.toml
+          $ver = [regex]::Match($cargo, 'version\s*=\s*"([0-9.]+)"').Groups[1].Value
+          if (-not $ver) { throw "version not found in Cargo.toml" }
+          $tag = "hg8120c-v$ver"
+          $asset = "8120C-Extract-v$ver.exe"
+          Copy-Item onu/hg8120c/8120C-Extract/target/release/8120C-Extract.exe $asset
+          $size = (Get-Item $asset).Length
+          $sha = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLower()
+          Write-Host "tag=$tag asset=$asset size=$size sha256=$sha"
+          "hg8120c published: $tag $asset $size $sha" >> $env:GITHUB_STEP_SUMMARY
+
+          # 保留旧 telnet 工具包: 先从旧 Release 下载, 删旧版后随新版一起上传
+          $oldZip = 'HG8120C-Tool-v1.0.zip'
+          if (-not (Test-Path $oldZip)) {
+            gh release download hg8120c-v1.0.0 --pattern $oldZip --dir . 2>$null
+          }
+          $assets = @($asset)
+          if (Test-Path $oldZip) { $assets += $oldZip } else { Write-Host "old zip not found, publish exe only" }
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { throw "release upload failed" }
+            gh release edit $tag --title "HG8120C v$ver" --notes-file onu/hg8120c/8120C-Extract/RELEASE_NOTES.md
+          } else {
+            gh release create $tag @assets --title "HG8120C v$ver" --notes-file onu/hg8120c/8120C-Extract/RELEASE_NOTES.md
+          }
+          if ($LASTEXITCODE -ne 0) { throw "release publish failed" }
+
+          # 只保留 hg8120c 最新一版
+          $tags = gh release list --limit 100 --json tagName --jq '.[].tagName'
+          foreach ($t in $tags) {
+            if ($t -like 'hg8120c-*' -and $t -ne $tag) {
+              Write-Host "delete old release $t"
+              gh release delete $t --yes --cleanup-tag
+            }
+          }
