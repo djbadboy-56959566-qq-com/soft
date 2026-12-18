@@ -1,0 +1,19 @@
+src/app.ico written
+src/app_b.ico written
+src/main.cpp:5:9: warning: '_WIN32_WINNT' macro redefined [-Wmacro-redefined]
+    5 | #define _WIN32_WINNT 0x0A00
+      |         ^
+<command line>:4:9: note: previous definition is here
+    4 | #define _WIN32_WINNT 0x0a00
+      |         ^
+1 warning generated.
+src/main.cpp:5:9: warning: '_WIN32_WINNT' macro redefined [-Wmacro-redefined]
+    5 | #define _WIN32_WINNT 0x0A00
+      |         ^
+<command line>:4:9: note: previous definition is here
+    4 | #define _WIN32_WINNT 0x0a00
+      |         ^
+1 warning generated.
+a7787e54d65a95d490a1b35c7d8e393985152e9abc5e05abbe00aa2195e4ace0  DjNotepad-v1.5.15-A.exe
+e27c0322367b5407ffd25884b4f0d1890f68f5396cd22d2bfdd7f5cd64eb6908  DjNotepad-v1.5.15-B.exe
+deleting old release dj-notepad-v1.5.14
