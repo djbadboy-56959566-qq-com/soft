@@ -7,7 +7,7 @@ on:
     paths:
       - 'djdriver/**'
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: djdriver
   cancel-in-progress: false
@@ -48,23 +48,20 @@ jobs:
         run: rustup target add x86_64-pc-windows-msvc
 
       - name: Build A
-        if: false  # 先本地实测包直接上传; 云端构建等 dj56 Flectar 工作流跑完再启用验证
         working-directory: djdriver
-        continue-on-error: true
         run: python build.py a
       - name: Build B
-        if: false
         working-directory: djdriver
-        continue-on-error: true
         run: python build.py b
 
       - name: Package
         shell: pwsh
         working-directory: djdriver
         run: |
-          # 本地修复版实测包直接上传(云端构建验证后置)
-          Copy-Item "release/dj-driver-A.exe" dj-driver-A.exe
-          Copy-Item "release/dj-driver-B.exe" dj-driver-B.exe
+          # 云端构建验证: 打包云端 build/ 产物, 只验证不发布
+          Copy-Item "build/dj driver-A.exe" dj-driver-A.exe
+          Copy-Item "build/dj driver-B.exe" dj-driver-B.exe
+          Get-Item dj-driver-A.exe, dj-driver-B.exe | Format-Table Name, Length
           Get-FileHash dj-driver-A.exe -Algorithm SHA256
           Get-FileHash dj-driver-B.exe -Algorithm SHA256
       - uses: actions/upload-artifact@v4
@@ -75,6 +72,7 @@ jobs:
             djdriver/dj-driver-B.exe
 
       - name: Publish release + backfill sha256
+        if: false  # 验证模式禁用发布: Release 保持本地实测包, 不覆盖资产不回填 sha
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

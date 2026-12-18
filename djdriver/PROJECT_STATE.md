@@ -35,3 +35,5 @@
   届时用A版兜底；CI用MinGW链接msvcrt可缓解）
 - 真驱动还原未测（需管理员+真实硬件）；Wine自测只验枚举/备份/列表/兼容提示
 - ListView勾选框需comctl32 4.70+（Win95 OSR2.5+/98+），原版Win95首版可能无勾选框
+
+- 2026-12-18 云端构建验证：启用隔离流水线 Build A/B 纯验证（Publish 禁用，Release 保持本地实测包，version sha 不变）。
