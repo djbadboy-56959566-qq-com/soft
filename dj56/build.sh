@@ -8,7 +8,7 @@ VERSION=$(python3 -c "import json;print(json.load(open('release.json'))['version
 echo "building dj56v v$VERSION"
 echo "runner: $(uname -a)"; java -version 2>&1 || true; rustc --version || true
 
-rustup target add x86_64-linux-android aarch64-linux-android
+rustup target add x86_64-linux-android aarch64-linux-android armv7-linux-androideabi
 if ! command -v cargo-tauri >/dev/null 2>&1; then
   cargo install tauri-cli --version 2.13.1 --locked
 fi
@@ -2026,6 +2026,8 @@ cargo tauri android build --apk --target x86_64
 ls src-tauri/gen/android/app/build/outputs/apk/universal/release/; cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "dj56v-v${VERSION}-x86_64.apk"
 cargo tauri android build --apk --target aarch64
 cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "dj56v-v${VERSION}-arm64.apk"
+cargo tauri android build --apk --target armv7
+cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "dj56v-v${VERSION}-arm32v7.apk"
 ls -lh dj56v-v*.apk
 sha256sum dj56v-v*.apk || true
 

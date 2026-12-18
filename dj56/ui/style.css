@@ -262,3 +262,77 @@ table.trips tfoot{position:sticky;bottom:0}
 #page-entry .entry-preview{padding:7px 12px}
 #page-entry .entry-card .btn{padding:9px 16px}
 .recent-row{flex:1 1 43px;max-height:56px;min-height:38px}
+
+/* v0.1.04（2026-12-18 用户真机反馈 14 条） */
+/* 录入：表单收紧、字体略小，最近录入 3 条全显示满屏 */
+#page-entry .entry-card{flex:0 1 auto;min-height:0;overflow-y:auto;gap:4px;padding:8px 12px}
+#page-entry .entry-card .field{gap:2px;font-size:11.5px}
+#page-entry .entry-card input,#page-entry .entry-card select{min-height:32px;padding:4px 8px;font-size:13.5px}
+#page-entry .entry-preview{padding:6px 12px;font-size:13.5px}
+#page-entry .entry-card .btn{padding:8px 16px;font-size:13.5px}
+#page-entry .recent-card{flex:1 1 auto;min-height:158px}
+.recent-row{flex:1 1 38px;max-height:52px;min-height:36px;font-size:13.5px}
+.entry-top{grid-template-columns:1fr 1.3fr}
+.entry-top input[data-datepick]{font-size:12px}
+/* 车牌：第一段缩小、第二段加宽显全；面板屏幕内换行上下滑不溢出 */
+.plate-seg1-wrap{width:64px}
+.plate-seg1{font-size:15px;padding-left:2px;padding-right:2px}
+.plate-seg2{font-size:15px;letter-spacing:1px}
+.plate-pop{position:fixed;left:12px;right:12px;width:auto;top:200px;max-height:46vh;
+  overflow-y:auto;overflow-x:hidden;z-index:200;padding:8px 10px;
+  -webkit-overflow-scrolling:touch}
+.plate-pop-row{padding:6px 0}
+.plate-pop-head{display:flex;align-items:center;gap:6px;margin-bottom:5px}
+.plate-pop-head b{font-size:16px;color:var(--primary)}
+.plate-pop-btns{display:flex;flex-wrap:wrap;gap:6px}
+.plate-pop-btn{flex:1 0 14%;min-width:0;margin:0;padding:8px 0;font-size:13.5px;
+  font-weight:700;border-radius:8px}
+/* 设置基础：比例框加宽、删除按钮文字完整 */
+.rate-row input{flex:1 1 auto;min-width:130px}
+.rate-row .btn{flex:none}
+.del-btn{min-width:64px;white-space:nowrap;padding-left:12px;padding-right:12px}
+.row-btns{display:flex;gap:7px;flex:none;align-items:center}
+.row-btns .btn{white-space:nowrap}
+.list-row .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 线路站点四块展开收缩：满屏一页不拖动，列表内部滚动，标签不切 */
+#page-settings .page-scroll[data-settings-tab=lineStation],#page-settings .page-scroll[data-settings-tab=about]{overflow:hidden}
+.line-card{gap:0;padding:4px 12px;overflow:hidden}
+.line-block{display:flex;flex-direction:column;flex:none;min-height:0;
+  border-bottom:1px solid var(--border);padding:7px 0}
+.line-block:last-child{border-bottom:0}
+.line-block.open{flex:1 1 auto;min-height:0}
+.line-head{flex:none;padding:3px 0}
+.line-body{display:flex;flex-direction:column;gap:7px;flex:1;min-height:0;padding-top:6px}
+.line-list{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden}
+.tag-row{flex-wrap:wrap;overflow:visible}
+.tag-chip{max-width:100%;white-space:normal;word-break:break-all;text-align:left}
+/* 关于：满屏一页不拖动，功能默认收缩 */
+.about-card{overflow:hidden;gap:8px;justify-content:flex-start}
+.about-logo{width:62px;height:62px}
+.about-head{gap:5px}
+.about-func{font-size:13px;line-height:1.85;padding-top:4px}
+.about-release{font-size:13.5px;line-height:1.7;word-break:break-all}
+.about-card .section-title{margin-top:2px}
+#about-version{cursor:pointer;font-size:15px;color:var(--primary)}
+
+/* v0.1.04 实测修正：关于功能展开不重叠、发布包行「」不拆字 */
+.about-card{overflow-y:auto}
+.about-card .line-block.open{flex:none}
+.about-release b{white-space:nowrap}
+
+.entry-top{grid-template-columns:1.15fr 1.25fr}
+.entry-top input[data-datepick]{font-size:11.5px;padding-left:6px}
+.plate-pop{-webkit-user-select:none;user-select:none}
+/* 矮屏表单内部滚动时子项不被压缩消失（到站收入被压没） */
+#page-entry .entry-card>*{flex:none}
+.line-body>*{flex:none}
+.about-card>*{flex:none}
+/* 最近录入3条全显示：表单再收紧、最近行更紧凑 */
+#page-entry .entry-card{gap:6px;padding:10px 12px}
+#page-entry .field{gap:2px}
+#page-entry .field input,#page-entry .field select{min-height:30px;padding-top:4px;padding-bottom:4px}
+#page-entry .preview{padding:6px 10px}
+#page-entry .btn-row .btn{padding-top:9px;padding-bottom:9px}
+.recent-card{padding:10px 12px}
+.recent-row{padding:7px 2px;font-size:12.5px}
+.about-release{font-size:12px;white-space:nowrap}

@@ -114,7 +114,8 @@ pub fn terminal_display(model: &str, android_version: &str, terminal_id: Option<
     } else {
         format!("（Android {android_version}）")
     };
-    let id = terminal_id.unwrap_or("待云端分配");
+    // 未同步/未分配时本地先编 dj56v01 显示，不显示「待云端分配」（2026-12-18 用户定）
+    let id = terminal_id.filter(|s| !s.trim().is_empty()).unwrap_or("dj56v01");
     format!("终端：{model}{ver}· ID {id}")
 }
 

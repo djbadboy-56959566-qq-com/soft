@@ -186,7 +186,7 @@ async function mockInvoke(cmd, args) {
   switch (cmd) {
     case "get_bootstrap": return {config:mock.config, settings:mock.settings, recentPlates:mock.recentPlates,
       today:`${now.getFullYear()}-${pad2(now.getMonth()+1)}-${pad2(now.getDate())}`,
-      currentYear:now.getFullYear(), currentMonth:now.getMonth()+1, appVersion:"0.1.03",
+      currentYear:now.getFullYear(), currentMonth:now.getMonth()+1, appVersion:"0.1.04",
       years:[now.getFullYear()], terminalDisplay:"终端：模拟设备（Android 14）· ID dj56v01",
       updateSources:["https://gh-proxy.com/","https://ghfast.top/",""]};
     case "get_month_trips": return mock.trips.filter(t=>t.date.startsWith(`${args.year}-${pad2(args.month)}`));
@@ -196,7 +196,7 @@ async function mockInvoke(cmd, args) {
       const t = args.trip;
       if (args.editingId) { const i = mock.trips.findIndex(x=>x.id===args.editingId);
         if (i<0) throw "未找到要编辑的记录"; mock.trips[i] = {...t, id:args.editingId, isDeleted:false}; }
-      else mock.trips.push({...t, id:"mock-"+Date.now(), isDeleted:false});
+      else { t.id = "mock-"+Date.now(); mock.trips.push({...t, isDeleted:false}); }
       mockSave(); return t;
     }
     case "delete_trips": { let n=0; mock.trips.forEach(t=>{ if(args.ids.includes(t.id)&&!t.isDeleted){t.isDeleted=true;n++;} });
@@ -225,13 +225,13 @@ async function mockInvoke(cmd, args) {
 /* ---------- 全局状态 ---------- */
 const S = {
   config:null, settings:null, recentPlates:[], today:"", curY:0, curM:0,
-  appVersion:"0.1.03", years:[], terminalDisplay:"", updateSources:[],
+  appVersion:"0.1.04", years:[], terminalDisplay:"", updateSources:[],
   page:"home", syncMessage:"", lastSyncAt:0,
   homeYear:0, homeDay:null,
   dash:{routeId:"", dep:"", arr:"", year:0, month:0, plate:"", vehicle:"", sort:"date", onlyLoss:false, expandId:"", page:1},
   report:{mode:"month", year:0, month:0, page:1},
   entry:{editingId:"", form:null, errors:{}, saving:false},
-  settingsTab:"basic", syncForm:null, syncResult:null, backups:null, davOpen:false,
+  settingsTab:"basic", lineOpen:{routes:true,stations:false,vehicles:false,tonnages:false}, aboutFuncOpen:false, syncForm:null, syncResult:null, backups:null, davOpen:false,
   updateInfo:null, updatePoll:null,
 };
 
@@ -441,7 +441,7 @@ const defaultRoute = () => fixedRoutes().find(r=>r.id===S.settings.defaultRouteI
 
 /* ---------- 首页 ---------- */
 async function renderHome(el) {
-  const station = S.settings.stationName || "默认站点";
+  const station = (S.settings.stationName || "").trim() || "未设置站点（到设置-基础填写）";
   const [ms, me] = monthRange(S.curY, S.curM);
   const monthTrips = (await invoke("get_range_trips", {start:ms, end:me})).filter(t=>!t.isDeleted);
   const ms2 = summarize(monthTrips);
@@ -520,18 +520,19 @@ async function renderHome(el) {
 /* 录入页基线（用户 2026-12-17 确认）：车牌两段、拼音首字母选省份、
    第二段自动大写、存 湘AC1111 兼容旧数据；顺序 车运价→临时加价→
    发站初计→发站现付→送货/赔偿并排→到站收入；按钮 保存|新增|清空。 */
+/* 第三项为拼音首字母别名（含简称读音）：输 y 出云/渝/粤/豫/鄂 */
 const PLATE_PROVINCES = [
-  ["京","北京","b"],["津","天津","t"],["冀","河北","h"],["晋","山西","s"],
-  ["蒙","内蒙古","n"],["辽","辽宁","l"],["吉","吉林","j"],["黑","黑龙江","h"],
-  ["沪","上海","hs"],["苏","江苏","j"],["浙","浙江","z"],["皖","安徽","a"],
-  ["闽","福建","f"],["赣","江西","j"],["鲁","山东","s"],["豫","河南","h"],
-  ["鄂","湖北","h"],["湘","湖南","h"],["粤","广东","g"],["桂","广西","g"],
-  ["琼","海南","h"],["渝","重庆","c"],["川","四川","s"],["贵","贵州","g"],
-  ["云","云南","y"],["藏","西藏","x"],["陕","陕西","s"],["甘","甘肃","g"],
-  ["青","青海","q"],["宁","宁夏","n"],["新","新疆","x"],["港","香港","x"],
+  ["京","北京","b"],["津","天津","tj"],["冀","河北","hj"],["晋","山西","sj"],
+  ["蒙","内蒙古","nm"],["辽","辽宁","l"],["吉","吉林","j"],["黑","黑龙江","h"],
+  ["沪","上海","sh"],["苏","江苏","js"],["浙","浙江","z"],["皖","安徽","aw"],
+  ["闽","福建","fm"],["赣","江西","jg"],["鲁","山东","sl"],["豫","河南","hy"],
+  ["鄂","湖北","hey"],["湘","湖南","hx"],["粤","广东","gy"],["桂","广西","g"],
+  ["琼","海南","hq"],["渝","重庆","cy"],["川","四川","sc"],["贵","贵州","g"],
+  ["云","云南","y"],["藏","西藏","xz"],["陕","陕西","s"],["甘","甘肃","g"],
+  ["青","青海","q"],["宁","宁夏","n"],["新","新疆","x"],["港","香港","xg"],
   ["澳","澳门","a"],["台","台湾","t"],
 ];
-const PLATE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ".split("");
+const PLATE_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
 function splitPlate(plate) {
   const clean = String(plate || "").toUpperCase().replace(/[^\u4e00-\u9fa5A-Z0-9]/g, "");
   const m = clean.match(/^([\u4e00-\u9fa5][A-Z])([A-Z0-9]*)$/);
@@ -548,12 +549,18 @@ function entryDefaults() {
     date: cfg.lastEntryDate || S.today,
     departureStation: pick(route?.departureStation || cfg.lastEntryDepartureStation || st.defaultDepartureStation || ""),
     arrivalStation: pick(route?.arrivalStation || cfg.lastEntryArrivalStation || st.defaultArrivalStation || ""),
-    plateSeg1: splitPlate(S.recentPlates[0]).seg1 || "云A", plateSeg2: "",
+    plateSeg1: splitPlate(S.recentPlates[0]).seg1 || "", plateSeg2: "",
     vehicle: st.defaultVehicle || "", tonnage: st.defaultTonnage || "",
     arrivalIncome:"", departureCash:"", freight:"", tempSurcharge:"",
     inKindCompensation:"", compensation:"", initialCalc:"",
   };
 }
+/* 清空=全清（连日期/站点/车型一起空）；新增=空白新表单（日期今天，
+   发站/到站跟用户自己的默认线路，金额车牌全空）。2026-12-18 用户定。 */
+const entryBlank = () => ({date:"", departureStation:"", arrivalStation:"",
+  plateSeg1:"", plateSeg2:"", vehicle:"", tonnage:"", arrivalIncome:"",
+  departureCash:"", freight:"", tempSurcharge:"", inKindCompensation:"",
+  compensation:"", initialCalc:""});
 const MONEY_RE = /^\d+(\.\d{0,2})?$/;
 const parseMoney = v => { const n = Number(String(v ?? "").replace(/[^\d.]/g,"")); return isNaN(n)?0:n; };
 function validateEntry(f) {
@@ -625,7 +632,7 @@ async function renderEntry(el) {
     <div class="page-head"><div><h1>录入</h1>
       <div class="sub">${e.editingId ? "正在修改一车" : "记每车"} · ${S.curY}年${S.curM}月</div></div></div>
     <section class="card entry-card">
-      <div class="two-col">
+      <div class="two-col entry-top">
         ${fieldHtml("日期", `<input type="text" readonly data-datepick="entry" data-date-value="${esc(f.date)}" value="${esc(fmtDateCn(f.date))}" class="${err.date?"err":""}">`, err.date)}
         <div class="field">车牌（分两段）
           <div class="plate-row">
@@ -651,18 +658,18 @@ async function renderEntry(el) {
         ${fieldHtml("吨位", sel("tonnage", S.settings.tonnages, f.tonnage, "请选择吨位"), err.tonnage)}
       </div>
       <div class="two-col">
-        ${fieldHtml("车运价", moneyInput("freight","0.00"), err.freight)}
+        ${fieldHtml("车运价", moneyInput("freight","请输入车运价"), err.freight)}
         ${fieldHtml("临时加价（选填）", moneyInput("tempSurcharge","超重/临时加运费"), err.tempSurcharge)}
       </div>
       <div class="two-col">
         ${fieldHtml("发站初计（发站统计毛利）", moneyInput("initialCalc","选填，留空=建议值"), err.initialCalc)}
-        ${fieldHtml("发站现付", moneyInput("departureCash","选填，默认0"), err.departureCash)}
+        ${fieldHtml("发站现付", moneyInput("departureCash","选填"), err.departureCash)}
       </div>
       <div class="two-col">
-        ${fieldHtml("送货", moneyInput("inKindCompensation","0.00"), err.inKindCompensation)}
-        ${fieldHtml("赔偿", moneyInput("compensation","0.00"), err.compensation)}
+        ${fieldHtml("送货", moneyInput("inKindCompensation","请输入送货"), err.inKindCompensation)}
+        ${fieldHtml("赔偿", moneyInput("compensation","请输入赔偿"), err.compensation)}
       </div>
-      ${fieldHtml("到站收入（收到的实毛利）", moneyInput("arrivalIncome","0.00"), err.arrivalIncome)}
+      ${fieldHtml("到站收入（收到的实毛利）", moneyInput("arrivalIncome","请输入到站收入"), err.arrivalIncome)}
       <div class="entry-preview" id="entry-preview">
         本车利润 <b class="${pv.profit<0?"neg":"pos"}">¥${fmt(pv.profit)}</b>
         · 水分 <b class="green">¥${fmt(pv.shuifen)}</b>
@@ -738,9 +745,12 @@ async function saveEntry() {
     tonnage: f.tonnage, createdAt:"", updatedAt:"", isDeleted:false,
   };
   try {
-    await invoke("save_trip", {trip, editingId: e.editingId});
+    const saved = await invoke("save_trip", {trip, editingId: e.editingId});
     const wasEditing = !!e.editingId;
-    e.editingId = ""; e.form = null; e.errors = {};
+    /* 保存后保留刚保存内容显示（2026-12-18 用户定）：不清空表单；
+       转为编辑这条，再点保存是修改同一条不重复新增；点「新增」才空白。 */
+    e.editingId = (saved && saved.id) || e.editingId;
+    e.errors = {};
     await refreshBootstrap();
     toast(S.config.webdavUser && S.config.webdavPassword
       ? (wasEditing ? "已保存修改" : "记录保存成功")
@@ -952,7 +962,9 @@ function basicSection() {
   const st = S.settings, cfg = S.config;
   if (!S.syncForm) S.syncForm = {...cfg};
   const f = S.syncForm;
-  const rate = globalRatePct();
+  /* 比例未配置时输入框空（默认值空），不预填；配过才显示数值 */
+  const rateCfg = normalizeRate(st.fazhanRate) ?? normalizeRate(st.fazhanRevenueRate);
+  const rate = rateCfg == null ? "" : Math.round(rateCfg * 10000) / 100;
   const years = Array.from({length:8},(_,i)=>S.curY-i);
   const rates = st.fazhanRevenueRateByYearAndRoute || {};
   const rateRows = [];
@@ -965,34 +977,34 @@ function basicSection() {
   const backups = S.backups;
   return `
   <section class="card">
-    <div class="toolbar"><h2>基础</h2><span class="extra">${esc(S.terminalDisplay)}</span></div>
-    <div class="two-col">
-      ${fieldHtml("站点名称", `<input id="station-name" value="${esc(st.stationName)}">`)}
-      <div class="field">发站应收入比例（到站自动补满）
-        <div class="add-row">
-          <input id="global-rate" inputmode="decimal" value="${rate}" style="flex:1">
-          <span class="rate-suffix">发站 % · 到站 <b id="daozhan-rate">${100-rate}</b>%</span>
-        </div>
-        <span class="help-text">如发站 45 / 到站 55，亏损同比例分担</span>
+    <div class="toolbar"><h2>基础</h2></div>
+    ${fieldHtml("站点名称", `<input id="station-name" placeholder="请输入你的站点名称" value="${esc((st.stationName || "").trim() === "默认站点" ? "" : st.stationName)}">`,
+      "", (st.stationName || "").trim() ? "" : "首次使用先填你自己的站点名称，别人拿去用填他们自己的。")}
+    <div class="field">发站应收入比例（到站自动补满）
+      <div class="add-row rate-row">
+        <input id="global-rate" inputmode="decimal" placeholder="请输入发站比例" value="${rate}">
+        <span class="rate-suffix">发站 % · 到站 <b id="daozhan-rate">${rate === "" ? "—" : 100-rate}</b>%</span>
       </div>
+      <span class="help-text">亏损同比例分担；没配单独比例的线路用这个全局比例兜底。</span>
     </div>
     <div class="btn-row">
       <button class="btn primary small" data-action="save-basic">保存站点与比例</button>
     </div>
     <div class="section-title">按年度+线路单独配比例（%）</div>
+    <div class="help-text"><b>单独比例优先：</b>配了年度+线路比例的，按单独比例算；没配的，用上面的全局比例兜底。</div>
     <div class="filter-grid">
       <label class="field">年份<select id="rate-year">${years.map(y=>`<option value="${y}">${y}年</option>`).join("")}</select></label>
-      <label class="field">发站<select id="rate-dep"><option value="">请选择发站</option>
+      <label class="field">发站<select id="rate-dep"><option value="">请选择</option>
         ${stationNames().map(s=>`<option>${esc(s)}</option>`).join("")}</select></label>
-      <label class="field">到站<select id="rate-arr"><option value="">请选择到站</option>
+      <label class="field">到站<select id="rate-arr"><option value="">请选择</option>
         ${stationNames().map(s=>`<option>${esc(s)}</option>`).join("")}</select></label>
-      <label class="field">发站比例%<div class="add-row">
-        <input id="rate-value" inputmode="decimal" placeholder="例如：60">
-        <button class="btn primary small" data-action="rate-add">添加</button></div></label>
     </div>
+    <label class="field">发站比例%<div class="add-row rate-row">
+      <input id="rate-value" inputmode="decimal" placeholder="请输入该线路发站比例">
+      <button class="btn primary small" data-action="rate-add">添加</button></div></label>
     ${rateRows.length ? rateRows.map(r=>`<div class="list-row"><span>${r.year}年 ${esc(r.route)}：发站 ${parseFloat((r.rate*100).toFixed(2))}% / 到站 ${parseFloat(((1-r.rate)*100).toFixed(2))}%</span>
-        <button class="btn small danger" data-action="rate-del" data-year="${r.year}" data-route="${esc(r.route)}">删</button></div>`).join("")
-      : `<div class="help-text">未单独配的线路用上面的全局比例。</div>`}
+        <button class="btn small danger del-btn" data-action="rate-del" data-year="${r.year}" data-route="${esc(r.route)}">删除</button></div>`).join("")
+      : `<div class="help-text">暂未单独配比例，全部线路用上面的全局比例。</div>`}
   </section>
   <section class="card">
     <div class="toolbar"><h2>同步与备份</h2><span class="extra">最新同步：${esc(last)}</span></div>
@@ -1038,74 +1050,74 @@ function basicSection() {
     </div>` : `<div class="help-text">默认收缩，点标题展开填账号密码。</div>`}
   </section>`;
 }
-function routesSection() {
+/* 线路站点页四块可展开收缩（2026-12-18 用户定）：默认展开固定线路，
+   其余收缩，满屏一页不拖动，列表内部滚动。 */
+function lineBlock(key, title, count, bodyHtml) {
+  const open = !!S.lineOpen[key];
+  return `<div class="line-block${open ? " open" : ""}">
+    <div class="dav-head line-head" data-action="line-toggle" data-key="${key}">
+      <span><b>${title}</b> <span class="help-text">${count}</span></span>
+      <span class="dav-arrow">${open ? "▾" : "▸"}</span>
+    </div>
+    ${open ? `<div class="line-body">${bodyHtml}</div>` : ""}
+  </div>`;
+}
+function lineStationSection() {
+  const st = S.settings;
   const routes = fixedRoutes();
   const def = defaultRoute();
-  return `<section class="card grow">
-    <div class="toolbar"><h2>固定线路</h2><span class="extra">${routes.length} 条</span></div>
-    <div class="help-text">录入默认、仪表盘筛选都用这里的线路；站点先在「站点」页建好。设一条为默认，录入不手动换时发站/到站跟着默认线路走。</div>
+  const stationOpts = stationNames().map(n=>`<option>${esc(n)}</option>`).join("");
+  const routesBody = `
+    <div class="help-text">录入默认、仪表盘筛选都用这里的线路；设一条为默认，录入不手动换时发站/到站跟着默认线路走。站点先在「站点」块建好。</div>
     <div class="two-col">
-      <label class="field">发站<select id="route-dep"><option value="">请选择发站</option>
-        ${stationNames().map(s=>`<option>${esc(s)}</option>`).join("")}</select></label>
-      <label class="field">到站<select id="route-arr"><option value="">请选择到站</option>
-        ${stationNames().map(s=>`<option>${esc(s)}</option>`).join("")}</select></label>
+      <label class="field">发站<select id="route-dep"><option value="">请选择发站</option>${stationOpts}</select></label>
+      <label class="field">到站<select id="route-arr"><option value="">请选择到站</option>${stationOpts}</select></label>
     </div>
     <button class="btn primary small" data-action="route-add">添加线路</button>
-    <div class="scroll-y">
+    <div class="scroll-y line-list">
     ${routes.length ? routes.map(r=>`<div class="list-row">
         <div><div class="name">${esc(r.departureStation)} → ${esc(r.arrivalStation)}</div>
         <div class="meta">${def && r.id===def.id ? "默认线路" : ""}</div></div>
-        <span>
+        <span class="row-btns">
           ${def && r.id===def.id ? "" : `<button class="btn small" data-action="route-default" data-id="${esc(r.id)}">设为默认</button>`}
-          <button class="btn small danger" data-action="route-del" data-id="${esc(r.id)}">删</button>
+          <button class="btn small danger del-btn" data-action="route-del" data-id="${esc(r.id)}">删除</button>
         </span></div>`).join("")
       : emptyState("还没有固定线路","先建站点，再在这里添加线路并设默认。")}
-    </div>
-  </section>`;
-}
-function stationsSection() {
-  const st = S.settings;
-  return `<section class="card grow">
-    <div class="toolbar"><h2>站点</h2><span class="extra">${st.stations.length} 个</span></div>
+    </div>`;
+  const stationsBody = `
     <div class="help-text">站点自建，建好后录入和线路才能选。已有站点不会被清空。</div>
-    <div class="add-row"><input id="new-station" placeholder="新增站点名称">
+    <div class="add-row"><input id="new-station" placeholder="请输入站点名称">
       <button class="btn primary small" data-action="station-add">添加</button></div>
-    <div class="scroll-y">
-    ${st.stations.length ? st.stations.map(s=>`<div class="list-row">
-        <div><div class="name">${esc(s.name)}</div><div class="meta">${esc(s.status)}</div></div>
-        <span>
-          <button class="chip" data-action="station-toggle" data-id="${esc(s.id)}">${s.status==="运行中"?"设为已维护":"设为运行中"}</button>
-          <button class="btn small danger" data-action="station-del" data-id="${esc(s.id)}" data-name="${esc(s.name)}">删</button>
-        </span></div>`).join("")
-      : emptyState("还没有站点","在上方输入名称添加。")}
-    </div>
-  </section>`;
-}
-function vehicleTonnageSection() {
-  const st = S.settings;
-  const group = (kind, label, items) => `
-    <div class="section-title">${label}（${items.length} 个）</div>
-    <div class="add-row"><input id="new-${kind}" placeholder="新增${label}">
+    <div class="scroll-y line-list">
+    ${st.stations.length ? st.stations.map(x=>`<div class="list-row">
+        <div class="name">${esc(x.name)}</div>
+        <button class="btn small danger del-btn" data-action="station-del" data-id="${esc(x.id)}" data-name="${esc(x.name)}">删除</button>
+      </div>`).join("")
+      : emptyState("还没有站点","在上方输入你自己的站点名称添加，录入和线路才能选。")}
+    </div>`;
+  const tagGroup = (kind, items, placeholder) => `
+    <div class="add-row"><input id="new-${kind}" placeholder="${placeholder}">
       <button class="btn primary small" data-action="item-add" data-kind="${kind}">添加</button></div>
-    <div class="chip-row">${items.map(v =>
-      `<button class="chip" data-action="item-del" data-kind="${kind}" data-v="${esc(v)}">${esc(v)} ✕</button>`).join("")}</div>`;
-  return `<section class="card grow">
-    <div class="toolbar"><h2>车型吨位</h2><span class="extra">与录入页挂钩同步</span></div>
-    <div class="scroll-y">
-      ${group("vehicles", "车型", st.vehicles)}
-      ${group("tonnages", "吨位", st.tonnages)}
-      <div class="help-text">点标签删除。录入页车型、吨位选项与这里同步。</div>
-    </div>
+    <div class="scroll-y line-list">
+      <div class="chip-row tag-row">${items.map(v =>
+        `<button class="chip tag-chip" data-action="item-del" data-kind="${kind}" data-v="${esc(v)}">${esc(v)} ✕</button>`).join("")}</div>
+      <div class="help-text">点标签删除，与录入页选项同步。</div>
+    </div>`;
+  return `<section class="card grow line-card">
+    ${lineBlock("routes", "固定线路", routes.length + " 条", routesBody)}
+    ${lineBlock("stations", "站点", st.stations.length + " 个", stationsBody)}
+    ${lineBlock("vehicles", "车型", st.vehicles.length + " 个", tagGroup("vehicles", st.vehicles, "请输入车型"))}
+    ${lineBlock("tonnages", "吨位", st.tonnages.length + " 个", tagGroup("tonnages", st.tonnages, "请输入数字，自动加 T"))}
   </section>`;
 }
 function aboutSection() {
   const sources = S.updateSources;
   const label = p => p ? p.replace(/^https?:\/\//,"").replace(/\/$/,"") : "GitHub 直连";
-  return `<section class="card grow">
+  return `<section class="card grow about-card">
     <div class="about-head">
       <img class="about-logo" src="logo.png" alt="dj56">
       <div class="about-name">物流站点账本 dj56</div>
-      <div class="help-text">当前版本 <b id="about-version" title="双击检查更新">v${esc(S.appVersion)}</b> · ${esc(S.terminalDisplay)}</div>
+      <div class="help-text">当前版本 <b id="about-version" title="双击打开仓库">v${esc(S.appVersion)}</b></div>
       <div id="update-area">
         ${S.updateInfo
           ? `<div class="update-found">发现新版本 <b>v${esc(S.updateInfo.version)}</b>（${esc(S.updateInfo.assetName)}）</div>
@@ -1117,35 +1129,34 @@ function aboutSection() {
         <div id="update-progress"></div>
       </div>
     </div>
-    <div class="scroll-y">
-      <div class="section-title">软件功能</div>
-      <div class="about-text">
+    <div class="line-block${S.aboutFuncOpen ? " open" : ""}">
+      <div class="dav-head line-head" data-action="about-func-toggle">
+        <span><b>软件功能</b></span>
+        <span class="dav-arrow">${S.aboutFuncOpen ? "▾" : "▸"}</span>
+      </div>
+      ${S.aboutFuncOpen ? `<div class="about-text about-func">
         · 每车录入：车牌两段选、车运价、临时加价、发站初计、到站收入<br>
         · 利润自动算：发站/到站按比例分，水分、亏损自动提示<br>
         · 仪表盘查流水改流水，报表月度/年度汇总打印导出<br>
         · WebDAV 同步（坚果云等），多设备一份账，云端快照+本地备份<br>
         · 主题色自定义，满屏一页不用拖拉
-      </div>
-      <div class="section-title">在线更新加速线路</div>
-      <div class="help-text">更新下载多源竞速：并行探测下面线路，哪个快用哪个，中途失败自动切源并断点续传；GitHub 直连兜底。线路可增删。</div>
-      <div class="source-tags">${sources.map((p,i)=>`<span class="source-tag">${esc(label(p))}<button type="button" data-action="source-del" data-i="${i}" title="删除">×</button></span>`).join("")}</div>
-      <div class="add-row"><input id="new-source" placeholder="加速前缀，如 https://gh-proxy.com/">
-        <button class="btn primary small" data-action="source-add">添加</button></div>
-      <button class="btn small" data-action="source-reset">恢复默认线路</button>
-      <div class="section-title">仓库地址</div>
-      <div class="about-text">
-        <a href="#" data-action="open-repo">github.com/djbadboy-56959566-qq-com/soft</a><br>
-        发布包：dj56v-v${esc(S.appVersion)}.apk（双击版本号）
-      </div>
-      <div class="section-title">联系方式</div>
-      <div class="about-text">
-        微信：<b>adjleivs</b>（暗号 dj56）<br>
-        Telegram：<b>@djkyc</b><br>
-        Email：<b>aff@v.cd</b>
-      </div>
-      <div class="btn-row">
-        <button class="btn small" data-action="show-welcome">查看欢迎提示</button>
-      </div>
+      </div>` : ""}
+    </div>
+    <div class="section-title">在线更新加速线路</div>
+    <div class="help-text">更新下载多源竞速：并行探测下面线路，哪个快用哪个，中途失败自动切源并断点续传；GitHub 直连兜底。线路可增删。</div>
+    <div class="source-tags">${sources.map((p,i)=>`<span class="source-tag">${esc(label(p))}<button type="button" data-action="source-del" data-i="${i}" title="删除">×</button></span>`).join("")}</div>
+    <div class="add-row"><input id="new-source" placeholder="请输入加速前缀">
+      <button class="btn primary small" data-action="source-add">添加</button>
+      <button class="btn small" data-action="source-reset">恢复默认</button></div>
+    <div class="about-text about-release">发布包：dj56v-v${esc(S.appVersion)}.apk<b>「双击版本号打开仓库」</b></div>
+    <div class="section-title">联系方式</div>
+    <div class="about-text">
+      微信：<b>adjleivs</b>（暗号 dj56）<br>
+      Telegram：<b>@djkyc</b><br>
+      Email：<b>aff@v.cd</b>
+    </div>
+    <div class="btn-row">
+      <button class="btn small" data-action="show-welcome">查看欢迎提示</button>
     </div>
   </section>`;
 }
@@ -1153,9 +1164,9 @@ async function renderSettings(el) {
   const tab = S.settingsTab;
   let body = "";
   const inner = tab === "basic" ? basicSection()
-    : tab === "lineStation" ? routesSection() + stationsSection() + vehicleTonnageSection()
+    : tab === "lineStation" ? lineStationSection()
     : aboutSection();
-  body = `<div class="scroll-y page-scroll">${inner}</div>`;
+  body = `<div class="scroll-y page-scroll" data-settings-tab="${tab}">${inner}</div>`;
   el.innerHTML = `
     <div class="page-head"><div><h1>设置</h1><div class="sub">${esc(S.terminalDisplay)}</div></div></div>
     ${settingsTabs()}${body}`;
@@ -1404,8 +1415,19 @@ document.addEventListener("click", async e => {
       case "home-year": S.homeYear = Number(btn.dataset.year); render(); break;
       case "home-day": S.homeDay = Number(btn.dataset.day); render(); break;
       case "entry-save": await saveEntry(); break;
-      case "entry-new": case "entry-clear": case "entry-exit":
-        S.entry.form = null; S.entry.errors = {}; S.entry.editingId = ""; render(); break;
+      case "entry-new":
+        S.entry.form = entryDefaults(); S.entry.errors = {}; S.entry.editingId = "";
+        render(); toast("已新增空白表单，请填写", "success"); break;
+      case "entry-exit":
+        S.entry.form = entryDefaults(); S.entry.errors = {}; S.entry.editingId = "";
+        render(); toast("已退出编辑", "info"); break;
+      case "entry-clear": {
+        if (await confirmBox("清空表单", "清空当前表单全部内容？已保存的记录不受影响。", "清空")) {
+          S.entry.form = entryBlank(); S.entry.errors = {}; S.entry.editingId = "";
+          render(); toast("已清空", "success");
+        }
+        break;
+      }
       case "entry-delete": {
         if (await confirmBox("确认删除", "删除后不可恢复", "删除")) {
           try { await invoke("delete_trips", {ids:[S.entry.editingId]}); toast("已删除", "success"); }
@@ -1513,12 +1535,22 @@ document.addEventListener("click", async e => {
       }
       case "settings-tab": S.settingsTab = btn.dataset.tab; render(); break;
       case "dav-toggle": S.davOpen = !S.davOpen; render(); break;
+      case "line-toggle": {
+        /* 手风琴：展开一块、其余收缩，满屏不挤压重叠 */
+        const k = btn.dataset.key;
+        const willOpen = !S.lineOpen[k];
+        Object.keys(S.lineOpen).forEach(x => S.lineOpen[x] = false);
+        S.lineOpen[k] = willOpen;
+        render(); break;
+      }
+      case "about-func-toggle": S.aboutFuncOpen = !S.aboutFuncOpen; render(); break;
       case "show-welcome": showWelcome(); break;
       case "save-basic": {
         const name = $("#station-name").value.trim();
-        const pct = Number($("#global-rate").value);
-        if (isNaN(pct) || pct < 0 || pct > 100) { toast("发站比例请输入 0-100", "error"); break; }
-        S.settings.stationName = name || S.settings.stationName;
+        const rawRate = $("#global-rate").value.trim();
+        const pct = Number(rawRate);
+        if (!rawRate || isNaN(pct) || pct < 0 || pct > 100) { toast("发站比例请输入 0-100", "error"); break; }
+        S.settings.stationName = name;
         S.settings.fazhanRate = pct / 100;
         await saveSettingsAndMaybeSync("站点与比例已保存");
         break;
@@ -1658,12 +1690,6 @@ document.addEventListener("click", async e => {
         await saveSettingsAndMaybeSync("站点已添加");
         break;
       }
-      case "station-toggle": {
-        const s = S.settings.stations.find(x=>x.id===btn.dataset.id);
-        if (s) s.status = s.status === "运行中" ? "已维护" : "运行中";
-        S.settings = await invoke("update_settings", {settings:S.settings});
-        render(); break;
-      }
       case "station-del": {
         if (await confirmBox("确认删除", `删除站点：${btn.dataset.name}（已有记录不受影响）`, "删除")) {
           S.settings.stations = S.settings.stations.filter(x=>x.id!==btn.dataset.id);
@@ -1673,7 +1699,9 @@ document.addEventListener("click", async e => {
       }
       case "item-add": {
         const kind = btn.dataset.kind;
-        const v = $("#new-"+kind).value.trim();
+        let v = $("#new-"+kind).value.trim();
+        if (kind === "tonnages" && /^\d+(\.\d+)?[tT]?$/.test(v))
+          v = v.replace(/[tT]$/, "") + "T";
         if (!v) break;
         const list = kind === "vehicles" ? S.settings.vehicles : S.settings.tonnages;
         if (!list.includes(v)) list.push(v);
@@ -1712,12 +1740,7 @@ document.addEventListener("click", async e => {
         toast("已恢复默认加速线路", "success");
         break;
       }
-      case "open-repo": {
-        e.preventDefault();
-        const url = "https://github.com/djbadboy-56959566-qq-com/soft";
-        if (!Native.call("openUrl", url)) toast(url, "info");
-        break;
-      }
+      case "open-repo": e.preventDefault(); openRepo(); break;
     }
   } catch (err) {
     toast(String(err && err.message ? err.message : err), "error");
@@ -1795,17 +1818,29 @@ document.addEventListener("input", e => {
     const pop = $("#plate-pop");
     if (pop && seg1El) {
       const q = seg1El.value.trim().toLowerCase();
-      const hits = q ? PLATE_PROVINCES.filter(d =>
-        d[2].includes(q) || d[0] === q || d[1].includes(q)
-        || (q.length === 2 && d[0] === q[0])) : [];
+      /* 输拼音首字母出全部相关省份（输 y 出云/渝/粤/豫/鄂）；输汉字出该省 */
+      let hits = !q ? [] : PLATE_PROVINCES.filter(d =>
+        (/^[a-z]$/.test(q) && d[2].includes(q))
+        || d[0] === q[0] || d[1].includes(q)
+        || (/^[a-z][a-z0-9]?$/.test(q) && d[2].includes(q[0])));
+      if (q === "y") { /* 输 y 顺序：云/渝/粤/豫/鄂（2026-12-18 用户定） */
+        const order = ["云","渝","粤","豫","鄂"];
+        hits = hits.sort((a,b) => order.indexOf(a[0]) - order.indexOf(b[0]));
+      }
       if (!hits.length) { pop.classList.add("hidden"); pop.innerHTML = ""; }
       else {
         pop.innerHTML = hits.map(d =>
-          `<div class="plate-pop-row"><b>${d[0]}</b><span class="plate-pop-name">${d[1]}</span>`
+          `<div class="plate-pop-row"><div class="plate-pop-head"><b>${d[0]}</b>`
+          + `<span class="plate-pop-name">${d[1]}</span></div>`
+          + `<div class="plate-pop-btns">`
           + PLATE_LETTERS.map(c =>
             `<button type="button" class="plate-pop-btn" data-plate-seg1="${d[0]}${c}">${d[0]}${c}</button>`).join("")
-          + `</div>`).join("");
+          + `</div></div>`).join("");
         pop.classList.remove("hidden");
+        /* 面板固定在屏幕内：左右贴边留 12px，顶在输入框下方，高度封顶上下滑 */
+        const rect = seg1El.getBoundingClientRect();
+        pop.style.top = Math.round(rect.bottom + 6) + "px";
+        pop.style.maxHeight = Math.max(180, window.innerHeight - rect.bottom - 96) + "px";
       }
     }
   }
@@ -1830,14 +1865,46 @@ document.addEventListener("input", e => {
       });
     }, 450);
   }
+  if (e.target.id === "new-tonnages") {
+    const el = e.target;
+    const core = el.value.replace(/[tT]+$/, "");
+    if (/^\d+(\.\d*)?$/.test(core)) {
+      const next = core + "T";
+      if (el.value !== next) {
+        el.value = next;
+        try { el.setSelectionRange(core.length, core.length); } catch {}
+      }
+    } else if (/^[tT]$/.test(el.value)) el.value = "";
+  }
   if (e.target.id === "global-rate") {
     const pct = Number(e.target.value);
     const el = $("#daozhan-rate");
     if (el && !isNaN(pct)) el.textContent = Math.round((100 - pct) * 100) / 100;
   }
 });
+/* 双击版本号打开仓库（2026-12-18 用户定；查更新用「检查更新」按钮） */
+let lastVersionTap = 0, lastRepoOpen = 0;
+function openRepo() {
+  const now = Date.now();
+  if (now - lastRepoOpen < 800) return;
+  lastRepoOpen = now;
+  const url = "https://github.com/djbadboy-56959566-qq-com/soft";
+  if (!Native.call("openUrl", url)) toast(url, "info");
+}
 document.addEventListener("dblclick", e => {
-  if (e.target.closest("#about-version")) checkUpdateFlow();
+  if (e.target.closest("#about-version")) openRepo();
+});
+document.addEventListener("click", e => {
+  if (e.target.closest("#about-version")) {
+    const now = Date.now();
+    if (now - lastVersionTap < 450) { lastVersionTap = 0; openRepo(); }
+    else lastVersionTap = now;
+  }
+  const pop = $("#plate-pop");
+  if (pop && !pop.classList.contains("hidden")
+      && !e.target.closest("#plate-pop") && !e.target.closest("[data-entry='plateSeg1']")) {
+    pop.classList.add("hidden"); pop.innerHTML = "";
+  }
 });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) maybeAutoSync(false);

@@ -291,7 +291,7 @@ mod tests {
         // corrupt the file: read must quarantine and fall back, not panic
         fs::write(st.path("shared-settings.json"), "{broken").unwrap();
         let recovered = st.read_shared_settings().unwrap();
-        assert_eq!(recovered.station_name, "默认站点");
+        assert_eq!(recovered.station_name, ""); // 默认空，不写死站点名
         let names: Vec<String> = fs::read_dir(&st.dir)
             .unwrap()
             .flatten()

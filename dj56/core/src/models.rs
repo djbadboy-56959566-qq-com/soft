@@ -258,26 +258,18 @@ fn default_version() -> String {
     "1.0".to_string()
 }
 fn default_station_name() -> String {
-    "默认站点".to_string()
+    // 站点名称不写死（2026-12-18 用户定）：默认空，首次打开引导用户填自己的；
+    // 已有数据（如昆明）保留不清空。
+    String::new()
 }
 
 impl Default for SharedSettings {
     fn default() -> Self {
-        let station = |id: &str, name: &str| Station {
-            id: id.to_string(),
-            name: name.to_string(),
-            status: "运行中".to_string(),
-            extra: Extra::new(),
-        };
         SharedSettings {
             version: default_version(),
             station_name: default_station_name(),
-            stations: vec![
-                station("st_kunming", "昆明"),
-                station("st_guangdong", "广东"),
-                station("st_jinghong", "景洪"),
-                station("st_dali", "大理"),
-            ],
+            // 站点默认空、用户自建（不写死昆明）；已有站点数据保留。
+            stations: Vec::new(),
             vehicles: [
                 "9.6栏", "9.6柜", "9.6三桥", "12柜", "13.7柜", "13.7宽", "13.7侧",
                 "13.7宽.侧", "14宽.侧", "15柜", "15宽.侧", "13.7板", "16板", "17.5板",
@@ -289,8 +281,9 @@ impl Default for SharedSettings {
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
-            default_vehicle: "9.6柜".to_string(),
-            default_tonnage: "17T".to_string(),
+            // 默认值空（2026-12-18 用户定）：录入不预填车型/吨位，用户选过后才记默认。
+            default_vehicle: String::new(),
+            default_tonnage: String::new(),
             default_departure_station: Some(String::new()),
             default_arrival_station: Some(String::new()),
             fazhan_revenue_rate_by_year: Some(BTreeMap::new()),
@@ -421,8 +414,10 @@ mod tests {
     #[test]
     fn defaults_match_legacy() {
         let s = SharedSettings::default();
-        assert_eq!(s.station_name, "默认站点");
-        assert_eq!(s.stations.len(), 4);
+        assert_eq!(s.station_name, "");
+        assert_eq!(s.stations.len(), 0);
+        assert_eq!(s.default_vehicle, "");
+        assert_eq!(s.default_tonnage, "");
         assert_eq!(s.vehicles.len(), 14);
         assert_eq!(s.tonnages.len(), 4);
         let c = LocalConfig::default();

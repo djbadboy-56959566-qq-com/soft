@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const REPO: &str = "djbadboy-56959566-qq-com/soft";
-pub const CURRENT_VERSION: &str = "0.1.03";
+pub const CURRENT_VERSION: &str = "0.1.04";
 
 /// 内置加速源（前缀 + 完整 GitHub 下载地址）。顺序仅为初始偏好，
 /// 实际按探测速度排序；直连永远在列表里兜底。
@@ -71,6 +71,7 @@ pub struct UpdateInfo {
 fn arch_suffix() -> &'static str {
     match std::env::consts::ARCH {
         "aarch64" => "arm64",
+        "arm" => "arm32v7",
         "x86_64" => "x86_64",
         other => other,
     }
@@ -105,12 +106,13 @@ pub fn pick_update(releases_json: &str, current: &str, arch: &str) -> Option<Upd
                     rest.trim_end_matches(".apk")
                         .trim_end_matches(&format!("-{arch}"))
                         .trim_end_matches("-arm64")
+                        .trim_end_matches("-arm32v7")
                         .trim_end_matches("-x86_64")
                         .to_string()
                 });
             let Some(ver) = ver else { continue };
             // 架构匹配：带架构后缀的只选本机架构；无后缀通用包也可
-            let has_arch = lower.contains("-arm64") || lower.contains("-x86_64");
+            let has_arch = lower.contains("-arm64") || lower.contains("-arm32v7") || lower.contains("-x86_64");
             if has_arch && !lower.contains(&format!("-{arch}")) {
                 continue;
             }
@@ -406,6 +408,7 @@ mod tests {
             {"name":"DjNotepad-v1.5.14-A.exe","browser_download_url":"https://x/a.exe","size":1}]},
           {"tag_name":"dj56v-v0.1.02","body":"修复","assets":[
             {"name":"dj56v-v0.1.02-arm64.apk","browser_download_url":"https://x/arm.apk","size":100},
+            {"name":"dj56v-v0.1.02-arm32v7.apk","browser_download_url":"https://x/arm32.apk","size":95},
             {"name":"dj56v-v0.1.02-x86_64.apk","browser_download_url":"https://x/x86.apk","size":110}]},
           {"tag_name":"dj56v-v0.1.01","assets":[
             {"name":"dj56v-v0.1.01-arm64.apk","browser_download_url":"https://x/old.apk","size":90}]}
@@ -414,6 +417,11 @@ mod tests {
         assert_eq!(info.version, "0.1.02");
         assert_eq!(info.asset_name, "dj56v-v0.1.02-arm64.apk");
         assert!(pick_update(json, "0.1.02", "arm64").is_none());
+        // 三架构按本机选包：arm32v7 只选 arm32v7 包，x86_64 只选 x86_64 包
+        assert_eq!(pick_update(json, "0.1.01", "arm32v7").unwrap().asset_name,
+            "dj56v-v0.1.02-arm32v7.apk");
+        assert_eq!(pick_update(json, "0.1.01", "x86_64").unwrap().asset_name,
+            "dj56v-v0.1.02-x86_64.apk");
         assert!(pick_update("[]", "0.1.01", "arm64").is_none());
     }
 
