@@ -51,11 +51,11 @@ jobs:
       - name: Build A
         shell: cmd
         working-directory: djdriver
-        run: python build.py a > build-a.log 2>&1 || (type build-a.log & exit /b 1)
+        run: python build.py a > build-a.log 2>&1 || (type build-a.log & type build-a.log >> %GITHUB_STEP_SUMMARY% & exit /b 1)
       - name: Build B
         shell: cmd
         working-directory: djdriver
-        run: python build.py b > build-b.log 2>&1 || (type build-b.log & exit /b 1)
+        run: python build.py b > build-b.log 2>&1 || (type build-b.log & type build-b.log >> %GITHUB_STEP_SUMMARY% & exit /b 1)
 
       - name: Package
         shell: pwsh
