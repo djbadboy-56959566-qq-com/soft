@@ -4,6 +4,10 @@
 import os, struct, subprocess, sys, shutil
 from pathlib import Path
 
+# Windows 云端 stdout 重定向时默认 cp1252, 打印中文会 UnicodeEncodeError 使构建误报失败
+for _s in (sys.stdout, sys.stderr):
+    try: _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception: pass
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 BUILD.mkdir(exist_ok=True)

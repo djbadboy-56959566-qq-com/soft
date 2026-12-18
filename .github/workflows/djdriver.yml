@@ -51,11 +51,13 @@ jobs:
       - name: Build A
         shell: cmd
         working-directory: djdriver
-        run: python build.py a > build-a.log 2>&1 || (type build-a.log & type build-a.log >> %GITHUB_STEP_SUMMARY% & exit /b 1)
+        run: set PYTHONUTF8=1 && python build.py a > build-a.log 2>&1 || (type build-a.log & type build-a.log >> %GITHUB_STEP_SUMMARY% & exit /b 1)
+        # 日志含产物大小; 成功时摘要由 Package 步骤输出
       - name: Build B
         shell: cmd
         working-directory: djdriver
-        run: python build.py b > build-b.log 2>&1 || (type build-b.log & type build-b.log >> %GITHUB_STEP_SUMMARY% & exit /b 1)
+        run: set PYTHONUTF8=1 && python build.py b > build-b.log 2>&1 || (type build-b.log & type build-b.log >> %GITHUB_STEP_SUMMARY% & exit /b 1)
+        # 日志含产物大小; 成功时摘要由 Package 步骤输出
 
       - name: Package
         shell: pwsh
@@ -65,8 +67,11 @@ jobs:
           Copy-Item "build/dj driver-A.exe" dj-driver-A.exe
           Copy-Item "build/dj driver-B.exe" dj-driver-B.exe
           Get-Item dj-driver-A.exe, dj-driver-B.exe | Format-Table Name, Length
-          Get-FileHash dj-driver-A.exe -Algorithm SHA256
-          Get-FileHash dj-driver-B.exe -Algorithm SHA256
+          $hA=(Get-FileHash dj-driver-A.exe -Algorithm SHA256).Hash.ToLower()
+          $hB=(Get-FileHash dj-driver-B.exe -Algorithm SHA256).Hash.ToLower()
+          $sA=(Get-Item dj-driver-A.exe).Length; $sB=(Get-Item dj-driver-B.exe).Length
+          Write-Host "A $sA $hA"; Write-Host "B $sB $hB"
+          "djdriver cloud build: A $sA $hA / B $sB $hB" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
