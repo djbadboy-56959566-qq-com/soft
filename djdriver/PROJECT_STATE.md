@@ -37,3 +37,4 @@
 - ListView勾选框需comctl32 4.70+（Win95 OSR2.5+/98+），原版Win95首版可能无勾选框
 
 - 2026-12-18 云端构建验证：启用隔离流水线 Build A/B 纯验证（Publish 禁用，Release 保持本地实测包，version sha 不变）。
+- 2026-12-18 云端构建验证重试：构建日志随 artifact 上传便于定位。

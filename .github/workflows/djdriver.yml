@@ -48,11 +48,17 @@ jobs:
         run: rustup target add x86_64-pc-windows-msvc
 
       - name: Build A
+        shell: pwsh
         working-directory: djdriver
-        run: python build.py a
+        run: |
+          python build.py a 2>&1 | Tee-Object build-a.log
+          exit $LASTEXITCODE
       - name: Build B
+        shell: pwsh
         working-directory: djdriver
-        run: python build.py b
+        run: |
+          python build.py b 2>&1 | Tee-Object build-b.log
+          exit $LASTEXITCODE
 
       - name: Package
         shell: pwsh
@@ -65,11 +71,15 @@ jobs:
           Get-FileHash dj-driver-A.exe -Algorithm SHA256
           Get-FileHash dj-driver-B.exe -Algorithm SHA256
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: djdriver
+          if-no-files-found: ignore
           path: |
             djdriver/dj-driver-A.exe
             djdriver/dj-driver-B.exe
+            djdriver/build-a.log
+            djdriver/build-b.log
 
       - name: Publish release + backfill sha256
         if: false  # 验证模式禁用发布: Release 保持本地实测包, 不覆盖资产不回填 sha
