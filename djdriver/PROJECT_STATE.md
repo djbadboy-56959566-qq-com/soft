@@ -49,3 +49,8 @@
 - 2026-12-18 修复：build.py 启动时 stdout/stderr reconfigure utf-8；
   工作流 PYTHONUTF8 必须用 env 注入（cmd `set PYTHONUTF8=1 &&` 值带尾随空格，
   Python 启动 fatal，#12 实证）。
+- 2026-12-18 1.0.2 已云端发布（验证 run #15、发布 run #16 均成功）：
+  A版 33280 字节（原 33792），B版 379904 字节（原 406016）；
+  Release djdriver-v1.0.2，version-{a,b}.txt 已回填 1.0.2/新地址/资产 sha256，
+  端到端实测 raw 版本文件→下载资产→sha256 一致，1.0.1 客户端判定可升级。
+  artifact 上传加 5 分钟超时+continue-on-error（#13 上传卡住阻塞过队列）。
