@@ -3,8 +3,7 @@
   "version": "0.1.04",
   "assets": [
     "dj56v-v0.1.04-x86_64.apk",
-    "dj56v-v0.1.04-arm64.apk",
-    "dj56v-v0.1.04-arm32v7.apk"
+    "dj56v-v0.1.04-arm64.apk"
   ],
   "build": "bash build.sh",
   "title": "dj56v 物流站点账本 V{version}",

@@ -39,6 +39,12 @@ jobs:
               subprocess.run(['gh','release','edit',tag,'--title',title,'--notes-file','/tmp/notes.md'], check=True)
           else:
               subprocess.run(['gh','release','create',tag,*assets,'--title',title,'--notes-file','/tmp/notes.md'], check=True)
+          # 删除本版 Release 里不在清单内的多余资产（如暂时下架的架构包）
+          out2 = subprocess.run(['gh','release','view',tag,'--json','assets'], capture_output=True, text=True).stdout
+          keep = {pathlib.Path(a).name for a in assets}
+          for a in json.loads(out2 or '{}').get('assets', []):
+              if a['name'] not in keep:
+                  subprocess.run(['gh','release','delete-asset',tag,a['name'],'--yes'], check=False)
           # 只保留 dj56 最新一版：删其他 dj56v-v* / dj56-v* Release（不动其他项目）
           out = subprocess.run(['gh','release','list','--limit','100','--json','tagName'], capture_output=True, text=True).stdout
           for r in json.loads(out or '[]'):
