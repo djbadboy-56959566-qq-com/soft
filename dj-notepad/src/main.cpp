@@ -1,4 +1,4 @@
-// Dj记事本 V1.5.15 - native Win32, single exe
+// Dj记事本 V1.5.16 - native Win32, single exe
 // Features: tabs, categories, encoding switch, cross-tab search,
 // tab & global password protection, code highlighting, line numbers.
 #define WIN32_LEAN_AND_MEAN
@@ -633,7 +633,7 @@ static bool SaveDataInner() {
 static bool SaveData() { return SaveDataInner(); }
 static std::wstring WelcomeText() {
     return
-        L"Dj记事本 V1.5.15\r\n"
+        L"Dj记事本 V1.5.16\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -662,7 +662,7 @@ static void DefaultTabs() {
     g_tabs.clear(); g_categories = {L"工作", L"代码", L"生活"};
     Tab t; t.title = L"欢迎"; t.category = L"";
     t.content = WelcomeText(); if (false) t.content =
-        L"Dj记事本 V1.5.15\r\n"
+        L"Dj记事本 V1.5.16\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -722,6 +722,9 @@ static HFONT g_fontUI = nullptr, g_fontTab = nullptr, g_fontEditor = nullptr,
 static RECT g_tabBarRect{}, g_editorRect{}, g_gutterRect{}, g_statusRect{};
 static int g_tabScroll = 0;
 static bool g_tabDragging = false, g_tabDragMoved = false, g_tabDragReorder = false;
+static std::wstring g_menuSig;                 // skip menu rebuild when unchanged
+static std::wstring g_hlText;                  // last highlighted text
+static int g_hlTab = -1; static bool g_hlDark = false;
 static int g_tabDragStartX = 0, g_tabDragStartScroll = 0, g_tabPressIdx = -1;
 static int g_tabDragMouseX = 0, g_tabDragOffsetX = 0, g_tabDragWidth = 0, g_tabDragTarget = 0;
 struct TabHit { int idx; RECT rc; };
@@ -817,6 +820,11 @@ static void ApplyHighlight() {
     struct Guard { ~Guard() { g_applyingText = false; } } guard;
     std::wstring text = NormalizeForIndex(EditorText());
     if (text.size() > 50000) return;  // large tab: skip highlight, stay responsive
+    if (g_hlTab == g_current && g_hlDark == g_dark && g_hlText == text) return;
+    g_hlTab = g_current; g_hlDark = g_dark; g_hlText = text;
+    // Format with redraw off so the whole editor repaints once at the end
+    // instead of flashing through every colour change.
+    SendMessageW(g_editor, WM_SETREDRAW, FALSE, 0);
     // suspend undo so formatting doesn't pollute it
     IRichEditOle* ole = nullptr;
     ITextDocument* doc = nullptr;
@@ -886,14 +894,16 @@ static void ApplyHighlight() {
     SendMessageW(g_editor, EM_SETSCROLLPOS, 0, (LPARAM)&scrollPos);
     SendMessageW(g_editor, EM_HIDESELECTION, FALSE, 0);
     if (doc) { doc->Undo(tomResume, nullptr); doc->Release(); }
+    SendMessageW(g_editor, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(g_editor, nullptr, FALSE);
 }
 static int EditorLineCount() {
     return (int)SendMessageW(g_editor, EM_GETLINECOUNT, 0, 0);
 }
 static void UpdateTitleStatus() {
     Tab* t = Cur();
-    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.15" APP_SUFFIX)
-                           : L"Dj记事本 V1.5.15" APP_SUFFIX;
+    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.16" APP_SUFFIX)
+                           : L"Dj记事本 V1.5.16" APP_SUFFIX;
     SetWindowTextW(g_hwnd, title.c_str());
     InvalidateRect(g_hwnd, &g_statusRect, FALSE);
 }
@@ -1557,6 +1567,8 @@ static void ShowCrossSearch() {
 static void LoadCurrentIntoEditor() {
     Tab* t = Cur();
     g_applyingText = true;
+    g_hlTab = -1;  // text is reset below, highlight must re-apply
+    SendMessageW(g_editor, WM_SETREDRAW, FALSE, 0);
     if (!t) { SetWindowTextW(g_editor, L""); }
     else if (t->unlocked) {
         SetWindowTextW(g_editor, t->content.c_str());
@@ -1571,9 +1583,14 @@ static void LoadCurrentIntoEditor() {
     g_applyingText = false;
     g_editorReady = true;
     SendMessageW(g_editor, EM_EMPTYUNDOBUFFER, 0, 0);
-    if (t && t->unlocked) SetTimer(g_hwnd, TIMER_HIGHLIGHT, 60, nullptr);
+    // Highlight now, still with redraw off, so the tab appears once in its
+    // final colours instead of plain first and coloured 60ms later.
+    if (t && t->unlocked) ApplyHighlight();
+    SendMessageW(g_editor, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(g_editor, nullptr, FALSE);
     UpdateTitleStatus();
-    InvalidateRect(g_hwnd, nullptr, FALSE);
+    InvalidateRect(g_hwnd, &g_tabBarRect, FALSE);
+    InvalidateRect(g_hwnd, &g_gutterRect, FALSE);
 }
 static bool PromptUnlockTab(int idx) {
     if (idx < 0 || idx >= (int)g_tabs.size()) return false;
@@ -1738,6 +1755,23 @@ static void TabContextMenu(int idx, POINT pt) {
 // ---------- menu ----------
 static void RebuildMenu() {
     if (!g_hwnd) return;
+    {
+        // Rebuilding + SetMenu repaints the menu bar; skip when nothing
+        // the menu shows has changed (common on tab switches).
+        Tab* c = Cur();
+        std::wstring sig = std::to_wstring(g_tabs.size()) + L"|" + g_filter + L"|" +
+            std::to_wstring(g_closedTabs.empty()) + std::to_wstring(g_hasGlobalPassword) +
+            std::to_wstring(g_dark) + std::to_wstring(g_accent) + L"|";
+        for (auto& cat : g_categories) {
+            int cnt = 0;
+            for (auto& t : g_tabs) if (t.category == cat) cnt++;
+            sig += cat + L":" + std::to_wstring(cnt) + L",";
+        }
+        if (c) sig += L"|" + c->category + L"|" + std::to_wstring(c->encoding) +
+                      std::to_wstring(c->hasPassword) + std::to_wstring(c->unlocked);
+        if (sig == g_menuSig && GetMenu(g_hwnd)) return;
+        g_menuSig = sig;
+    }
     HMENU bar = CreateMenu();
     HMENU file = CreatePopupMenu();
     AppendMenuW(file, MF_STRING, ID_NEW_TAB, L"新建标签\tCtrl+N");
@@ -2753,7 +2787,7 @@ static bool VerifyPasswordDialog(const std::wstring& title, const std::wstring& 
 }
 
 // ---- online update ----
-#define APP_VERSION_A "1.5.15"
+#define APP_VERSION_A "1.5.16"
 static bool g_updating = false;
 static void SpawnCleanup();
 static void ShowAbout();
@@ -2945,7 +2979,7 @@ static LRESULT CALLBACK AboutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static void ShowAbout() {
     int w = S(460), h = S(320);
     RECT pr; GetWindowRect(g_hwnd, &pr);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.15",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.16",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         pr.left + ((pr.right-pr.left)-w)/2, pr.top + ((pr.bottom-pr.top)-h)/2, w, h,
         g_hwnd, nullptr, g_inst, nullptr);
@@ -2956,7 +2990,7 @@ static void ShowAbout() {
         SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
         return c;
     };
-    mkCtl(L"STATIC", L"Dj记事本 V1.5.15", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
+    mkCtl(L"STATIC", L"Dj记事本 V1.5.16", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
     mkCtl(L"STATIC",
           L"支持代码编辑高亮、编码切换、跨标签搜索，\r\n"
           L"以及标签与全局密码保护。\r\n\r\n"
@@ -3345,10 +3379,15 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HDC mem = CreateCompatibleDC(hdc);
             HBITMAP bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
             HBITMAP oldBmp = (HBITMAP)SelectObject(mem, bmp);
+            IntersectClipRect(mem, ps.rcPaint.left, ps.rcPaint.top,
+                              ps.rcPaint.right, ps.rcPaint.bottom);
             PaintMain(mem);
             ExcludeClipRect(hdc, g_editorRect.left, g_editorRect.top,
                             g_editorRect.right, g_editorRect.bottom);
-            BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+            BitBlt(hdc, ps.rcPaint.left, ps.rcPaint.top,
+                   ps.rcPaint.right - ps.rcPaint.left,
+                   ps.rcPaint.bottom - ps.rcPaint.top,
+                   mem, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
             SelectObject(mem, oldBmp); DeleteObject(bmp); DeleteDC(mem);
             EndPaint(hwnd, &ps);
             return 0;
@@ -3605,7 +3644,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         bool unlocked = false;
         while (!unlocked) {
             std::wstring pw;
-            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.15",
+            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.16",
                     L"记事本已设置全局密码，请输入密码：", L"", true, false, pw)) {
                 return 0;
             }
@@ -3643,8 +3682,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
     int w = S(1100), h = S(760);
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.15",
-        WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst, nullptr);
+    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.16",
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, w, h, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, showCmd);
     UpdateWindow(g_hwnd);
