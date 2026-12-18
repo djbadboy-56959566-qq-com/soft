@@ -2,7 +2,7 @@
 use crate::*;
 use std::sync::Mutex as StdMutex;
 
-pub const CUR_VER: &str = "1.0.1";
+pub const CUR_VER: &str = "1.0.2";
 pub const WM_APP_UPDATE: u32 = 0x8002;
 const MIRRORS: [&str; 4] = [
     "https://gh-proxy.com/",

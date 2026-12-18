@@ -1,4 +1,4 @@
-/* Dj驱动备份1.0.1 A版 32位全系版
+/* Dj驱动备份1.0.2 A版 32位全系版
    纯C / ANSI老接口 / 无运行库 / 单文件
    目标: Windows 95 - 11 (32位, 64位系统靠WOW64) */
 #define WIN32_LEAN_AND_MEAN
@@ -347,7 +347,7 @@ static int findDriverStore(const char*inf,char*out){
 }
 static void doBackup(void){
   char root[400];pathJoin(root,exeDir,"DriversBackUp");ensureDir(root);
-  char report[8192];scpy(report,"Dj驱动备份1.0.1 备份报告\r\n\r\n");
+  char report[8192];scpy(report,"Dj驱动备份1.0.2 备份报告\r\n\r\n");
   int done=0,missing=0,skipped=0;
   char doneInf[MAXDEV][80];int nDoneInf=0;
   wowOff();
@@ -429,7 +429,7 @@ static void doBackup(void){
   if(missing){scat(msg,"\r\n缺失文件 ");scatint(msg,missing);scat(msg," 个, 详见备份报告.txt");}
   scat(msg,"\r\n位置: ");scat(msg,root);
   setStatus("备份完成");
-  MessageBoxA(hMain,msg,"Dj驱动备份1.0.1",MB_OK|MB_ICONINFORMATION);
+  MessageBoxA(hMain,msg,"Dj驱动备份1.0.2",MB_OK|MB_ICONINFORMATION);
 }
 
 /* ---------- 还原 ---------- */
@@ -487,7 +487,7 @@ static void doRestore(void){
   if(incompat){scat(msg,"\r\n跳过不兼容 ");scatint(msg,incompat);scat(msg," 个");}
   scat(msg,"\r\n建议重启电脑使驱动生效。");
   setStatus("还原完成");
-  MessageBoxA(hMain,msg,"Dj驱动备份1.0.1",MB_OK|MB_ICONINFORMATION);
+  MessageBoxA(hMain,msg,"Dj驱动备份1.0.2",MB_OK|MB_ICONINFORMATION);
 }
 
 #include "update.inc.c"
@@ -683,7 +683,7 @@ void __stdcall entry(void){
   wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);
   wc.lpszClassName="DjDriverA";
   RegisterClassA(&wc);
-  HWND hwnd=CreateWindowExA(0,"DjDriverA","Dj驱动备份1.0.1 · A版 VX :adjlevis",
+  HWND hwnd=CreateWindowExA(0,"DjDriverA","Dj驱动备份1.0.2 · A版 VX :adjlevis",
     WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,CW_USEDEFAULT,692,552,0,0,hInst,0);
   ShowWindow(hwnd,SW_SHOW);UpdateWindow(hwnd);
   PostMessageA(hwnd,WM_APP+1,0,0); /*窗口先出,列表后填*/

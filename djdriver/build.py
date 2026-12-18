@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dj驱动备份1.0.1 构建脚本: A版(zig cc 32位纯C) + B版(Rust 64位)
+"""Dj驱动备份1.0.2 构建脚本: A版(zig cc 32位纯C) + B版(Rust 64位)
 本地与 GitHub Actions 共用。用法: python build.py [a|b|all]"""
 import os, struct, subprocess, sys, shutil
 from pathlib import Path
@@ -43,8 +43,11 @@ def build_a(zig):
     zig_dir = Path(zig).resolve().parent
     inc = zig_dir / "lib" / "libc" / "include" / "any-windows-any"
     out = BUILD / "dj driver-A.exe"
+    # 体积优化: -Os + 分段/gc-sections 去死代码 + -s 去符号表(不影响老系统兼容)
     cmd = [zig, "cc", "-target", "x86-windows-gnu", "-nostdlib", "-Os",
-           "-fno-stack-protector", "-fno-ident"]
+           "-fno-stack-protector", "-fno-ident",
+           "-ffunction-sections", "-fdata-sections",
+           "-Wl,--gc-sections", "-s"]
     if inc.exists():
         cmd.append(f"-I{inc}")
     cmd += ["-Wno-invalid-source-encoding", "-Wno-unknown-pragmas",

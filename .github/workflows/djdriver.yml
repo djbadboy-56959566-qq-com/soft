@@ -3,11 +3,24 @@
 name: 驱动备份-djdriver
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: '发布到 Release 并回填在线更新签名(默认只验证不发布)'
+        type: boolean
+        default: false
+      version:
+        description: '发布版本号, 如 1.0.2 (publish 时必填, 须与源码 CUR_VER 一致)'
+        type: string
+        default: ''
+      update_log:
+        description: '在线更新提示文案(版本文件第4行)'
+        type: string
+        default: ''
   push:
     paths:
       - 'djdriver/**'
 permissions:
-  contents: read
+  contents: write  # publish 时建 Release + 回填版本文件提交; 普通推送 publish 步骤不跑
 concurrency:
   group: djdriver
   cancel-in-progress: false
@@ -89,25 +102,24 @@ jobs:
             djdriver/build-b.log
 
       - name: Publish release + backfill sha256
-        if: false  # 验证模式禁用发布: Release 保持本地实测包, 不覆盖资产不回填 sha
+        # 只在手动触发且 publish=true 时发布; 普通推送只验证构建, 不动 Release/版本文件
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          PUB_VER: ${{ inputs.version }}
+          PUB_LOG: ${{ inputs.update_log }}
         run: |
-          $ver = (Get-Content djdriver/update/version-a.txt -TotalCount 1).Trim()
+          $ver = $env:PUB_VER.Trim()
+          if ($ver -notmatch '^\d+\.\d+\.\d+$') { throw "publish version invalid: '$ver'" }
+          # 版本号必须与源码 CUR_VER 一致, 否则客户端升上去还会重复提示更新
+          $curA = (Select-String -Path djdriver/src-a/update.inc.c -Pattern 'CUR_VER "([0-9.]+)"').Matches[0].Groups[1].Value
+          $curB = (Select-String -Path djdriver/src-b/src/update.rs -Pattern 'CUR_VER: &str = "([0-9.]+)"').Matches[0].Groups[1].Value
+          if ($curA -ne $ver -or $curB -ne $ver) { throw "CUR_VER mismatch: A=$curA B=$curB publish=$ver" }
           $tag = "djdriver-v$ver"
           $shaA = (Get-FileHash djdriver/dj-driver-A.exe -Algorithm SHA256).Hash.ToLower()
           $shaB = (Get-FileHash djdriver/dj-driver-B.exe -Algorithm SHA256).Hash.ToLower()
           Write-Host "tag=$tag shaA=$shaA shaB=$shaB"
-
-          # 只保留 djdriver 最新一版: 删除其他 djdriver-* Release
-          $tags = gh release list --limit 100 --json tagName --jq '.[].tagName'
-          foreach ($t in $tags) {
-            if ($t -like 'djdriver-*' -and $t -ne $tag) {
-              Write-Host "delete old release $t"
-              gh release delete $t --yes --cleanup-tag
-            }
-          }
 
           $notes = @"
           Dj驱动备份$ver - 驱动备份/还原小工具, 单文件免安装。重装系统前备份第三方驱动, 重装后还原, 避免设备黄色问号。
@@ -124,22 +136,37 @@ jobs:
 
           源码与说明见仓库 djdriver/ 目录。
           "@
-          Set-Content -Path notes.md -Value $notes -Encoding utf8
+          [System.IO.File]::WriteAllText("notes.md", $notes, [System.Text.UTF8Encoding]::new($false))
 
+          # 先建/传新版 Release, 成功后才删旧版, 中途失败不丢现有发布
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag djdriver/dj-driver-A.exe djdriver/dj-driver-B.exe --clobber
+            if ($LASTEXITCODE -ne 0) { throw "release upload failed" }
             gh release edit $tag --title "Dj驱动备份$ver" --notes-file notes.md
           } else {
             gh release create $tag djdriver/dj-driver-A.exe djdriver/dj-driver-B.exe --title "Dj驱动备份$ver" --notes-file notes.md
           }
           if ($LASTEXITCODE -ne 0) { throw "release publish failed" }
 
-          # 回填云端资产真实 sha256 到在线更新版本文件
-          foreach ($pair in @(@('djdriver/update/version-a.txt', $shaA), @('djdriver/update/version-b.txt', $shaB))) {
-            $lines = Get-Content $pair[0]
-            $lines[2] = $pair[1]
-            Set-Content -Path $pair[0] -Value $lines -Encoding utf8
+          # 只保留 djdriver 最新一版: 删除其他 djdriver-* Release
+          $tags = gh release list --limit 100 --json tagName --jq '.[].tagName'
+          foreach ($t in $tags) {
+            if ($t -like 'djdriver-*' -and $t -ne $tag) {
+              Write-Host "delete old release $t"
+              gh release delete $t --yes --cleanup-tag
+            }
+          }
+
+          # 回填在线更新版本文件: 版本/下载地址/sha256签名/更新内容四行一次写全
+          # 必须 UTF8 无 BOM + LF: 带 BOM 客户端首行版本号校验不过, 更新会失效
+          $log = $env:PUB_LOG.Trim()
+          if (-not $log) { $log = "$ver 更新" }
+          $base = "https://github.com/${{ github.repository }}/releases/download/$tag"
+          foreach ($pair in @(@('djdriver/update/version-a.txt', 'dj-driver-A.exe', $shaA), @('djdriver/update/version-b.txt', 'dj-driver-B.exe', $shaB))) {
+            $text = "$ver`n$base/$($pair[1])`n$($pair[2])`n$log`n"
+            [System.IO.File]::WriteAllText($pair[0], $text, [System.Text.UTF8Encoding]::new($false))
+            Write-Host "backfill $($pair[0]): $ver $($pair[2])"
           }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -147,7 +174,9 @@ jobs:
           git diff --cached --quiet
           if ($LASTEXITCODE -ne 0) {
             git commit -m "djdriver: backfill release sha256 [skip ci]"
-            git push
+            git pull --rebase origin main
+            git push origin HEAD:main
           } else {
-            Write-Host "sha256 unchanged, no backfill commit"
+            Write-Host "version files unchanged, no backfill commit"
           }
+          "djdriver published: $tag A $shaA / B $shaB" >> $env:GITHUB_STEP_SUMMARY

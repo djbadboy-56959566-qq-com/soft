@@ -1,11 +1,14 @@
 [package]
 name = "dj-driver-b"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 
+# 体积优化: opt-z + fat LTO + 单 codegen-unit + panic abort + strip, 无调试信息
 [profile.release]
 opt-level = "z"
-lto = true
+lto = "fat"
 codegen-units = 1
 panic = "abort"
-strip = true
+strip = "symbols"
+debug = false
+incremental = false

@@ -8,6 +8,7 @@ iconv -f UTF-8 -t GBK src-a/main.c > build/main_gbk.c
 printf '1 ICON "../dj-driver.ico"\n' > build/icon.rc
 $ZIG rc build/icon.rc build/icon.res
 $ZIG cc -target x86-windows-gnu -nostdlib -Os -fno-stack-protector -fno-ident \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections -s \
   -I$INC -Wno-invalid-source-encoding -Wno-unknown-pragmas \
   -Wl,--subsystem,windows -Wl,-e,entry \
   build/main_gbk.c build/icon.res \

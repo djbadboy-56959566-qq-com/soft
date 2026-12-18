@@ -1,5 +1,5 @@
 /* ---------- 在线更新 (WinINet动态加载, 老系统失败静默) ---------- */
-#define CUR_VER "1.0.1"
+#define CUR_VER "1.0.2"
 static char updVer[32]="",updUrl[512]="",updSha[80]="",updLog[512]="";
 static int updAvail=0,updManual=0,updChecking=0;
 static HWND hUpdLink=0;

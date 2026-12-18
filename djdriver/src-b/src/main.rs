@@ -1,4 +1,4 @@
-// Dj驱动备份1.0.1 B版 64位现代版
+// Dj驱动备份1.0.2 B版 64位现代版
 // Rust + 原生Win32界面, 无WebView2/.NET, 单文件, Win7-11(含精简)
 #![windows_subsystem = "windows"]
 use std::ffi::OsStr;
@@ -538,7 +538,7 @@ fn do_backup(app: &mut App) {
     let third_only = unsafe {
         SendMessageW(app.h_chk_ms as HWND, BM_GETCHECK, 0, 0) == BST_CHECKED as LRESULT
     };
-    let mut report = String::from("Dj驱动备份1.0.1 备份报告\r\n\r\n");
+    let mut report = String::from("Dj驱动备份1.0.2 备份报告\r\n\r\n");
     let (mut done, mut missing, mut skipped) = (0u32, 0u32, 0u32);
     let mut done_inf: Vec<String> = Vec::new();
     let devs = app.devs.clone();
@@ -616,7 +616,7 @@ fn do_backup(app: &mut App) {
 fn msg_box(hwnd: usize, text: &str, ty: u32) -> i32 {
     unsafe {
         MessageBoxW(hwnd as HWND, wide(text).as_ptr(),
-            wide("Dj驱动备份1.0.1").as_ptr(), ty)
+            wide("Dj驱动备份1.0.2").as_ptr(), ty)
     }
 }
 fn set_status(app: &App, s: &str) {
@@ -1126,7 +1126,7 @@ fn main() {
             lpsz_menu_name: std::ptr::null(), lpsz_class_name: cls.as_ptr(),
         };
         RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(0, cls.as_ptr(), wide("Dj驱动备份1.0.1 · B版 WX:adjlevis").as_ptr(),
+        let hwnd = CreateWindowExW(0, cls.as_ptr(), wide("Dj驱动备份1.0.2 · B版 WX:adjlevis").as_ptr(),
             WS_OVERLAPPEDWINDOW, 0x80000000u32 as i32, 0x80000000u32 as i32,
             712, 558, null_mut(), null_mut(), inst, null_mut());
         ShowWindow(hwnd, 5);

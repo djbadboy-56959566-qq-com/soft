@@ -5,7 +5,8 @@
 发布目标：GitHub soft 仓库 `djdriver/` 目录（主对话核对成品后发布，本目录即 djdriver/ 内容）。
 
 ## 版本与规格（用户已确认）
-- 当前版本 1.0.1，标题「Dj驱动备份1.0.1 · A版 VX :adjlevis」/「Dj驱动备份1.0.1 · B版 WX:adjlevis」
+- 当前版本 1.0.2，标题「Dj驱动备份1.0.2 · A版 VX :adjlevis」/「Dj驱动备份1.0.2 · B版 WX:adjlevis」
+- 1.0.2 与 1.0.1 功能相同：云端构建编码修复 + A/B 体积优化，1.0.1 在线升级到 1.0.2
 - A版 `dj driver-A.exe`：32位纯C、ANSI老接口、无运行库、PE子系统4.0，目标 Win95-11，≤100KB
 - B版 `dj driver-B.exe`：64位 Rust、原生Win32界面（无WebView2/.NET），Win7-11含精简，≤1MB
 - 两版单文件、原版绿色图标（dj-driver.ico，从原版提取 32x32）
@@ -23,11 +24,15 @@
 - 状态栏右侧「检查更新」，发现新版黄色提示+「点击更新」；双击标题手动检查
 - A版老系统HTTPS失败静默；B版手写WinINet FFI+自带sha256/WaitOnAddress桩(Win7兼容)
 
-## 构建
-- `python build.py all`（本地与GitHub Actions共用；A版zig cc，B版cargo x86_64-pc-windows-gnu）
-- Linux交叉编译B版用 zigcc-x64.sh 做链接器包装；Windows runner 用自带MinGW
-- 独立流水线建议文件：workflows/djdriver.yml（发布时放仓库 .github/workflows/，
-  不动 Dj记事本与 dj56 的流水线）
+## 构建与发布
+- `python build.py all`（本地与GitHub Actions共用；A版zig cc，B版cargo；Windows云端B版MSVC静态CRT）
+- 体积优化：A版 -Os+gc-sections+strip；B版 opt-z+fat LTO+strip symbols+panic abort
+- 流水线 .github/workflows/djdriver.yml（驱动备份-djdriver，只管 djdriver/**）：
+  普通推送只验证构建不发布；发布用手动触发 publish=true + version=版本号 + update_log=文案，
+  流水线建 Release 后自动回填 update/version-{a,b}.txt 四行(版本/地址/sha256/文案, UTF8无BOM)，
+  旧版 Release 在新版成功后才删，只保留最新一版
+- 发版前先改源码 CUR_VER(A: src-a/update.inc.c, B: src-b/src/update.rs)+标题版本号，
+  推送验证通过后再 dispatch publish；version 文件不要预改，等流水线回填，避免升级窗口期指向不存在的包
 
 ## 已知风险 / 待真机验证
 - Win95/98/ME/XP 真机未测（A版导入表全为老API、子系统4.0，理论可跑）
