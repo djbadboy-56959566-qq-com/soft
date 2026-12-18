@@ -109,7 +109,11 @@ td.empty-cell{text-align:center;color:var(--muted);padding:18px!important}
 .warn-box{background:#fff8e1;border:1px solid #f59e0b;color:#7a4d00;border-radius:10px;
   padding:9px 12px;font-size:12.5px;line-height:1.65;flex:none}
 .list-row{display:flex;justify-content:space-between;align-items:center;gap:10px;
-  border:1px solid var(--border);border-radius:9px;padding:9px 12px;background:#fff;flex:none}
+  border:1px solid var(--border);border-radius:9px;padding:9px 12px;background:#fff;flex:none;min-width:0}
+.list-row>div{flex:1;min-width:0}
+.list-row .name{overflow-wrap:anywhere;word-break:break-all}
+.list-row>span{flex:none;display:flex;gap:6px}
+.list-row .btn{flex:none;white-space:nowrap}
 .list-row .name{font-weight:700}.list-row .meta{color:var(--muted);font-size:12px;margin-top:2px}
 .add-row{display:flex;gap:9px;align-items:center}
 .add-row input{flex:1}

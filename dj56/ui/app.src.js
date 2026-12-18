@@ -186,7 +186,7 @@ async function mockInvoke(cmd, args) {
   switch (cmd) {
     case "get_bootstrap": return {config:mock.config, settings:mock.settings, recentPlates:mock.recentPlates,
       today:`${now.getFullYear()}-${pad2(now.getMonth()+1)}-${pad2(now.getDate())}`,
-      currentYear:now.getFullYear(), currentMonth:now.getMonth()+1, appVersion:"0.1.04",
+      currentYear:now.getFullYear(), currentMonth:now.getMonth()+1, appVersion:"0.1.05",
       years:[now.getFullYear()], terminalDisplay:"终端：模拟设备（Android 14）· ID dj56v01",
       updateSources:["https://gh-proxy.com/","https://ghfast.top/",""]};
     case "get_month_trips": return mock.trips.filter(t=>t.date.startsWith(`${args.year}-${pad2(args.month)}`));
@@ -225,7 +225,7 @@ async function mockInvoke(cmd, args) {
 /* ---------- 全局状态 ---------- */
 const S = {
   config:null, settings:null, recentPlates:[], today:"", curY:0, curM:0,
-  appVersion:"0.1.04", years:[], terminalDisplay:"", updateSources:[],
+  appVersion:"0.1.05", years:[], terminalDisplay:"", updateSources:[],
   page:"home", syncMessage:"", lastSyncAt:0,
   homeYear:0, homeDay:null,
   dash:{routeId:"", dep:"", arr:"", year:0, month:0, plate:"", vehicle:"", sort:"date", onlyLoss:false, expandId:"", page:1},
@@ -1035,8 +1035,8 @@ function basicSection() {
     ${S.davOpen ? `
     <div class="help-text">把账本同步到 WebDAV 网盘。坚果云密码要用「应用密码」，不是登录密码。</div>
     <label class="field">服务器<select id="dav-server">
-      <option value="jianguoyun" ${serverSel==="jianguoyun"?"selected":""}>坚果云</option>
-      <option value="infinicloud" ${serverSel==="infinicloud"?"selected":""}>InfiniCLOUD</option>
+      <option value="jianguoyun" ${serverSel==="jianguoyun"?"selected":""}>坚果云-国内</option>
+      <option value="infinicloud" ${serverSel==="infinicloud"?"selected":""}>InfiniCLOUD-国外开代理</option>
       <option value="custom" ${serverSel==="custom"?"selected":""}>自定义</option>
     </select></label>
     ${fieldHtml("WebDAV 地址", `<input data-sync="webdavUrl" value="${esc(f.webdavUrl)}">`)}
@@ -1336,9 +1336,11 @@ async function startUpdateFlow() {
         clearInterval(S.updatePoll);
         if (p.phase === "done" && st.filePath) {
           toast("下载完成，正在打开安装…", "success");
-          const ok = Native.call("installApk", st.filePath);
-          if (!ok) {
-            await alertBox("下载完成", `更新包已下载到：\n${st.filePath}\n请在文件管理里点它安装（数据保留）。`);
+          const r = Native.call("installApk", st.filePath);
+          if (r === "need_permission") {
+            await alertBox("允许安装", "更新包已下载。\n请允许本应用的安装/存储权限，授权后会自动打开安装界面覆盖安装（数据保留），更新包同时保存在手机 Download 目录。");
+          } else if (r !== "installing" && r !== true) {
+            await alertBox("下载完成", `更新包已下载到手机 Download 目录，请在文件管理 Download 里点它安装（数据保留）。${r ? "\n" + r : ""}`);
           }
         } else if (p.phase === "error") {
           toast(p.message, "error");

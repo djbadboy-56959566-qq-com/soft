@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const REPO: &str = "djbadboy-56959566-qq-com/soft";
-pub const CURRENT_VERSION: &str = "0.1.04";
+pub const CURRENT_VERSION: &str = "0.1.05";
 
 /// 内置加速源（前缀 + 完整 GitHub 下载地址）。顺序仅为初始偏好，
 /// 实际按探测速度排序；直连永远在列表里兜底。
