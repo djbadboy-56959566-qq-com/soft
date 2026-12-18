@@ -394,7 +394,19 @@ pub(super) fn apply_email(
             };
         reader.set_zoom(renderer.zoom);
         reader.set_width_ratio((renderer.layout_width / width.max(1) as f32).max(1.0));
-        reader.set_items(ModelRc::new(VecModel::from(renderer.reader_items())));
+        let items = renderer.reader_items();
+        // Lite fallback: real text but a collapsed original layout
+        // renders as a blank body (Koofr's MJML welcome mail).
+        // Reader mode extracts that text fine, so open in it rather
+        // than leaving the user staring at an empty message.
+        if !reader.get_reader_mode()
+            && plain_text.trim().chars().count() >= 40
+            && renderer.content_height() <= 160.0
+            && !items.is_empty()
+        {
+            reader.set_reader_mode(true);
+        }
+        reader.set_items(ModelRc::new(VecModel::from(items)));
         reader.set_images(ModelRc::new(VecModel::from(renderer.image_placeholders())));
         reader.set_failed_images(renderer.failed_images());
         reader.set_notice(renderer.notice.clone().unwrap_or_default().into());
@@ -407,6 +419,14 @@ pub(super) fn apply_email(
 
     let links = prepared.links.clone();
     email_renderer.borrow_mut().set_email(prepared);
+    // Same blank-body fallback as the CPU path above.
+    if !reader.get_reader_mode()
+        && plain_text.trim().chars().count() >= 40
+        && email_renderer.borrow().content_height() <= 160.0
+        && !email_renderer.borrow().reader_items().is_empty()
+    {
+        reader.set_reader_mode(true);
+    }
     email_renderer.borrow_mut().restore_selection(bookmark);
     email_renderer.borrow_mut().loaded_key = Some(key);
     email_renderer

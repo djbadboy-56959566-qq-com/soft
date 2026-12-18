@@ -25,6 +25,12 @@ use std::time::Duration;
 
 /// The sync file's name under each DAV root.
 const SYNC_FILE: &str = "flectar-mail-lite/sync.json";
+/// Timestamped history copies live here, one file per backup, so the
+/// cloud-backup list can show, restore and delete single copies.
+/// `sync.json` stays the newest pointer older versions read.
+const HISTORY_DIR: &str = "flectar-mail-lite/history";
+/// History copies kept per server; older ones are pruned on write.
+const HISTORY_KEEP: usize = 5;
 /// How often local changes are noticed and pushed (the debounce), and
 /// the newest remote copy is checked for.
 const SYNC_POLL: Duration = Duration::from_secs(60);
@@ -346,6 +352,11 @@ pub(crate) fn register(
     ui.on_sync_now(sync_now);
     ui.on_test_webdav(test_webdav);
     ui.on_restore_webdav(sync_now);
+    ui.on_refresh_webdav_backups(refresh_backups);
+    ui.on_restore_webdav_backup(|server_index, path| {
+        restore_backup(server_index, path.to_string())
+    });
+    ui.on_delete_webdav_backup(|server_index, path| delete_backup(server_index, path.to_string()));
     ui.on_test_push(test_push);
     ui.on_check_update(|| check_update(true));
     ui.on_download_update(download_update);
@@ -806,24 +817,44 @@ async fn dav_read(
     Ok(Some(envelope))
 }
 
-/// Write the envelope to one server, making the folder first.
-async fn dav_write(
-    client: &reqwest::Client,
-    server: &LiteWebdavServer,
-    envelope: &lite_core::SyncEnvelope,
-) -> Result<(), String> {
+fn dav_path_url(server: &LiteWebdavServer, path: &str) -> String {
     let base = server.url.trim().trim_end_matches('/');
-    let folder = format!("{base}/flectar-mail-lite");
+    format!("{base}/{path}")
+}
+
+/// This backup's history file name: timestamp first so a plain sort
+/// is chronological, then version and a short device tag.
+fn history_file(envelope: &lite_core::SyncEnvelope) -> String {
+    let device: String = envelope
+        .device_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    format!(
+        "{HISTORY_DIR}/backup-{}-{}-{}.json",
+        envelope.updated_at_ms, envelope.version, device
+    )
+}
+
+async fn dav_mkcol(client: &reqwest::Client, server: &LiteWebdavServer, path: &str) {
     let mkcol = reqwest::Method::from_bytes(b"MKCOL").expect("MKCOL is a method");
     // 201 created, 405/301 already there: both fine, the PUT decides.
     let _ = client
-        .request(mkcol, &folder)
+        .request(mkcol, dav_path_url(server, path))
         .header(reqwest::header::AUTHORIZATION, basic_auth(server))
         .send()
         .await;
-    let body = serde_json::to_vec(envelope).map_err(|error| error.to_string())?;
+}
+
+async fn dav_put(
+    client: &reqwest::Client,
+    server: &LiteWebdavServer,
+    path: &str,
+    body: Vec<u8>,
+) -> Result<(), String> {
     let response = client
-        .put(dav_url(server))
+        .put(dav_path_url(server, path))
         .header(reqwest::header::AUTHORIZATION, basic_auth(server))
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(body)
@@ -835,6 +866,196 @@ async fn dav_write(
     } else {
         Err(format!("服务器返回 {}", response.status()))
     }
+}
+
+/// Write the envelope to one server: `sync.json` (the newest pointer
+/// every version reads) plus a timestamped history copy for the
+/// cloud-backup list, then prune history beyond the newest few.
+/// A history failure never fails the sync itself.
+async fn dav_write(
+    client: &reqwest::Client,
+    server: &LiteWebdavServer,
+    envelope: &lite_core::SyncEnvelope,
+) -> Result<(), String> {
+    dav_mkcol(client, server, "flectar-mail-lite").await;
+    dav_mkcol(client, server, HISTORY_DIR).await;
+    let body = serde_json::to_vec(envelope).map_err(|error| error.to_string())?;
+    dav_put(client, server, SYNC_FILE, body.clone()).await?;
+    if dav_put(client, server, &history_file(envelope), body)
+        .await
+        .is_ok()
+    {
+        prune_history(client, server).await;
+    }
+    Ok(())
+}
+
+/// Write only a history copy (the pre-restore safety backup), leaving
+/// the newest pointer untouched until the restore itself lands.
+async fn dav_write_history(
+    client: &reqwest::Client,
+    server: &LiteWebdavServer,
+    envelope: &lite_core::SyncEnvelope,
+) -> Result<(), String> {
+    dav_mkcol(client, server, "flectar-mail-lite").await;
+    dav_mkcol(client, server, HISTORY_DIR).await;
+    let body = serde_json::to_vec(envelope).map_err(|error| error.to_string())?;
+    dav_put(client, server, &history_file(envelope), body).await
+}
+
+/// One file in a PROPFIND listing.
+struct DavEntry {
+    /// Path relative to the server root, e.g. `flectar-mail-lite/history/backup-….json`.
+    path: String,
+    size: u64,
+}
+
+/// List a folder on one server (Depth: 1). `Ok(vec![])` when the
+/// folder does not exist yet.
+async fn dav_list(
+    client: &reqwest::Client,
+    server: &LiteWebdavServer,
+    folder: &str,
+) -> Result<Vec<DavEntry>, String> {
+    let propfind = reqwest::Method::from_bytes(b"PROPFIND").expect("PROPFIND is a method");
+    let response = client
+        .request(propfind, dav_path_url(server, folder))
+        .header(reqwest::header::AUTHORIZATION, basic_auth(server))
+        .header("Depth", "1")
+        .header(reqwest::header::CONTENT_TYPE, "application/xml")
+        .body(
+            "<?xml version=\"1.0\"?><propfind xmlns=\"DAV:\"><prop>\
+             <getcontentlength/></prop></propfind>",
+        )
+        .send()
+        .await
+        .map_err(|error| format!("连接失败：{error}"))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    if !response.status().is_success() {
+        return Err(format!("服务器返回 {}", response.status()));
+    }
+    let text = response
+        .text()
+        .await
+        .map_err(|error| format!("读取失败：{error}"))?;
+    Ok(parse_dav_listing(&text, folder))
+}
+
+/// Pull file entries out of a multistatus body without an XML parser:
+/// each `<response>` block carries one `<href>` and optionally a
+/// `<getcontentlength>`. Namespace prefixes vary by server, so match
+/// on the local names. Only `.json` files under `folder` are kept.
+fn parse_dav_listing(xml: &str, folder: &str) -> Vec<DavEntry> {
+    fn tag_text<'a>(block: &'a str, local: &str) -> Option<&'a str> {
+        let mut rest = block;
+        loop {
+            let open = rest.find('<')?;
+            let after = &rest[open + 1..];
+            let close = after.find('>')?;
+            let name = after[..close].trim_end_matches('/').trim();
+            let name = name.rsplit(':').next().unwrap_or(name);
+            if name == local {
+                let value = &after[close + 1..];
+                let end = value.find('<')?;
+                return Some(value[..end].trim());
+            }
+            rest = &after[close + 1..];
+        }
+    }
+    let mut entries = Vec::new();
+    // Split per response element, whatever its prefix.
+    let mut rest = xml;
+    while let Some(at) = rest.find("response>") {
+        let block = &rest[..at];
+        rest = &rest[at + "response>".len()..];
+        let Some(href) = tag_text(block, "href") else {
+            continue;
+        };
+        let href = href.trim_end_matches('/');
+        let Some(name) = href.rsplit('/').next() else {
+            continue;
+        };
+        if !name.ends_with(".json") || !href.contains(folder) {
+            continue;
+        }
+        let size = tag_text(block, "getcontentlength")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        entries.push(DavEntry {
+            path: format!("{folder}/{name}"),
+            size,
+        });
+    }
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    entries.dedup_by(|a, b| a.path == b.path);
+    entries
+}
+
+/// Delete one file on one server. Already-gone counts as done.
+async fn dav_delete(
+    client: &reqwest::Client,
+    server: &LiteWebdavServer,
+    path: &str,
+) -> Result<(), String> {
+    let response = client
+        .delete(dav_path_url(server, path))
+        .header(reqwest::header::AUTHORIZATION, basic_auth(server))
+        .send()
+        .await
+        .map_err(|error| format!("连接失败：{error}"))?;
+    if response.status().is_success() || response.status() == reqwest::StatusCode::NOT_FOUND {
+        Ok(())
+    } else {
+        Err(format!("服务器返回 {}", response.status()))
+    }
+}
+
+/// Keep only the newest `HISTORY_KEEP` history copies on one server.
+/// Best effort: a prune failure never fails a sync or a restore.
+async fn prune_history(client: &reqwest::Client, server: &LiteWebdavServer) {
+    let Ok(mut entries) = dav_list(client, server, HISTORY_DIR).await else {
+        return;
+    };
+    if entries.len() <= HISTORY_KEEP {
+        return;
+    }
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    let excess = entries.len() - HISTORY_KEEP;
+    for entry in entries.into_iter().take(excess) {
+        let _ = dav_delete(client, server, &entry.path).await;
+    }
+}
+
+/// Read one envelope file by path; `Ok(None)` when missing.
+async fn dav_read_path(
+    client: &reqwest::Client,
+    server: &LiteWebdavServer,
+    path: &str,
+) -> Result<Option<lite_core::SyncEnvelope>, String> {
+    let response = client
+        .get(dav_path_url(server, path))
+        .header(reqwest::header::AUTHORIZATION, basic_auth(server))
+        .send()
+        .await
+        .map_err(|error| format!("连接失败：{error}"))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        return Err(format!("服务器返回 {}", response.status()));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| format!("读取失败：{error}"))?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err("同步文件过大".into());
+    }
+    let envelope: lite_core::SyncEnvelope =
+        serde_json::from_slice(&bytes).map_err(|_| "同步文件读不懂".to_string())?;
+    Ok(Some(envelope))
 }
 
 /// Test one WebDAV server from the dropdown: a PROPFIND on its base
@@ -1011,13 +1232,14 @@ async fn sync_round(core: &Core) -> Result<Option<String>, String> {
             let settled = build_payload(core).await?;
             let settled_hash = lite_core::payload_hash(&settled);
             adopt(&envelope, &settled_hash);
-            let healed = lite_core::seal(
+            let mut healed = lite_core::seal(
                 &settled,
                 &password,
                 envelope.version,
                 envelope.updated_at_ms,
                 &lock().device_id.clone(),
             )?;
+            stamp_meta(&mut healed, &settled);
             let failures = write_all(&client, &servers, &healed).await;
             let mut message = format!("已拉取 {} 的同步数据", time_label(envelope.updated_at_ms));
             if !notes.is_empty() {
@@ -1033,13 +1255,14 @@ async fn sync_round(core: &Core) -> Result<Option<String>, String> {
                 .map_or(1, |(_, version)| version + 1)
                 .max(newest.as_ref().map_or(0, |envelope| envelope.version + 1));
             let at = now_ms().max(newest.as_ref().map_or(0, |e| e.updated_at_ms + 1));
-            let envelope = lite_core::seal(
+            let mut envelope = lite_core::seal(
                 &local_payload,
                 &password,
                 version,
                 at,
                 &lock().device_id.clone(),
             )?;
+            stamp_meta(&mut envelope, &local_payload);
             let failures = write_all(&client, &servers, &envelope).await;
             if failures.len() == servers.len() {
                 return Err(failures.join("；"));
@@ -1056,6 +1279,46 @@ async fn sync_round(core: &Core) -> Result<Option<String>, String> {
             }
         }
     }
+}
+
+/// Human-readable label for this device in the cloud-backup list:
+/// platform plus host name when the system offers one.
+fn device_label() -> String {
+    let platform = if cfg!(target_os = "windows") {
+        "Windows"
+    } else if cfg!(target_os = "macos") {
+        "macOS"
+    } else if cfg!(target_os = "android") {
+        "Android"
+    } else if cfg!(target_os = "ios") {
+        "iOS"
+    } else {
+        "Linux"
+    };
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default();
+    let host = host.trim();
+    if host.is_empty() {
+        platform.to_owned()
+    } else {
+        format!("{platform} · {host}")
+    }
+}
+
+/// Stamp list metadata (device label + account count) onto a sealed
+/// envelope. Plaintext by design, like the existing stamp fields.
+fn stamp_meta(envelope: &mut lite_core::SyncEnvelope, payload: &[u8]) {
+    envelope.device_name = device_label();
+    envelope.account_count = serde_json::from_slice::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("accounts")
+                .and_then(|accounts| accounts.as_array())
+                .map(|accounts| accounts.len() as u32)
+        })
+        .unwrap_or(0);
 }
 
 fn adopt(envelope: &lite_core::SyncEnvelope, hash: &str) {
@@ -1080,6 +1343,354 @@ async fn write_all(
         }
     }
     failures
+}
+
+// ---------------------------------------------------------------------------
+// Cloud-backup list: per-server history copies the user can see,
+// restore one of, or delete. The legacy single sync.json shows up as
+// a backup too, so copies written before v0.1.3 stay reachable.
+// ---------------------------------------------------------------------------
+
+/// Display name for a server slot, matching the settings dropdown.
+fn server_label(index: i32) -> &'static str {
+    match index {
+        1 => "InfiniCLOUD",
+        2 => "自建",
+        _ => "坚果云",
+    }
+}
+
+fn server_by_index(settings: &Settings, index: i32) -> LiteWebdavServer {
+    match index {
+        1 => settings.lite.webdav_backup.clone(),
+        2 => settings.lite.webdav_custom.clone(),
+        _ => settings.lite.webdav_primary.clone(),
+    }
+}
+
+fn size_label(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn set_backups_status(status: String, busy: bool) {
+    with_ui(move |app| {
+        let ui = app.global::<LiteUi>();
+        ui.set_webdav_backups_status(status.into());
+        ui.set_webdav_backups_busy(busy);
+    });
+}
+
+/// One listed backup: which server, which file, its envelope stamp.
+struct BackupRow {
+    server_index: i32,
+    path: String,
+    envelope: lite_core::SyncEnvelope,
+    size: u64,
+}
+
+/// Collect every configured server's backups, newest first per
+/// server. History copies come from the history folder; the legacy
+/// `sync.json` joins the list when no history copy carries its stamp.
+async fn collect_backups(
+    client: &reqwest::Client,
+    settings: &Settings,
+) -> (Vec<(i32, Vec<BackupRow>)>, Vec<String>) {
+    let mut groups = Vec::new();
+    let mut errors = Vec::new();
+    for index in 0..3 {
+        let server = server_by_index(settings, index);
+        if !server.configured() {
+            continue;
+        }
+        let mut rows: Vec<BackupRow> = Vec::new();
+        match dav_list(client, &server, HISTORY_DIR).await {
+            Ok(entries) => {
+                for entry in entries {
+                    if let Ok(Some(envelope)) = dav_read_path(client, &server, &entry.path).await {
+                        rows.push(BackupRow {
+                            server_index: index,
+                            path: entry.path,
+                            envelope,
+                            size: entry.size,
+                        });
+                    }
+                }
+            }
+            Err(error) => errors.push(format!("{}：{error}", server_label(index))),
+        }
+        if let Ok(Some(envelope)) = dav_read(client, &server).await {
+            let known = rows.iter().any(|row| {
+                row.envelope.updated_at_ms == envelope.updated_at_ms
+                    && row.envelope.version == envelope.version
+            });
+            if !known {
+                let size = serde_json::to_vec(&envelope).map_or(0, |body| body.len() as u64);
+                rows.push(BackupRow {
+                    server_index: index,
+                    path: SYNC_FILE.to_owned(),
+                    envelope,
+                    size,
+                });
+            }
+        }
+        rows.sort_by(|a, b| b.envelope.stamp().cmp(&a.envelope.stamp()));
+        groups.push((index, rows));
+    }
+    (groups, errors)
+}
+
+/// Push the collected groups into the LiteUi model: one heading row
+/// per server (name + real directory), then its backups.
+fn publish_backups(groups: Vec<(i32, Vec<BackupRow>)>) {
+    let mut model: Vec<LiteBackupRow> = Vec::new();
+    for (index, rows) in groups {
+        model.push(LiteBackupRow {
+            kind: "heading".into(),
+            server_index: index,
+            path: "".into(),
+            title: format!(
+                "{} · 目录 /{HISTORY_DIR}/（最新指针 /{SYNC_FILE}）",
+                server_label(index)
+            )
+            .into(),
+            detail: if rows.is_empty() {
+                "还没有云备份，点「备份到 WebDAV」生成第一份。".into()
+            } else {
+                format!("共 {} 份，自动保留最近 {HISTORY_KEEP} 份。", rows.len()).into()
+            },
+            latest: false,
+        });
+        for (position, row) in rows.into_iter().enumerate() {
+            let device = if row.envelope.device_name.trim().is_empty() {
+                let short: String = row.envelope.device_id.chars().take(8).collect();
+                format!("设备 {short}")
+            } else {
+                row.envelope.device_name.clone()
+            };
+            let accounts = if row.envelope.account_count > 0 {
+                format!("{} 个账号", row.envelope.account_count)
+            } else {
+                "账号数未知（旧版备份）".to_owned()
+            };
+            model.push(LiteBackupRow {
+                kind: "backup".into(),
+                server_index: row.server_index,
+                path: row.path.into(),
+                title: format!(
+                    "{}{}",
+                    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+                        row.envelope.updated_at_ms
+                    )
+                    .map(|at| at
+                        .with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M")
+                        .to_string())
+                    .unwrap_or_default(),
+                    if position == 0 { " · 最新" } else { "" }
+                )
+                .into(),
+                detail: format!("{device} · {accounts} · {}", size_label(row.size)).into(),
+                latest: position == 0,
+            });
+        }
+    }
+    with_ui(move |app| {
+        app.global::<LiteUi>()
+            .set_webdav_backups(ModelRc::new(VecModel::from(model)));
+    });
+}
+
+fn refresh_backups() {
+    let (core, runtime) = {
+        let lite = lock();
+        match (lite.core.clone(), lite.runtime.clone()) {
+            (Some(core), Some(runtime)) => (core, runtime),
+            _ => return,
+        }
+    };
+    set_backups_status("正在读取云端备份…".into(), true);
+    runtime.spawn(async move {
+        let result = async {
+            let settings = core
+                .get_settings()
+                .await
+                .map_err(|error| error.to_string())?;
+            if !settings.lite.webdav_configured() {
+                return Err("还没配置 WebDAV：先填服务器账号和应用密码。".to_string());
+            }
+            let client = http_client()?;
+            Ok(collect_backups(&client, &settings).await)
+        }
+        .await;
+        match result {
+            Ok((groups, errors)) => {
+                publish_backups(groups);
+                if errors.is_empty() {
+                    set_backups_status(
+                        "恢复前会自动备份当前设置，恢复错了能退回。删除只删云端那一份，不删本地账号。"
+                            .into(),
+                        false,
+                    );
+                } else {
+                    set_backups_status(format!("部分读取失败：{}", errors.join("；")), false);
+                }
+            }
+            Err(message) => set_backups_status(message, false),
+        }
+    });
+}
+
+/// Restore one chosen backup. Current settings are first saved as a
+/// history copy on that server (the rollback), then the chosen copy
+/// is applied and written back as the new newest everywhere, so the
+/// next sync does not undo the restore.
+fn restore_backup(server_index: i32, path: String) {
+    let (core, runtime) = {
+        let mut lite = lock();
+        if lite.syncing {
+            return;
+        }
+        let (Some(core), Some(runtime)) = (lite.core.clone(), lite.runtime.clone()) else {
+            return;
+        };
+        lite.syncing = true;
+        (core, runtime)
+    };
+    set_backups_status("正在恢复…".into(), true);
+    runtime.spawn(async move {
+        let result = restore_backup_inner(&core, server_index, &path).await;
+        lock().syncing = false;
+        with_ui(|app| app.global::<LiteUi>().set_webdav_syncing(false));
+        match result {
+            Ok(message) => {
+                set_webdav_status(
+                    message.clone(),
+                    format!("WebDAV 已同步 {}", time_label(now_ms())),
+                    "ok",
+                );
+                set_backups_status(message, false);
+            }
+            Err(message) => set_backups_status(format!("恢复失败：{message}"), false),
+        }
+        refresh_backups();
+    });
+}
+
+async fn restore_backup_inner(
+    core: &Core,
+    server_index: i32,
+    path: &str,
+) -> Result<String, String> {
+    let settings = core
+        .get_settings()
+        .await
+        .map_err(|error| error.to_string())?;
+    let server = server_by_index(&settings, server_index);
+    if !server.configured() {
+        return Err(format!("{} 还没配置", server_label(server_index)));
+    }
+    let password = settings.lite.sync_password().ok_or("没有可用的同步密码")?;
+    let client = http_client()?;
+    let envelope = dav_read_path(&client, &server, path)
+        .await?
+        .ok_or("这份备份已经不在云端了，刷新列表再选")?;
+    let payload = lite_core::open(&envelope, &password)?;
+
+    // Rollback copy of the current settings, history-only.
+    let current = build_payload(core).await?;
+    let mut safety = lite_core::seal(
+        &current,
+        &password,
+        envelope.version + 1,
+        now_ms().max(envelope.updated_at_ms + 1),
+        &lock().device_id.clone(),
+    )?;
+    stamp_meta(&mut safety, &current);
+    dav_write_history(&client, &server, &safety)
+        .await
+        .map_err(|error| format!("恢复前备份当前设置失败，已取消恢复：{error}"))?;
+
+    let notes = apply_payload(core, &payload).await?;
+    let settled = build_payload(core).await?;
+    let settled_hash = lite_core::payload_hash(&settled);
+    let at = now_ms().max(safety.updated_at_ms + 1);
+    let mut restored = lite_core::seal(
+        &settled,
+        &password,
+        safety.version + 1,
+        at,
+        &lock().device_id.clone(),
+    )?;
+    stamp_meta(&mut restored, &settled);
+    let servers: Vec<(String, LiteWebdavServer)> = settings
+        .lite
+        .webdav_servers()
+        .into_iter()
+        .map(|(name, server)| (name.to_owned(), server.clone()))
+        .collect();
+    let failures = write_all(&client, &servers, &restored).await;
+    adopt(&restored, &settled_hash);
+    let mut message = format!(
+        "已恢复 {} {} 的备份，恢复前的设置已另存一份可退回",
+        server_label(server_index),
+        time_label(envelope.updated_at_ms)
+    );
+    if !notes.is_empty() {
+        message.push_str(&format!("；{}", notes.join("；")));
+    }
+    if !failures.is_empty() {
+        message.push_str(&format!("；写回失败 {}", failures.join("；")));
+    }
+    Ok(message)
+}
+
+/// Delete one cloud backup copy. Cloud only; local accounts and the
+/// other servers' copies stay. The UI asks for confirmation first.
+fn delete_backup(server_index: i32, path: String) {
+    let (core, runtime) = {
+        let lite = lock();
+        match (lite.core.clone(), lite.runtime.clone()) {
+            (Some(core), Some(runtime)) => (core, runtime),
+            _ => return,
+        }
+    };
+    set_backups_status("正在删除…".into(), true);
+    runtime.spawn(async move {
+        let result = async {
+            let settings = core
+                .get_settings()
+                .await
+                .map_err(|error| error.to_string())?;
+            let server = server_by_index(&settings, server_index);
+            if !server.configured() {
+                return Err(format!("{} 还没配置", server_label(server_index)));
+            }
+            // Only our own backup files may be deleted from here.
+            if path != SYNC_FILE && !path.starts_with(&format!("{HISTORY_DIR}/backup-")) {
+                return Err("只能删除云端备份文件".to_string());
+            }
+            let client = http_client()?;
+            dav_delete(&client, &server, &path).await
+        }
+        .await;
+        match result {
+            Ok(()) => set_backups_status(
+                format!(
+                    "已删除 {} 的这一份云备份，本地账号没动。",
+                    server_label(server_index)
+                ),
+                false,
+            ),
+            Err(message) => set_backups_status(format!("删除失败：{message}"), false),
+        }
+        refresh_backups();
+    });
 }
 
 // ---------------------------------------------------------------------------

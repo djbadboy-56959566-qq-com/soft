@@ -4998,9 +4998,31 @@ export component SettingsDialog inherits Rectangle {
                                     vertical-alignment: center;
                                     wrap: word-wrap;
                                 }
+                                // Lite declaration, confirmed by the user:
+                                // between the tagline and the version.
+                                about-declaration := Rectangle {
+                                    x: max(20px, (parent.width - 520px) / 2);
+                                    y: about-tagline.y + about-tagline.height + 14px;
+                                    width: min(520px, parent.width - 40px);
+                                    height: declaration-text.preferred-height + 24px;
+                                    background: transparent;
+                                    border-radius: LayoutMetrics.container-radius;
+                                    border-width: 1px;
+                                    border-color: root.border-subtle;
+                                    declaration-text := Text {
+                                        x: 16px;
+                                        y: 12px;
+                                        width: parent.width - 32px;
+                                        text: @tr("Lite edition notice\nThis lite edition is a personal DIY project for hobby use, not for commercial purposes.");
+                                        color: root.secondary-text;
+                                        font-size: TypeScale.secondary;
+                                        horizontal-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                }
                                 about-version := Text {
                                     x: 20px;
-                                    y: about-tagline.y + about-tagline.height + (root.compact ? 10px : 16px);
+                                    y: about-declaration.y + about-declaration.height + (root.compact ? 10px : 16px);
                                     width: parent.width - 40px;
                                     height: max(16px, self.preferred-height);
                                     text: @tr("Version {}", root.app-version);

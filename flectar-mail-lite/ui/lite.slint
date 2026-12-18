@@ -10,6 +10,17 @@ import { Network, NetworkWords, ProxyFields } from "network.slint";
 import { TypeScale } from "typography.slint";
 import { LayoutMetrics } from "design-system.slint";
 
+// One row of the cloud-backup list: a per-server heading, or one
+// backup copy with its restore/delete actions.
+export struct LiteBackupRow {
+    kind: string,
+    server-index: int,
+    path: string,
+    title: string,
+    detail: string,
+    latest: bool,
+}
+
 export global LiteUi {
     // ---- WebDAV sync ----
     in-out property <string> webdav-primary-url: "https://dav.jianguoyun.com/dav/";
@@ -33,6 +44,13 @@ export global LiteUi {
     callback sync-now();
     callback test-webdav(int);
     callback restore-webdav();
+    // Cloud-backup list (history copies per server).
+    in property <[LiteBackupRow]> webdav-backups;
+    in property <string> webdav-backups-status;
+    in property <bool> webdav-backups-busy;
+    callback refresh-webdav-backups();
+    callback restore-webdav-backup(int, string);
+    callback delete-webdav-backup(int, string);
 
     // ---- Push ----
     in-out property <string> telegram-token;
@@ -115,6 +133,8 @@ export component LiteWebdavCard inherits Rectangle {
     in property <color> faint-text;
     in property <color> error-color;
     private property <bool> expanded: false;
+    private property <bool> backups-expanded: false;
+    private property <string> confirm-delete-path: "";
     private property <int> server-index: 0;
     height: self.preferred-height;
     background: root.surface;
@@ -246,6 +266,134 @@ export component LiteWebdavCard inherits Rectangle {
             color: root.faint-text;
             font-size: TypeScale.caption;
             wrap: word-wrap;
+        }
+        if root.expanded : Rectangle { height: 1px; background: root.border-subtle; }
+        // Cloud backups: collapsible list of history copies, per
+        // server, each restorable and deletable on its own.
+        if root.expanded : Rectangle {
+            height: max(28px, backups-header-row.preferred-height);
+            backups-header-row := HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text {
+                    text: @tr("Cloud backups");
+                    color: root.heading;
+                    font-size: TypeScale.body;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("Pick a copy to restore, or delete copies you no longer need.");
+                    color: root.faint-text;
+                    font-size: TypeScale.caption;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                Image {
+                    width: 24px;
+                    height: 24px;
+                    source: root.backups-expanded
+                        ? @image-url("icons/lucide/outline/chevron-up.svg")
+                        : @image-url("icons/lucide/outline/chevron-down.svg");
+                    colorize: root.heading;
+                    image-fit: contain;
+                    accessible-role: none;
+                }
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.backups-expanded = !root.backups-expanded;
+                    root.confirm-delete-path = "";
+                    if root.backups-expanded { LiteUi.refresh-webdav-backups(); }
+                }
+            }
+        }
+        if root.expanded && root.backups-expanded : VerticalLayout {
+            spacing: 8px;
+            for row in LiteUi.webdav-backups : VerticalLayout {
+                spacing: 4px;
+                if row.kind == "heading" : Text {
+                    text: row.title;
+                    color: root.body-text;
+                    font-size: TypeScale.body;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                if row.kind == "heading" : Text {
+                    text: row.detail;
+                    color: root.faint-text;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+                if row.kind == "backup" : HorizontalLayout {
+                    spacing: 12px;
+                    cross-axis-alignment: center;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: row.title;
+                            color: row.latest ? #16a34a : root.body-text;
+                            font-size: TypeScale.body;
+                            font-weight: row.latest ? 700 : 400;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: row.detail;
+                            color: root.faint-text;
+                            font-size: TypeScale.caption;
+                            wrap: word-wrap;
+                        }
+                    }
+                    Button {
+                        width: max(112px, self.content-width);
+                        primary: row.latest;
+                        text: @tr("Restore this copy");
+                        enabled: !LiteUi.webdav-backups-busy && !LiteUi.webdav-syncing;
+                        clicked => {
+                            root.confirm-delete-path = "";
+                            LiteUi.restore-webdav-backup(row.server-index, row.path);
+                        }
+                    }
+                    Button {
+                        width: max(96px, self.content-width);
+                        text: root.confirm-delete-path == row.path
+                            ? @tr("Confirm delete?") : @tr("Delete");
+                        enabled: !LiteUi.webdav-backups-busy && !LiteUi.webdav-syncing;
+                        clicked => {
+                            if root.confirm-delete-path == row.path {
+                                root.confirm-delete-path = "";
+                                LiteUi.delete-webdav-backup(row.server-index, row.path);
+                            } else {
+                                root.confirm-delete-path = row.path;
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                cross-axis-alignment: center;
+                Button {
+                    width: max(96px, self.content-width);
+                    text: LiteUi.webdav-backups-busy ? @tr("Loading…") : @tr("Refresh list");
+                    enabled: !LiteUi.webdav-backups-busy;
+                    clicked => {
+                        root.confirm-delete-path = "";
+                        LiteUi.refresh-webdav-backups();
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: LiteUi.webdav-backups-status;
+                    color: root.faint-text;
+                    font-size: TypeScale.caption;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
         }
     }
 }

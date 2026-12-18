@@ -14140,3 +14140,29 @@ msgstr "测试连接"
 msgctxt "settings tab"
 msgid "System"
 msgstr "系统"
+
+msgid "Cloud backups"
+msgstr "云端备份"
+
+msgid "Pick a copy to restore, or delete copies you no longer need."
+msgstr "选一份恢复，或删掉不要的云备份。"
+
+msgid "Restore this copy"
+msgstr "恢复这一份"
+
+msgid "Confirm delete?"
+msgstr "确认删除？"
+
+msgid "Refresh list"
+msgstr "刷新列表"
+
+msgid "Loading…"
+msgstr "读取中…"
+
+msgid ""
+"Lite edition notice\n"
+"This lite edition is a personal DIY project for hobby use, not for "
+"commercial purposes."
+msgstr ""
+"精简版声明\n"
+"本精简版为个人爱好 DIY 使用，不涉及商业用途。"

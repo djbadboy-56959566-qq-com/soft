@@ -124,6 +124,14 @@ fn text_under(document: &HtmlDocument, root: NodeId, closed_sections: bool) -> S
 }
 
 impl GpuEmailRenderer {
+    /// Laid-out height of the original layout, in logical pixels.
+    /// A message with real text but a collapsed height rendered
+    /// blank (seen with MJML table mail); the reader falls back to
+    /// Reader mode for those instead of showing an empty body.
+    pub fn content_height(&self) -> f32 {
+        self.content_height
+    }
+
     pub fn reader_items(&self) -> Vec<crate::ReaderItem> {
         let Some(email) = &self.email else {
             return vec![];

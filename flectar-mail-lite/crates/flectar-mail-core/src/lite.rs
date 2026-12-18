@@ -56,6 +56,15 @@ pub struct SyncEnvelope {
     pub version: u64,
     pub updated_at_ms: i64,
     pub device_id: String,
+    /// Human-readable device label for the cloud-backup list
+    /// (platform + host name). Empty in envelopes written before
+    /// v0.1.3; the list then shows the device id's short form.
+    #[serde(default)]
+    pub device_name: String,
+    /// Accounts inside the payload, so the backup list can show a
+    /// count without decrypting. 0 in pre-v0.1.3 envelopes.
+    #[serde(default)]
+    pub account_count: u32,
     #[serde(default = "default_rounds")]
     pub rounds: u32,
     pub salt: String,
@@ -172,6 +181,8 @@ pub fn seal(
         version,
         updated_at_ms,
         device_id: device_id.to_owned(),
+        device_name: String::new(),
+        account_count: 0,
         rounds: PBKDF2_ROUNDS,
         salt: BASE64.encode(salt),
         nonce: BASE64.encode(nonce),
@@ -476,6 +487,8 @@ mod tests {
             version,
             updated_at_ms: at,
             device_id: device.into(),
+            device_name: String::new(),
+            account_count: 0,
             rounds: 1,
             salt: String::new(),
             nonce: String::new(),
@@ -497,6 +510,17 @@ mod tests {
         bytes[0] ^= 1;
         tampered.ciphertext = BASE64.encode(bytes);
         assert!(open(&tampered, "同步密码").is_err());
+    }
+
+    #[test]
+    fn pre_v013_envelope_without_list_metadata_still_reads() {
+        // The single sync.json copies already on users' drives have no
+        // deviceName/accountCount; they must keep listing and opening.
+        let old = br#"{"format":1,"version":7,"updatedAtMs":1765900000000,"deviceId":"abc123","rounds":1,"salt":"","nonce":"","ciphertext":""}"#;
+        let envelope: SyncEnvelope = serde_json::from_slice(old).unwrap();
+        assert_eq!(envelope.version, 7);
+        assert!(envelope.device_name.is_empty());
+        assert_eq!(envelope.account_count, 0);
     }
 
     #[test]

@@ -14,13 +14,13 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // Defaults match the 0.1.2 release (scripts/android-version-code.py:
-        // 0.1.2 -> 1029999, above 0.1.1's 1019999) so a build
+        // Defaults match the 0.1.3 release (scripts/android-version-code.py:
+        // 0.1.3 -> 1039999, above 0.1.2's 1029999) so a build
         // without the environment still upgrades an installed copy.
         versionCode = providers.environmentVariable("FLECTAR_ANDROID_VERSION_CODE")
-            .orElse("1029999").get().toInt()
+            .orElse("1039999").get().toInt()
         versionName = providers.environmentVariable("FLECTAR_ANDROID_VERSION_NAME")
-            .orElse("0.1.2").get()
+            .orElse("0.1.3").get()
     }
 
     sourceSets["main"].jniLibs.srcDir(repositoryAndroidTarget.dir("gradle-jni"))
