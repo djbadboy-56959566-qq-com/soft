@@ -92,6 +92,9 @@ jobs:
           "djdriver cloud build: A $sA $hA / B $sB $hB" >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         if: always()
+        # artifact 只是诊断附件, 上传卡住不能阻塞后面的发布(#13 实证卡住过)
+        timeout-minutes: 5
+        continue-on-error: true
         with:
           name: djdriver
           if-no-files-found: ignore
