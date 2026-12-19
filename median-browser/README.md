@@ -68,3 +68,5 @@ WebView2 渲染，功能对齐安卓版 Median。这是非官方 Windows 版，�
 - 本程序为非官方 Windows 版，与上游 Median 官方无关。
 
 联系方式：Telegram @djkyc
+
+声明：仅供个人学习使用，禁止商用。

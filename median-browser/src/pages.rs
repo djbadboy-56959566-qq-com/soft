@@ -421,7 +421,8 @@ pub fn about(
              <div style=\"text-align:center\" class=\"mut\">版本 v{} · Windows 版（非官方）</div>\
              <div class=\"card\"><b>在线更新</b><div style=\"margin-top:8px\">{update_area}</div></div>\
              <div class=\"card\"><b>关于本程序</b>\
-             <div class=\"mut\" style=\"margin-top:6px\">原生 Win32 + 系统 WebView2，单 exe 无伴随 DLL。功能：左侧竖排标签、分屏、多标签、主页常用站、书签/历史、下载中心、广告过滤（订阅+元素隐藏）、用户脚本（GM API）、本地密码库、隐私窗口、阅读模式、离线保存、页内查找、网页翻译、Via 书签导入、坚果云 WebDAV 同步、后台标签挂起与 OneTab 内存优化。名字与功能对齐开源项目 bi-box/Median（GPL-3.0），本程序为本地构建，不是官方版；已嵌入官方图标。数据在 exe 同目录 MedianBrowser.data 文件夹。</div></div>{refresh}",
+             <div class=\"mut\" style=\"margin-top:6px\">原生 Win32 + 系统 WebView2，单 exe 无伴随 DLL。功能：左侧竖排标签、分屏、多标签、主页常用站、书签/历史、下载中心、广告过滤（订阅+元素隐藏）、用户脚本（GM API）、本地密码库、隐私窗口、阅读模式、离线保存、页内查找、网页翻译、Via 书签导入、坚果云 WebDAV 同步、后台标签挂起与 OneTab 内存优化。名字与功能对齐开源项目 bi-box/Median（GPL-3.0），本程序为本地构建，不是官方版；已嵌入官方图标。数据在 exe 同目录 MedianBrowser.data 文件夹。</div></div>\
+             <div class=\"card\" style=\"padding:11px 13px\"><div style=\"border:1px solid #f2d5a0;background:#fff8ea;border-radius:10px;padding:10px 13px;color:#7a5a12;text-align:center\">声明：仅供个人学习使用，禁止商用。</div></div>{refresh}",
             esc(version),
         ),
         msg,
