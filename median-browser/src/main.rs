@@ -12,6 +12,7 @@ mod data;
 mod logic;
 mod net;
 mod pages;
+mod v13;
 
 use data::{now_secs, Store, VaultEntry};
 use logic::AdRules;
@@ -30,6 +31,7 @@ use webview2_com::{
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
     ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
     DownloadStartingEventHandler, FocusChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler,
     NewWindowRequestedEventHandler,
     SourceChangedEventHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
     WebMessageReceivedEventHandler,
@@ -49,6 +51,10 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const TOOLBAR_H: i32 = 42;
+/// Bookmark bar row under the toolbar (v1.3.0).
+const BOOKMARK_BAR_H: i32 = 30;
+/// Toolbar + bookmark bar: content starts below this.
+const CHROME_H: i32 = TOOLBAR_H + BOOKMARK_BAR_H;
 const PANE_HEAD_H: i32 = 32;
 const ID_BACK: usize = 101;
 const ID_FORWARD: usize = 102;
@@ -66,6 +72,8 @@ const ID_PANE_R: usize = 113;
 const ID_PANE_CLOSE_L: usize = 114;
 const ID_PANE_CLOSE_R: usize = 115;
 const ID_ONETAB: usize = 116;
+const ID_INCOGNITO: usize = 117;
+const ID_SITEINFO: usize = 118;
 const TIMER_SUSPEND: usize = 1;
 const TIMER_TOOLTIP: usize = 2;
 const ID_TAB_BASE: usize = 1000;
@@ -79,7 +87,7 @@ const WM_APP_SPLIT_OPEN: u32 = WM_USER + 5;
 const BOOTSTRAPPER_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 const ASYNC_TIMEOUT: Duration = Duration::from_secs(30);
 const EM_SETSEL: u32 = 0x00B1;
-const VERSION: &str = "1.2.0";
+const VERSION: &str = "1.3.0";
 
 #[derive(Clone, PartialEq)]
 enum TabKind {
@@ -120,6 +128,9 @@ struct State {
     edit: HWND,
     star: HWND,
     dl_btn: HWND,
+    incognito_btn: HWND,
+    site_btn: HWND,
+    bm_bar: HWND,
     menu_btn: HWND,
     plus_btn: HWND,
     split_btn: HWND,
@@ -314,10 +325,17 @@ fn ensure_runtime() -> bool {
 
 // ---------- store helpers ----------
 fn save_store() {
+    // Incognito (v1.3.0): never write data.json at all; the temp
+    // profile is deleted on close and nothing persists.
+    if with_state(|s| s.private).unwrap_or(false) {
+        v13::refresh_bookmark_bar();
+        return;
+    }
     let snapshot = with_state(|s| (s.store.clone(), s.data_dir.clone()));
     if let Some((store, dir)) = snapshot {
         store.save(&dir);
     }
+    v13::refresh_bookmark_bar();
     // Data changed: schedule a debounced WebDAV auto-sync when enabled
     // and the account is filled in. Unconfigured = silently do nothing.
     if !SUPPRESS_SYNC_DIRTY.with(|c| c.get()) {
@@ -469,6 +487,33 @@ fn theme_primary() -> (u32, u32, u32) { THEME_PRIMARY.with(|c| c.get()) }
 fn theme_hover() -> (u32, u32, u32) { logic::theme_palette(theme_primary()).2 }
 fn theme_press() -> (u32, u32, u32) { logic::theme_palette(theme_primary()).3 }
 fn theme_strip() -> (u32, u32, u32) { logic::theme_palette(theme_primary()).4 }
+thread_local! {
+    /// Incognito window (v1.3.0): dark chrome following theme color.
+    static PRIVATE_MODE: Cell<bool> = const { Cell::new(false) };
+    /// Current page is https (site-info lock icon).
+    static SECURE_SITE: Cell<bool> = const { Cell::new(false) };
+}
+fn chrome_bg() -> (u32, u32, u32) {
+    if PRIVATE_MODE.with(|c| c.get()) {
+        logic::incognito_palette(theme_primary()).0
+    } else {
+        (0xFF, 0xFF, 0xFF)
+    }
+}
+fn chrome_text() -> (u32, u32, u32) {
+    if PRIVATE_MODE.with(|c| c.get()) { (0xED, 0xF1, 0xF7) } else { COL_TEXT }
+}
+fn chrome_icon() -> (u32, u32, u32) {
+    if PRIVATE_MODE.with(|c| c.get()) { (0xC7, 0xD2, 0xE2) } else { COL_ICON }
+}
+fn strip_bg() -> (u32, u32, u32) {
+    if PRIVATE_MODE.with(|c| c.get()) {
+        logic::incognito_palette(theme_primary()).1
+    } else {
+        theme_strip()
+    }
+}
+
 fn apply_theme(color: &str) {
     if let Some(c) = logic::parse_hex_color(color) {
         THEME_PRIMARY.with(|t| t.set(c));
@@ -478,6 +523,7 @@ fn apply_theme(color: &str) {
     if let Some(hwnd) = with_state(|s| s.hwnd) {
         unsafe { let _ = Gdi::InvalidateRect(Some(hwnd), None, true); }
     }
+    v13::refresh_bookmark_bar();
 }
 
 thread_local! {
@@ -628,6 +674,23 @@ unsafe extern "system" fn flat_btn_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 }
 
 unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // v1.3.0: custom context menu with 粘贴并转到/粘贴并搜索 on top,
+    // standard edit items below (undo/cut/copy/paste/delete/select all)
+    if msg == WM_CONTEXTMENU {
+        let mut pt = POINT {
+            x: (lparam.0 & 0xffff) as i16 as i32,
+            y: ((lparam.0 >> 16) & 0xffff) as i16 as i32,
+        };
+        if pt.x == -1 && pt.y == -1 {
+            // keyboard invocation: anchor under the edit
+            let mut rc = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut rc);
+            pt = POINT { x: rc.left, y: rc.bottom };
+        }
+        let _ = SetFocus(Some(hwnd));
+        v13::edit_context_menu(hwnd, pt);
+        return LRESULT(0);
+    }
     match msg {
         WM_SETFOCUS | WM_KILLFOCUS => {
             EDIT_FOCUS.with(|c| c.set(msg == WM_SETFOCUS));
@@ -650,6 +713,122 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         Some(p) => CallWindowProcW(p, hwnd, msg, wparam, lparam),
         None => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+/// Site-info button (v1.3.0): click = site info panel, press-drag to
+/// the bookmark bar = bookmark there. Drag suppresses the click.
+unsafe extern "system" fn site_btn_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let me = hwnd.0 as isize;
+    match msg {
+        WM_MOUSEMOVE => {
+            if HOVER_BTN.with(|c| c.get()) != me {
+                HOVER_BTN.with(|c| c.set(me));
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+                let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+            }
+            v13::drag_move();
+            return LRESULT(0);
+        }
+        0x02A3 => { // WM_MOUSELEAVE
+            if HOVER_BTN.with(|c| c.get()) == me {
+                HOVER_BTN.with(|c| c.set(0));
+                let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+            }
+            return LRESULT(0);
+        }
+        WM_LBUTTONDOWN => {
+            PRESS_BTN.with(|c| c.set(me));
+            let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+            if let Some((_, _, _, url, kind)) = active_webview() {
+                if kind == TabKind::Web && url.starts_with("http") {
+                    let title = with_state(|s| {
+                        s.tabs.iter().find(|t| t.url == url)
+                            .map(|t| if t.title.is_empty() { url.clone() } else { t.title.clone() })
+                            .unwrap_or_default()
+                    }).unwrap_or_default();
+                    v13::drag_begin(url, title);
+                }
+            }
+            let _ = SetCapture(hwnd);
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            PRESS_BTN.with(|c| c.set(0));
+            let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+            let _ = ReleaseCapture();
+            if !v13::drag_end() {
+                v13::site_info_clicked();
+            }
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED => {
+            v13::drag_cancel();
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            ORIG_PROCS.with(|m| {
+                if let Ok(mut m) = m.try_borrow_mut() {
+                    m.remove(&me);
+                }
+            });
+        }
+        _ => {}
+    }
+    match orig_proc(hwnd) {
+        Some(p) => CallWindowProcW(p, hwnd, msg, wparam, lparam),
+        None => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Sidebar tab button (v1.3.0): normal click activates; press-drag
+/// onto a bookmark-bar folder chip bookmarks the tab into that group
+/// (empty bar area = single bookmark). Drag suppresses activation.
+unsafe extern "system" fn tab_btn_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_LBUTTONDOWN => {
+            let id = GetDlgCtrlID(hwnd) as usize;
+            if (ID_TAB_BASE..ID_TAB_BASE + 200).contains(&id) {
+                let idx = id - ID_TAB_BASE;
+                let page = with_state(|s| {
+                    s.tabs.get(idx).and_then(|t| {
+                        if t.kind == TabKind::Web && t.url.starts_with("http") {
+                            Some((t.url.clone(),
+                                  if t.title.is_empty() { t.url.clone() } else { t.title.clone() }))
+                        } else {
+                            None
+                        }
+                    })
+                }).flatten();
+                if let Some((url, title)) = page {
+                    v13::drag_begin(url, title);
+                }
+            }
+        }
+        WM_MOUSEMOVE => {
+            if v13::drag_move() {
+                return LRESULT(0);
+            }
+        }
+        WM_LBUTTONUP => {
+            if v13::drag_end() {
+                PRESS_BTN.with(|c| c.set(0));
+                let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+                let _ = ReleaseCapture();
+                return LRESULT(0);
+            }
+        }
+        WM_CAPTURECHANGED => {
+            v13::drag_cancel();
+        }
+        _ => {}
+    }
+    flat_btn_proc(hwnd, msg, wparam, lparam)
 }
 
 fn fill(hdc: Gdi::HDC, rc: &RECT, c: (u32, u32, u32)) {
@@ -783,6 +962,53 @@ fn draw_icon(hdc: Gdi::HDC, id: usize, cx: i32, cy: i32, c: (u32, u32, u32)) {
             }
             let _ = c;
         }
+        ID_INCOGNITO => {
+            v13::draw_sunglasses(hdc, cx, cy, c);
+        }
+        ID_SITEINFO => {
+            if SECURE_SITE.with(|b| b.get()) {
+                // padlock: shackle + body, green when https
+                let green = (0x1E, 0x8E, 0x3E);
+                unsafe {
+                    let pen = Gdi::CreatePen(Gdi::PS_SOLID, tpen(2), rgb(green.0, green.1, green.2));
+                    let old_p = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(pen.0));
+                    let old_b = Gdi::SelectObject(hdc, Gdi::GetStockObject(Gdi::NULL_BRUSH));
+                    let r = trect(&RECT { left: cx - 4, top: cy - 8, right: cx + 4, bottom: cy + 2 });
+                    let _ = Gdi::Arc(hdc, r.left, r.top, r.right, r.bottom,
+                                     tx(cx - 4), ty(cy - 2), tx(cx + 4), ty(cy - 2));
+                    let _ = Gdi::SelectObject(hdc, old_p);
+                    let _ = Gdi::SelectObject(hdc, old_b);
+                    let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(pen.0));
+                }
+                let body = RECT { left: cx - 6, top: cy - 2, right: cx + 6, bottom: cy + 8 };
+                unsafe {
+                    let brush = Gdi::CreateSolidBrush(rgb(green.0, green.1, green.2));
+                    let old_b = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(brush.0));
+                    let old_p = Gdi::SelectObject(hdc, Gdi::GetStockObject(Gdi::NULL_PEN));
+                    let r = trect(&body);
+                    let _ = Gdi::RoundRect(hdc, r.left, r.top, r.right, r.bottom, 4 * ss(), 4 * ss());
+                    let _ = Gdi::SelectObject(hdc, old_b);
+                    let _ = Gdi::SelectObject(hdc, old_p);
+                    let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(brush.0));
+                }
+                circle_fill(hdc, &RECT { left: cx - 1, top: cy + 1, right: cx + 2, bottom: cy + 4 },
+                            (0xFF, 0xFF, 0xFF));
+            } else {
+                // info circle
+                unsafe {
+                    let pen = Gdi::CreatePen(Gdi::PS_SOLID, tpen(2), rgb(c.0, c.1, c.2));
+                    let old_p = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(pen.0));
+                    let old_b = Gdi::SelectObject(hdc, Gdi::GetStockObject(Gdi::NULL_BRUSH));
+                    let r = trect(&RECT { left: cx - 8, top: cy - 8, right: cx + 8, bottom: cy + 8 });
+                    let _ = Gdi::Ellipse(hdc, r.left, r.top, r.right, r.bottom);
+                    let _ = Gdi::SelectObject(hdc, old_p);
+                    let _ = Gdi::SelectObject(hdc, old_b);
+                    let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(pen.0));
+                }
+                circle_fill(hdc, &RECT { left: cx - 1, top: cy - 5, right: cx + 2, bottom: cy - 2 }, c);
+                polyline(hdc, &[(cx, cy - 1), (cx, cy + 5)], c, 2);
+            }
+        }
         ID_COLLAPSE => {
             let collapsed = sidebar_icon_mode();
             let d = if collapsed { 1 } else { -1 };
@@ -834,7 +1060,7 @@ fn draw_item(dis: &DRAWITEMSTRUCT) {
     // tab title at native resolution (supersampling would soften text)
     let id = dis.CtlID as usize;
     if id == ID_COLLAPSE && !sidebar_icon_mode() {
-        draw_btn_text(dis, "收起侧栏", rc.left + 34, COL_TAB_TEXT, false);
+        draw_btn_text(dis, "收起侧栏", rc.left + 34, chrome_text(), false);
     }
     if id == ID_PANE_L || id == ID_PANE_R {
         let mut buf = [0u16; 256];
@@ -867,7 +1093,7 @@ fn draw_item(dis: &DRAWITEMSTRUCT) {
                     set.try_borrow().map(|set| set.contains(&idx)).unwrap_or(false)
                 });
                 let col = if active {
-                    COL_TEXT
+                    chrome_text()
                 } else if suspended {
                     (0x9A, 0xA6, 0xB8)
                 } else {
@@ -885,7 +1111,12 @@ fn draw_item(dis: &DRAWITEMSTRUCT) {
         }
     }
     if id == ID_PLUS && !sidebar_icon_mode() {
-        draw_btn_text(dis, "新标签页", rc.left + 34, theme_primary(), false);
+        draw_btn_text(dis, "新标签页", rc.left + 34,
+                      if PRIVATE_MODE.with(|c| c.get()) {
+                          logic::incognito_palette(theme_primary()).4
+                      } else {
+                          theme_primary()
+                      }, false);
     }
     if dis.itemState.0 & ODS_FOCUS.0 != 0 {
         let frc = RECT { left: rc.left + 2, top: rc.top + 2, right: rc.right - 2, bottom: rc.bottom - 2 };
@@ -911,16 +1142,19 @@ fn draw_item_shapes(dis: &DRAWITEMSTRUCT, hdc: Gdi::HDC) {
     {
         let idx = if id >= ID_CLOSE_BASE { id - ID_CLOSE_BASE } else { id - ID_TAB_BASE };
         let active = idx == ACTIVE_TAB.with(|c| c.get());
-        fill(hdc, &rc, theme_strip());
+        fill(hdc, &rc, strip_bg());
         let suspended = !active && SUSPENDED_TABS.with(|set| {
             set.try_borrow().map(|set| set.contains(&idx)).unwrap_or(false)
         });
+        let dark = PRIVATE_MODE.with(|c| c.get());
         let bg = if active {
-            (0xFF, 0xFF, 0xFF)
+            chrome_bg()
         } else if hover {
-            COL_TAB_HOVER
+            if dark { logic::incognito_palette(theme_primary()).2 } else { COL_TAB_HOVER }
         } else if suspended {
-            (0xE2, 0xE7, 0xF0)
+            if dark { logic::darken(theme_primary(), 0.72) } else { (0xE2, 0xE7, 0xF0) }
+        } else if dark {
+            logic::incognito_palette(theme_primary()).1
         } else {
             COL_TAB_OFF
         };
@@ -953,7 +1187,7 @@ fn draw_item_shapes(dis: &DRAWITEMSTRUCT, hdc: Gdi::HDC) {
             circle_fill(hdc, &RECT { left: dx - 3, top: cy - 3, right: dx + 3, bottom: cy + 3 }, dot);
         }
     } else if id == ID_PLUS || id == ID_COLLAPSE {
-        fill(hdc, &rc, theme_strip());
+        fill(hdc, &rc, strip_bg());
         if hover || pressed {
             unsafe {
                 let brush = Gdi::CreateSolidBrush(rgb(COL_TAB_HOVER.0, COL_TAB_HOVER.1, COL_TAB_HOVER.2));
@@ -969,9 +1203,14 @@ fn draw_item_shapes(dis: &DRAWITEMSTRUCT, hdc: Gdi::HDC) {
         let ix = if sidebar_icon_mode() { cx } else { rc.left + 17 };
         draw_icon(hdc, id, ix, cy, if id == ID_PLUS { theme_primary() } else { COL_TAB_TEXT });
     } else if id == ID_PANE_L || id == ID_PANE_R {
-        fill(hdc, &rc, (0xFF, 0xFF, 0xFF));
+        fill(hdc, &rc, chrome_bg());
         unsafe {
-            let brush = Gdi::CreateSolidBrush(rgb(COL_CAPSULE.0, COL_CAPSULE.1, COL_CAPSULE.2));
+            let cap_c = if PRIVATE_MODE.with(|c| c.get()) {
+                logic::incognito_palette(theme_primary()).2
+            } else {
+                COL_CAPSULE
+            };
+            let brush = Gdi::CreateSolidBrush(rgb(cap_c.0, cap_c.1, cap_c.2));
             let old_b = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(brush.0));
             let old_p = Gdi::SelectObject(hdc, Gdi::GetStockObject(Gdi::NULL_PEN));
             let r = trect(&rc);
@@ -981,13 +1220,25 @@ fn draw_item_shapes(dis: &DRAWITEMSTRUCT, hdc: Gdi::HDC) {
             let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(brush.0));
         }
     } else if id == ID_PANE_CLOSE_L || id == ID_PANE_CLOSE_R {
-        fill(hdc, &rc, (0xFF, 0xFF, 0xFF));
+        fill(hdc, &rc, chrome_bg());
         if hover {
             circle_fill(hdc, &rc, (0xF0, 0xC8, 0xC8));
         }
         draw_icon(hdc, id, cx, cy, if hover { (0xB0, 0x30, 0x30) } else { COL_TAB_TEXT });
     } else {
-        fill(hdc, &rc, (0xFF, 0xFF, 0xFF));
+        // site-info icon sits inside the address capsule: match its bg
+        let btn_bg = if id == ID_SITEINFO {
+            if PRIVATE_MODE.with(|c| c.get()) {
+                logic::incognito_palette(theme_primary()).2
+            } else if EDIT_FOCUS.with(|c| c.get()) {
+                (0xFF, 0xFF, 0xFF)
+            } else {
+                COL_CAPSULE
+            }
+        } else {
+            chrome_bg()
+        };
+        fill(hdc, &rc, btn_bg);
         let split_active = id == ID_SPLIT && SPLIT_ON.with(|b| b.get());
         if split_active {
             circle_fill(hdc, &rc, theme_press());
@@ -1000,8 +1251,15 @@ fn draw_item_shapes(dis: &DRAWITEMSTRUCT, hdc: Gdi::HDC) {
             COL_ICON_OFF
         } else if id == ID_STAR && BOOKMARKED.with(|b| b.get()) {
             COL_STAR
+        } else if id == ID_INCOGNITO {
+            // sunglasses in theme color (light variant on dark chrome)
+            if PRIVATE_MODE.with(|c| c.get()) {
+                logic::incognito_palette(theme_primary()).4
+            } else {
+                theme_primary()
+            }
         } else {
-            COL_ICON
+            chrome_icon()
         };
         draw_icon(hdc, id, cx, cy, col);
     }
@@ -1039,15 +1297,20 @@ fn paint_chrome(hwnd: HWND, hdc: Gdi::HDC) {
     let mut rc = RECT::default();
     unsafe { let _ = GetClientRect(hwnd, &mut rc); }
     let sw = sidebar_w();
-    // left sidebar strip (full height), toolbar + content white
-    fill(hdc, &RECT { left: 0, top: 0, right: sw, bottom: rc.bottom }, theme_strip());
-    fill(hdc, &RECT { left: sw, top: 0, right: rc.right, bottom: rc.bottom }, (0xFF, 0xFF, 0xFF));
-    fill(hdc, &RECT { left: sw - 1, top: 0, right: sw, bottom: rc.bottom }, (0xD5, 0xDC, 0xE8));
-    fill(hdc, &RECT { left: sw, top: TOOLBAR_H - 1, right: rc.right, bottom: TOOLBAR_H }, (0xE2, 0xE7, 0xF0));
+    let dark = PRIVATE_MODE.with(|c| c.get());
+    // left sidebar strip (full height), toolbar + content
+    // (dark theme-tinted chrome in incognito windows, v1.3.0)
+    fill(hdc, &RECT { left: 0, top: 0, right: sw, bottom: rc.bottom }, strip_bg());
+    fill(hdc, &RECT { left: sw, top: 0, right: rc.right, bottom: rc.bottom }, chrome_bg());
+    fill(hdc, &RECT { left: sw - 1, top: 0, right: sw, bottom: rc.bottom },
+         if dark { logic::darken(theme_primary(), 0.55) } else { (0xD5, 0xDC, 0xE8) });
+    fill(hdc, &RECT { left: sw, top: TOOLBAR_H - 1, right: rc.right, bottom: TOOLBAR_H },
+         if dark { logic::darken(theme_primary(), 0.62) } else { (0xE2, 0xE7, 0xF0) });
     // split divider
     let (_, _, divider_x, _, _, _) = split_geometry(rc.right);
     if divider_x >= 0 {
-        fill(hdc, &RECT { left: divider_x, top: TOOLBAR_H, right: divider_x + 7, bottom: rc.bottom }, COL_STRIP);
+        fill(hdc, &RECT { left: divider_x, top: CHROME_H, right: divider_x + 7, bottom: rc.bottom },
+             if dark { strip_bg() } else { COL_STRIP });
         fill(hdc, &RECT { left: divider_x + 3, top: TOOLBAR_H, right: divider_x + 4, bottom: rc.bottom }, (0xC4, 0xCE, 0xDE));
     }
     // address capsule behind the borderless edit
@@ -1056,8 +1319,10 @@ fn paint_chrome(hwnd: HWND, hdc: Gdi::HDC) {
         let focused = EDIT_FOCUS.with(|c| c.get());
         let cap = RECT { left: ex - 12, top: ey - 1, right: ex + ew + 12, bottom: ey + eh + 1 };
         with_supersample(hdc, &cap, |mem| unsafe {
-            fill(mem, &cap, (0xFF, 0xFF, 0xFF));
-            let bg = if focused { (0xFF, 0xFF, 0xFF) } else { COL_CAPSULE };
+            fill(mem, &cap, chrome_bg());
+            let bg = if PRIVATE_MODE.with(|c| c.get()) {
+                logic::incognito_palette(theme_primary()).2
+            } else if focused { (0xFF, 0xFF, 0xFF) } else { COL_CAPSULE };
             let brush = Gdi::CreateSolidBrush(rgb(bg.0, bg.1, bg.2));
             let old_b = Gdi::SelectObject(mem, Gdi::HGDIOBJ(brush.0));
             // thin 1px border; accent blue only while focused
@@ -1095,7 +1360,11 @@ fn create_child(parent: HWND, class: &str, text: &str, style: WINDOW_STYLE, id: 
         let font = Gdi::GetStockObject(Gdi::DEFAULT_GUI_FONT);
         let _ = SendMessageW(hwnd, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
     }
-    if class == "BUTTON" {
+    if class == "BUTTON" && id == ID_SITEINFO {
+        subclass(hwnd, site_btn_proc);
+    } else if class == "BUTTON" && (ID_TAB_BASE..ID_TAB_BASE + 200).contains(&id) {
+        subclass(hwnd, tab_btn_proc);
+    } else if class == "BUTTON" {
         subclass(hwnd, flat_btn_proc);
     } else if class == "EDIT" {
         subclass(hwnd, edit_proc);
@@ -1114,12 +1383,14 @@ fn create_child(parent: HWND, class: &str, text: &str, style: WINDOW_STYLE, id: 
 fn layout() {
     let Some(st) = with_state(|s| (
         s.hwnd, s.back, s.forward, s.reload, s.home_btn, s.edit, s.star, s.dl_btn,
+        s.incognito_btn, s.site_btn, s.bm_bar,
         s.menu_btn, s.plus_btn, s.split_btn, s.onetab_btn, s.collapse_btn,
         s.pane_l, s.pane_r, s.pane_close_l, s.pane_close_r,
         s.tab_btns.clone(), s.active, s.split_id,
         s.tabs.iter().map(|t| (t.id, t.controller.clone())).collect::<Vec<_>>(),
     )) else { return };
-    let (hwnd, back, forward, reload, home_btn, edit, star, dl_btn, menu_btn, plus_btn,
+    let (hwnd, back, forward, reload, home_btn, edit, star, dl_btn, incognito_btn,
+         site_btn, bm_bar, menu_btn, plus_btn,
          split_btn, onetab_btn, collapse_btn, pane_l, pane_r, pane_close_l, pane_close_r,
          tab_btns, active, split_id, controllers) = st;
     let mut rc = RECT::default();
@@ -1152,21 +1423,31 @@ fn layout() {
             let _ = MoveWindow(plus_btn, 7, plus_y, sw - 14, 34, true);
             let _ = MoveWindow(collapse_btn, 7, h - 42, sw - 14, 34, true);
         }
-        // toolbar: back/forward/reload/home/address/split/onetab/star/dl/menu
+        // toolbar: back/forward/reload/home/[site-info+address]/
+        // split/onetab/star/download/incognito/menu (v1.3.0)
         let y = 4;
         let _ = MoveWindow(back, sw + 8, y, 34, 34, true);
         let _ = MoveWindow(forward, sw + 46, y, 34, 34, true);
         let _ = MoveWindow(reload, sw + 84, y, 34, 34, true);
         let _ = MoveWindow(home_btn, sw + 122, y, 34, 34, true);
-        let _ = MoveWindow(split_btn, w - 194, y, 34, 34, true);
-        let _ = MoveWindow(onetab_btn, w - 156, y, 34, 34, true);
-        let _ = MoveWindow(star, w - 118, y, 34, 34, true);
-        let _ = MoveWindow(dl_btn, w - 80, y, 34, 34, true);
+        let _ = MoveWindow(split_btn, w - 232, y, 34, 34, true);
+        let _ = MoveWindow(onetab_btn, w - 194, y, 34, 34, true);
+        let _ = MoveWindow(star, w - 156, y, 34, 34, true);
+        let _ = MoveWindow(dl_btn, w - 118, y, 34, 34, true);
+        let _ = MoveWindow(incognito_btn, w - 80, y, 34, 34, true);
         let _ = MoveWindow(menu_btn, w - 42, y, 34, 34, true);
-        let edit_x = sw + 172;
-        let edit_w = (w - edit_x - 212).max(60);
+        // address capsule with the site-info icon inside its left end
+        let cap_left = sw + 164;
+        let cap_right = (w - 240).max(cap_left + 120);
+        let _ = MoveWindow(site_btn, cap_left + 3, y + 3, 28, 28, true);
+        let edit_x = cap_left + 34;
+        let edit_w = (cap_right - 10 - edit_x).max(40);
         let _ = MoveWindow(edit, edit_x, y + 5, edit_w, 24, true);
-        EDIT_RECT.with(|c| c.set((edit_x, y + 1, edit_w, 32)));
+        // EDIT_RECT drives the capsule painted in paint_chrome:
+        // capsule = (ex-12, ey-1, ew+24, eh+2)
+        EDIT_RECT.with(|c| c.set((cap_left + 12, y + 1, cap_right - cap_left - 24, 32)));
+        // bookmark bar row under the toolbar
+        let _ = MoveWindow(bm_bar, sw, TOOLBAR_H, (w - sw).max(0), BOOKMARK_BAR_H, true);
         let _ = Gdi::InvalidateRect(Some(hwnd), None, true);
         // pane headers + webview bounds / visibility
         let active_id = controllers.get(active).map(|c| c.0);
@@ -1174,13 +1455,13 @@ fn layout() {
             let is_left = Some(*id) == active_id;
             let is_right = split_on && Some(*id) == split_id;
             if is_left && split_on {
-                let _ = controller.SetBounds(RECT { left: sw + 6, top: TOOLBAR_H + PANE_HEAD_H, right: sw + left_w - 4, bottom: h - 4 });
+                let _ = controller.SetBounds(RECT { left: sw + 6, top: CHROME_H + PANE_HEAD_H, right: sw + left_w - 4, bottom: h - 4 });
                 let _ = controller.SetIsVisible(true);
             } else if is_right {
-                let _ = controller.SetBounds(RECT { left: right_x + 4, top: TOOLBAR_H + PANE_HEAD_H, right: right_x + right_w - 6, bottom: h - 4 });
+                let _ = controller.SetBounds(RECT { left: right_x + 4, top: CHROME_H + PANE_HEAD_H, right: right_x + right_w - 6, bottom: h - 4 });
                 let _ = controller.SetIsVisible(true);
             } else if is_left {
-                let _ = controller.SetBounds(RECT { left: sw, top: TOOLBAR_H, right: w, bottom: h });
+                let _ = controller.SetBounds(RECT { left: sw, top: CHROME_H, right: w, bottom: h });
                 let _ = controller.SetIsVisible(true);
             } else {
                 let _ = controller.SetIsVisible(false);
@@ -1191,7 +1472,7 @@ fn layout() {
             let _ = ShowWindow(pane_r, SW_SHOW);
             let _ = ShowWindow(pane_close_l, SW_SHOW);
             let _ = ShowWindow(pane_close_r, SW_SHOW);
-            let hy = TOOLBAR_H + 4;
+            let hy = CHROME_H + 4;
             let _ = MoveWindow(pane_l, sw + 8, hy, (left_w - 52).max(40), 24, true);
             let _ = MoveWindow(pane_close_l, sw + left_w - 36, hy, 26, 24, true);
             let _ = MoveWindow(pane_r, right_x + 8, hy, (right_w - 52).max(40), 24, true);
@@ -1292,6 +1573,7 @@ fn sync_address_bar() {
     };
     let bookmarked = with_state(|s| s.store.bookmarks.iter().any(|b| b.url == url)).unwrap_or(false);
     BOOKMARKED.with(|c| c.set(bookmarked));
+    SECURE_SITE.with(|c| c.set(url.to_ascii_lowercase().starts_with("https://")));
     let (can_back, can_fwd) = match active_webview() {
         Some((_, wv, _, _, _)) => unsafe {
             let mut b = BOOL(0);
@@ -1304,7 +1586,8 @@ fn sync_address_bar() {
     };
     CAN_BACK.with(|c| c.set(can_back));
     CAN_FWD.with(|c| c.set(can_fwd));
-    let (back, forward, split_btn) = with_state(|s| (s.back, s.forward, s.split_btn)).unwrap_or_default();
+    let (back, forward, split_btn, site_btn) =
+        with_state(|s| (s.back, s.forward, s.split_btn, s.site_btn)).unwrap_or_default();
     unsafe {
         let w = wide(&text);
         let _ = SetWindowTextW(edit, PCWSTR(w.as_ptr()));
@@ -1312,6 +1595,7 @@ fn sync_address_bar() {
         let _ = Gdi::InvalidateRect(Some(back), None, false);
         let _ = Gdi::InvalidateRect(Some(forward), None, false);
         let _ = Gdi::InvalidateRect(Some(split_btn), None, false);
+        let _ = Gdi::InvalidateRect(Some(site_btn), None, false);
     }
     refresh_pane_headers();
 }
@@ -1414,6 +1698,8 @@ fn gm_wrapper_script() -> String {
         serde_json::to_string(&arr).unwrap_or_else(|_| "[]".into())
     }).unwrap_or_else(|| "[]".into());
     let theme_color = logic::hex_color(theme_primary());
+    let gestures_on = with_state(|s| s.store.settings.mouse_gestures).unwrap_or(true);
+    let gesture_js = v13::gesture_script(gestures_on, &theme_color);
     // image lazy-loading (performance card, new tabs): native loading=lazy
     let lazy_js = if with_state(|s| s.store.settings.perf_lazy_images).unwrap_or(true) {
         "function __mbLazy(){document.querySelectorAll('img:not([loading])').forEach(function(i){i.loading='lazy';i.decoding='async';});}         if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',__mbLazy);else __mbLazy();         try{new MutationObserver(__mbLazy).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}"
@@ -1422,6 +1708,7 @@ fn gm_wrapper_script() -> String {
         r#"(function(){{
 if(window.__mbInjected)return;window.__mbInjected=true;
 {lazy_js}
+{gesture_js}
 window.__mbXhr={{}};var __mbSeq=1;
 window.__mbXhrDone=function(id,status,text){{var cb=window.__mbXhr[id];delete window.__mbXhr[id];
 if(cb)cb({{status:status,responseText:text,response:text,readyState:4,finalUrl:''}});}};
@@ -1622,6 +1909,22 @@ fn register_tab_events(tab_id: u64, webview: &ICoreWebView2, controller: &ICoreW
             Ok(())
         }));
         let _ = webview.add_NewWindowRequested(&h, &mut token);
+        // v1.3.0: .user.js link click -> one-click script install
+        // (fetch + validate first; plain .js is never intercepted)
+        let h = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args {
+                let mut uri = PWSTR::null();
+                if args.Uri(&mut uri).is_ok() {
+                    let url = pwstr_to_string(uri);
+                    if v13::userscript_should_intercept(&url) {
+                        let _ = args.SetCancel(true);
+                        v13::intercept_userscript(tab_id, &url);
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let _ = webview.add_NavigationStarting(&h, &mut token);
         // context menu: Edge-style "在另一侧打开" for links, plus
         // 翻译此页 / 翻译选中文字 (v1.1.0)
         if let Ok(wv11) = webview.cast::<ICoreWebView2_11>() {
@@ -1788,6 +2091,7 @@ fn register_tab_events(tab_id: u64, webview: &ICoreWebView2, controller: &ICoreW
                 let _ = args.VirtualKey(&mut vk);
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                 let alt = GetKeyState(0x12) < 0; // VK_MENU
+                let shift = GetKeyState(0x10) < 0; // VK_SHIFT
                 if kind.0 == 0 && alt && !ctrl && vk == 0x54 {
                     let _ = args.SetHandled(true);
                     post_boxed(WM_APP_CMD, Box::new("translate_page".to_string()));
@@ -1795,6 +2099,10 @@ fn register_tab_events(tab_id: u64, webview: &ICoreWebView2, controller: &ICoreW
                     let cmd = match vk {
                         0x54 => Some("new_tab"),       // T
                         0x57 => Some("close_tab"),     // W
+                        0x4E if shift => Some("incognito"), // Shift+N
+                        0x4E => Some("new_window"),    // N
+                        0x09 if shift => Some("prev_tab"), // Shift+Tab
+                        0x09 => Some("next_tab"),      // Tab
                         0x4C => Some("focus_addr"),    // L
                         0x46 => Some("find"),          // F
                         0x52 => Some("reload"),        // R
@@ -1926,6 +2234,7 @@ fn panel_title(kind: &str) -> &'static str {
         "settings" => "设置同步",
         "onetab" => "OneTab",
         "about" => "关于",
+        "shortcuts" => "快捷键与手势",
         _ => "主页",
     }
 }
@@ -1973,7 +2282,10 @@ fn panel_html(kind: &str) -> String {
             },
             &s.last_msg, s.last_msg_err),
         "onetab" => pages::onetab(&s.store, tz_offset, &s.last_msg, s.last_msg_err),
+        "shortcuts" => pages::shortcuts(&s.store, &s.last_msg, s.last_msg_err),
         "about" => pages::about(
+            &s.store,
+            v13::is_default_browser(),
             VERSION,
             s.update_info.as_ref().map(|u| u.version.as_str()).unwrap_or(""),
             &s.update_busy,
@@ -3108,6 +3420,16 @@ fn on_download_starting(tab_id: u64, args: &ICoreWebView2DownloadStartingEventAr
             uri.rsplit('/').next().unwrap_or("download.bin").split('?').next().unwrap_or("download.bin").to_string()
         } else { name };
         let name = if name.is_empty() { "download.bin".to_string() } else { name };
+        // v1.3.0: .user.js download -> validate + install prompt
+        // instead of saving the file (plain .js untouched)
+        if v13::userscript_should_intercept(&uri)
+            || (name.to_lowercase().ends_with(".user.js") && uri.starts_with("http"))
+        {
+            let _ = args.SetHandled(true);
+            let _ = op.Cancel();
+            v13::intercept_userscript(tab_id, &uri);
+            return;
+        }
         let (ask, multithread, hwnd, referer) = with_state(|s| {
             (
                 s.store.settings.download_ask,
@@ -3639,6 +3961,9 @@ fn handle_net_done(done: NetDone) {
             }
             refresh_active_panel();
         }
+        "userscript_fetch" => {
+            v13::on_userscript_fetched(done.tab_id, &done.extra, done.ok, &done.msg, &done.body);
+        }
         "script_install" => {
             if done.ok {
                 install_script_code(&done.body);
@@ -4058,7 +4383,7 @@ fn handle_action(tab_id: u64, source: String, text: String) {
     let allowed = internal
         || action.starts_with("gm_")
         || ["pw-captured", "pw_captured", "pw-login-detected", "pw_login_detected",
-            "pw-fill-request", "pw_fill_request", "pw-filled", "pw_filled"]
+            "pw-fill-request", "pw_fill_request", "pw-filled", "pw_filled", "gesture"]
             .contains(&action.as_str())
         || (action == "pw_save_form" && with_state(|s| s.pending_pw_save).unwrap_or(false))
         || (action == "reading_content" && with_state(|s| s.pending_reading).unwrap_or(false))
@@ -4070,6 +4395,33 @@ fn handle_action(tab_id: u64, source: String, text: String) {
         return;
     }
     match action.as_str() {
+        "gesture" => v13::handle_gesture(tab_id, &js_str(&v, "dir")),
+        "gesture_toggle" => {
+            let on = with_state_mut(|s| {
+                s.store.settings.mouse_gestures = !s.store.settings.mouse_gestures;
+                s.store.settings.mouse_gestures
+            }).unwrap_or(true);
+            save_store();
+            // sync the flag into already-open pages
+            let js = format!("window.__mbGesturesOn={};", if on { "true" } else { "false" });
+            let webviews: Vec<ICoreWebView2> = with_state(|s| {
+                s.tabs.iter().map(|t| t.webview.clone()).collect()
+            }).unwrap_or_default();
+            for wv in webviews {
+                let w = wide(&js);
+                unsafe {
+                    let _ = wv.ExecuteScript(PCWSTR(w.as_ptr()),
+                        None::<&ICoreWebView2ExecuteScriptCompletedHandler>);
+                }
+            }
+            set_msg(if on { "鼠标手势已开启。" } else { "鼠标手势已关闭。" }, false);
+            refresh_active_panel();
+        }
+        "default_browser_open" => {
+            v13::open_default_browser_settings();
+            set_msg("已打开系统默认应用设置，在列表里选 Median Browser 并确认。回来后重新打开关于页可看到开关状态。", false);
+            refresh_active_panel();
+        }
         "gm_set" => {
             let (script, key) = (js_str(&v, "script"), js_str(&v, "key"));
             let value = v.get("value").cloned().unwrap_or(serde_json::Value::Null);
@@ -5605,11 +5957,18 @@ fn pw_on_captured(source: &str, user: &str, pass: &str) {
     let user_label = if user.is_empty() { "（未填账号）" } else { user };
     if existing.is_some() {
         // same site+user, different password: ask to update
-        let r = msg_box(
-            &format!("{host} 账号 {user_label} 的密码好像变了。\n\n更新密码库里保存的密码吗？"),
-            MB_YESNO | MB_ICONQUESTION,
+        // (centered rounded theme window, v1.3.0)
+        let r = v13::show_prompt(
+            "更新保存的密码",
+            0,
+            vec![
+                format!("{host} 的密码好像变了"),
+                format!("账号：{user_label}"),
+                "更新密码库里保存的密码吗？".to_string(),
+            ],
+            vec!["更新".into(), "不更新".into()],
         );
-        if r == IDYES {
+        if r == 0 {
             with_state_mut(|s| {
                 for e in s.vault.iter_mut() {
                     if e.user == user && pw_site_matches(&e.site, &host) {
@@ -5623,16 +5982,20 @@ fn pw_on_captured(source: &str, user: &str, pass: &str) {
         }
         return;
     }
-    // new site+user: 保存 / 不保存 / 永不保存此站
-    let r = msg_box(
-        &format!(
-            "保存 {host} 的账号密码到本地密码库吗？\n账号：{user_label}\n\n\
-             点「是」= 保存\n点「否」= 这次不保存\n点「取消」= 永不保存这个网站"
-        ),
-        MB_YESNOCANCEL | MB_ICONQUESTION,
+    // new site+user: 保存 / 这次不保存 / 永不保存这个网站
+    // (centered rounded theme window, v1.3.0)
+    let r = v13::show_prompt(
+        "保存密码",
+        0,
+        vec![
+            format!("保存 {host} 的账号密码吗？"),
+            format!("账号：{user_label}"),
+            "密码用 Windows DPAPI 加密，只存在本机。".to_string(),
+        ],
+        vec!["保存".into(), "这次不保存".into(), "永不保存这个网站".into()],
     );
     match r {
-        IDYES => {
+        0 => {
             with_state_mut(|s| {
                 s.vault.push(VaultEntry {
                     site: host.clone(),
@@ -5645,7 +6008,7 @@ fn pw_on_captured(source: &str, user: &str, pass: &str) {
             vault_save();
             log(&format!("pw: saved password for {host}"));
         }
-        IDCANCEL => {
+        2 => {
             with_state_mut(|s| {
                 if !s.store.pw_never_sites.contains(&host) {
                     s.store.pw_never_sites.push(host.clone());
@@ -6078,9 +6441,9 @@ fn translate_selection_text(text: &str) {
 // ---------- menu / commands ----------
 const MENU_ITEMS: &[&str] = &[
     "书签", "历史", "下载中心", "广告过滤", "用户脚本", "密码库", "OneTab",
-    "隐私窗口", "阅读模式", "离线保存", "页内查找", "网页翻译",
+    "🕶 无痕窗口", "阅读模式", "离线保存", "页内查找", "网页翻译",
     "保存当前页密码", "自动填充密码", "放大", "缩小", "缩放 100%",
-    "设置同步", "关于",
+    "⌨ 快捷键与手势", "设置同步", "关于",
 ];
 
 // Self-drawn main menu (v1.1.0): big rounded corners + soft shadow +
@@ -6138,10 +6501,11 @@ extern "system" fn menu_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
                 let hover = MENU_HOVER.with(|c| c.get());
+                let menu_bg = chrome_bg();
                 with_supersample(hdc, &rc, |mem| {
-                    fill(mem, &rc, (0xFF, 0xFF, 0xFF));
+                    fill(mem, &rc, menu_bg);
                     // border
-                    let brush = Gdi::CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF));
+                    let brush = Gdi::CreateSolidBrush(rgb(menu_bg.0, menu_bg.1, menu_bg.2));
                     let old_b = Gdi::SelectObject(mem, Gdi::HGDIOBJ(brush.0));
                     let pen = Gdi::CreatePen(Gdi::PS_SOLID, tpen(1), rgb(0xE2, 0xE7, 0xF0));
                     let old_p = Gdi::SelectObject(mem, Gdi::HGDIOBJ(pen.0));
@@ -6179,7 +6543,8 @@ extern "system" fn menu_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                 let font = ui_font(13, false);
                 let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
                 let _ = Gdi::SetBkMode(hdc, Gdi::TRANSPARENT);
-                let _ = Gdi::SetTextColor(hdc, rgb(COL_TEXT.0, COL_TEXT.1, COL_TEXT.2));
+                let mc = chrome_text();
+                let _ = Gdi::SetTextColor(hdc, rgb(mc.0, mc.1, mc.2));
                 for (i, name) in MENU_ITEMS.iter().enumerate() {
                     let y = menu_item_y(i);
                     let mut buf: Vec<u16> = name.encode_utf16().collect();
@@ -6341,17 +6706,7 @@ fn menu_command(index: usize) {
         4 => { set_msg("", false); open_panel("scripts"); }
         5 => { set_msg("", false); open_panel("passwords"); }
         6 => { set_msg("", false); open_panel("onetab"); }
-        7 => {
-            let private = with_state(|s| s.private).unwrap_or(false);
-            if private {
-                msg_box("已经在隐私窗口里了。隐私窗口数据在临时文件夹，关窗即清理。", MB_OK | MB_ICONINFORMATION);
-            } else if let Ok(exe) = std::env::current_exe() {
-                match std::process::Command::new(exe).arg("--private").spawn() {
-                    Ok(_) => log("private window spawned"),
-                    Err(e) => { msg_box(&format!("隐私窗口启动失败：{e}"), MB_OK | MB_ICONERROR); }
-                }
-            }
-        }
+        7 => v13::open_new_window(true),
         8 => {
             with_state_mut(|s| s.pending_reading = true);
             execute_in_active(
@@ -6406,8 +6761,9 @@ fn menu_command(index: usize) {
         14 => set_zoom(1.25),
         15 => set_zoom(0.8),
         16 => set_zoom(0.0),
-        17 => { set_msg("", false); open_panel("settings"); }
-        18 => { set_msg("", false); open_panel("about"); }
+        17 => { set_msg("", false); open_panel("shortcuts"); }
+        18 => { set_msg("", false); open_panel("settings"); }
+        19 => { set_msg("", false); open_panel("about"); }
         _ => {}
     }
 }
@@ -6433,6 +6789,7 @@ fn do_find() {
     );
 }
 
+#[allow(dead_code)]
 fn toggle_bookmark() {
     let Some((_, _, _, url, kind)) = active_webview() else { return };
     if kind != TabKind::Web || !url.starts_with("http") {
@@ -6491,7 +6848,28 @@ fn handle_cmd(cmd: &str) {
                 unsafe { let _ = wv.Reload(); }
             }
         }
-        "bookmark" => toggle_bookmark(),
+        "bookmark" => v13::star_clicked(),
+        "incognito" => v13::open_new_window(true),
+        "new_window" => v13::open_new_window(false),
+        "next_tab" | "prev_tab" => {
+            let (active, count) = with_state(|s| {
+                (s.active, s.tabs.iter().filter(|t| !t.split_pane).count())
+            }).unwrap_or((0, 0));
+            if count > 1 {
+                let idxs: Vec<usize> = with_state(|s| {
+                    s.tabs.iter().enumerate()
+                        .filter(|(_, t)| !t.split_pane).map(|(i, _)| i).collect()
+                }).unwrap_or_default();
+                if let Some(pos) = idxs.iter().position(|&i| i == active) {
+                    let next = if cmd == "next_tab" {
+                        idxs[(pos + 1) % idxs.len()]
+                    } else {
+                        idxs[(pos + idxs.len() - 1) % idxs.len()]
+                    };
+                    activate_tab(next);
+                }
+            }
+        }
         "zoom_in" => set_zoom(1.25),
         "zoom_out" => set_zoom(0.8),
         "zoom_reset" => set_zoom(0.0),
@@ -6647,10 +7025,11 @@ extern "system" fn tip_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 }
 
 fn create_tooltips() {
-    let Some((hwnd, back, forward, reload, home_btn, split_btn, onetab_btn, star, dl_btn, menu_btn, collapse_btn)) =
+    let Some((hwnd, back, forward, reload, home_btn, split_btn, onetab_btn, star, dl_btn,
+              incognito_btn, site_btn, menu_btn, collapse_btn)) =
         with_state(|s| (
             s.hwnd, s.back, s.forward, s.reload, s.home_btn, s.split_btn, s.onetab_btn,
-            s.star, s.dl_btn, s.menu_btn, s.collapse_btn,
+            s.star, s.dl_btn, s.incognito_btn, s.site_btn, s.menu_btn, s.collapse_btn,
         ))
     else { return };
     init_common_controls();
@@ -6688,7 +7067,9 @@ fn create_tooltips() {
     let targets: Vec<(isize, String)> = [
         (back, "后退"), (forward, "前进"), (reload, "刷新"), (home_btn, "主页"),
         (split_btn, "分屏"), (onetab_btn, "收起标签到 OneTab"), (star, "@star"),
-        (dl_btn, "下载中心"), (menu_btn, "主菜单"), (collapse_btn, "@collapse"),
+        (dl_btn, "下载中心"), (incognito_btn, "无痕窗口 Ctrl+Shift+N"),
+        (site_btn, "查看网站信息"),
+        (menu_btn, "主菜单"), (collapse_btn, "@collapse"),
     ].iter().map(|(h, t)| (h.0 as isize, t.to_string())).collect();
     COLLAPSE_BTN_HWND.with(|c| c.set(collapse_btn.0 as isize));
     TIP.with(|t| {
@@ -6718,7 +7099,7 @@ fn tip_hide() {
 
 fn tip_text_for(raw: &str) -> String {
     match raw {
-        "@star" => if BOOKMARKED.with(|b| b.get()) { "取消收藏".into() } else { "收藏此页".into() },
+        "@star" => if BOOKMARKED.with(|b| b.get()) { "编辑收藏".into() } else { "收藏此页".into() },
         "@collapse" => if sidebar_icon_mode() { "展开侧栏".into() } else { "折叠侧栏".into() },
         other => other.to_string(),
     }
@@ -6933,8 +7314,12 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             WM_CTLCOLOREDIT => {
                 let hdc = Gdi::HDC(wparam.0 as *mut _);
                 let focused = EDIT_FOCUS.with(|c| c.get());
-                let bg = if focused { (0xFF, 0xFF, 0xFF) } else { COL_CAPSULE };
-                let _ = Gdi::SetTextColor(hdc, rgb(COL_TEXT.0, COL_TEXT.1, COL_TEXT.2));
+                let dark = PRIVATE_MODE.with(|c| c.get());
+                let bg = if dark {
+                    logic::incognito_palette(theme_primary()).2
+                } else if focused { (0xFF, 0xFF, 0xFF) } else { COL_CAPSULE };
+                let tc = chrome_text();
+                let _ = Gdi::SetTextColor(hdc, rgb(tc.0, tc.1, tc.2));
                 let _ = Gdi::SetBkColor(hdc, rgb(bg.0, bg.1, bg.2));
                 // leaked brushes: two process-lifetime colors
                 thread_local! {
@@ -6942,8 +7327,8 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 }
                 let (mut b_norm, mut b_focus) = BRUSHES.with(|c| c.get());
                 if b_norm == 0 {
-                    b_norm = Gdi::CreateSolidBrush(rgb(COL_CAPSULE.0, COL_CAPSULE.1, COL_CAPSULE.2)).0 as isize;
-                    b_focus = Gdi::CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF)).0 as isize;
+                    b_norm = Gdi::CreateSolidBrush(rgb(bg.0, bg.1, bg.2)).0 as isize;
+                    b_focus = Gdi::CreateSolidBrush(rgb(bg.0, bg.1, bg.2)).0 as isize;
                     BRUSHES.with(|c| c.set((b_norm, b_focus)));
                 }
                 LRESULT(if focused { b_focus } else { b_norm })
@@ -6980,7 +7365,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
                 let (_, _, divider_x, _, _, _) = split_geometry(rc.right);
-                if divider_x >= 0 && y >= TOOLBAR_H && (x - divider_x - 3).abs() <= 6 {
+                if divider_x >= 0 && y >= CHROME_H && (x - divider_x - 3).abs() <= 6 {
                     thread_local! {
                         static LAST_DIVIDER_CLICK: Cell<Option<Instant>> = const { Cell::new(None) };
                     }
@@ -7078,7 +7463,9 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         if let Some((_, wv, _, _, _)) = active_webview() { let _ = wv.Reload(); }
                     }
                     ID_HOME => open_panel("home"),
-                    ID_STAR => toggle_bookmark(),
+                    ID_STAR => v13::star_clicked(),
+                    ID_INCOGNITO => v13::open_new_window(true),
+                    ID_SITEINFO => v13::site_info_clicked(),
                     ID_DL => { set_msg("", false); open_panel("downloads"); }
                     ID_MENU => show_main_menu(),
                     ID_SPLIT => toggle_split(),
@@ -7184,9 +7571,18 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     clear_webview_cache();
                 }
                 if private && !data_dir.as_os_str().is_empty() {
-                    // best-effort cleanup of the private profile/data
-                    let _ = std::fs::remove_dir_all(&data_dir);
-                    log("private data cleaned");
+                    // delete the whole incognito profile (history/
+                    // cookies/cache); retry briefly while WebView2
+                    // releases file handles after controller close
+                    let mut cleaned = false;
+                    for _ in 0..10 {
+                        if std::fs::remove_dir_all(&data_dir).is_ok() || !data_dir.exists() {
+                            cleaned = true;
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    log(&format!("incognito data cleaned={cleaned}"));
                 }
                 PostQuitMessage(0);
                 LRESULT(0)
@@ -7201,11 +7597,15 @@ fn main() {
     install_diagnostics();
     cleanup_update_leftovers();
     let private = std::env::args().any(|a| a == "--private");
+    PRIVATE_MODE.with(|c| c.set(private));
+    // URL passed by the system when set as default browser (v1.3.0)
+    let initial_url = std::env::args().skip(1)
+        .find(|a| a.starts_with("http://") || a.starts_with("https://"));
     let co_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     log(&format!("com: CoInitializeEx hr=0x{:08X} private={private}", co_hr.0 as u32));
 
     let class_name = wide("MedianBrowser");
-    let title = wide(if private { "Median Browser（隐私窗口）" } else { "Median Browser" });
+    let title = wide(if private { "Median Browser（🕶 无痕窗口）" } else { "Median Browser" });
     let hinstance = unsafe { GetModuleHandleW(None) }.map(|h| HINSTANCE(h.0)).unwrap_or_default();
     // official Median icon from exe resources (id 1, see app.rc)
     let app_icon = unsafe { LoadIconW(Some(hinstance), PCWSTR(1 as *const u16)) }.unwrap_or_default();
@@ -7253,6 +7653,9 @@ fn main() {
     let edit = create_child(hwnd, "EDIT", "", WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32), ID_EDIT);
     let star = create_child(hwnd, "BUTTON", "☆", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_STAR);
     let dl_btn = create_child(hwnd, "BUTTON", "⬇", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_DL);
+    let incognito_btn = create_child(hwnd, "BUTTON", "🕶", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_INCOGNITO);
+    let site_btn = create_child(hwnd, "BUTTON", "ⓘ", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_SITEINFO);
+    let bm_bar = v13::create_bookmark_bar(hwnd);
     let menu_btn = create_child(hwnd, "BUTTON", "☰", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_MENU);
     let plus_btn = create_child(hwnd, "BUTTON", "＋", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_PLUS);
     let split_btn = create_child(hwnd, "BUTTON", "▦", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_SPLIT);
@@ -7272,7 +7675,15 @@ fn main() {
 
     let (data_dir, migrate_note) = data::data_dir(private);
     if let Some(note) = migrate_note { log(&note); }
-    let store = if private { Store::default() } else { Store::load(&data_dir) };
+    let mut store = if private { Store::default() } else { Store::load(&data_dir) };
+    if private {
+        // Incognito follows the normal window's theme color (dark
+        // variant) and gesture setting, read-only: nothing is loaded
+        // into or saved from the incognito store itself.
+        let normal = Store::load(&data::system_data_dir());
+        store.settings.theme_color = normal.settings.theme_color;
+        store.settings.mouse_gestures = normal.settings.mouse_gestures;
+    }
     SIDEBAR_COLLAPSED.with(|b| b.set(store.settings.sidebar_collapsed));
     SIDEBAR_WIDTH.with(|c| c.set(logic::sidebar_width_clamp(store.settings.sidebar_width)));
     if let Some(c) = logic::parse_hex_color(&store.settings.theme_color) {
@@ -7283,7 +7694,8 @@ fn main() {
     STATE.with(|s| {
         if let Ok(mut s) = s.try_borrow_mut() {
             *s = Some(State {
-                hwnd, back, forward, reload, home_btn, edit, star, dl_btn, menu_btn, plus_btn,
+                hwnd, back, forward, reload, home_btn, edit, star, dl_btn,
+                incognito_btn, site_btn, bm_bar, menu_btn, plus_btn,
                 split_btn, onetab_btn, collapse_btn, pane_l, pane_r, pane_close_l, pane_close_r,
                 split_id: None, split_ratio: 0.5, focus_right: false, drag_divider: false,
                 pending_same_tab: None,
@@ -7332,6 +7744,10 @@ fn main() {
         let _ = Gdi::UpdateWindow(hwnd);
     }
     log("window: shown");
+    if !private {
+        // make Median Browser selectable in system default-apps
+        v13::register_browser_candidate();
+    }
 
     if !ensure_runtime() {
         log("exit: runtime unavailable");
@@ -7452,8 +7868,13 @@ fn main() {
             return;
         }
     }
+    if let Some(url) = initial_url {
+        // opened via a link in another app (default browser)
+        let _ = create_tab(TabTarget::Url(url), true);
+    }
     log("tabs: initial opened");
     startup_auto_sync();
+    v13::maybe_prompt_default_browser();
     unsafe { let _ = SetFocus(Some(edit)); }
 
     log("message loop: entered");
@@ -7475,11 +7896,21 @@ fn main() {
         // Ctrl shortcuts when focus is on native controls (webview focus
         // is handled by AcceleratorKeyPressed).
         if msg.message == WM_KEYDOWN && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
+            let shift = unsafe { GetKeyState(0x10) } < 0;
             let cmd = match msg.wParam.0 {
                 0x54 => Some("new_tab"),
                 0x57 => Some("close_tab"),
+                0x4E if shift => Some("incognito"),
+                0x4E => Some("new_window"),
+                0x09 if shift => Some("prev_tab"),
+                0x09 => Some("next_tab"),
                 0x4C => Some("focus_addr"),
                 0x46 => Some("find"),
+                0x52 => Some("reload"),
+                0x44 => Some("bookmark"),
+                0xBB | 0x6B => Some("zoom_in"),
+                0xBD | 0x6D => Some("zoom_out"),
+                0x30 => Some("zoom_reset"),
                 _ => None,
             };
             if let Some(cmd) = cmd {

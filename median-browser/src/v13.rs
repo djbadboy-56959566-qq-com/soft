@@ -1,0 +1,2231 @@
+//! v1.3.0 additions: address-bar paste-and-go menu, centered rounded
+//! password/default-browser prompt, bookmark bar with drag-to-bookmark,
+//! star group picker + site-info panel, incognito helpers, mouse
+//! gestures, default-browser registration/check.
+//! STATE is only accessed via crate::with_state/with_state_mut
+//! (try_borrow) and never held across Win32 calls.
+use crate::*;
+use std::cell::{Cell, RefCell};
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi;
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_READ, REG_SZ,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const CF_UNICODETEXT: u32 = 13;
+
+// ---------- clipboard ----------
+pub fn clipboard_text() -> String {
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return String::new();
+        }
+        let mut out = String::new();
+        if let Ok(handle) = GetClipboardData(CF_UNICODETEXT) {
+            if !handle.0.is_null() {
+                let ptr = GlobalLock(HGLOBAL(handle.0));
+                if !ptr.is_null() {
+                    let mut len = 0usize;
+                    let p = ptr as *const u16;
+                    while len < 65536 && *p.add(len) != 0 {
+                        len += 1;
+                    }
+                    out = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+                    let _ = GlobalUnlock(HGLOBAL(handle.0));
+                }
+            }
+        }
+        let _ = CloseClipboard();
+        out
+    }
+}
+
+pub fn clipboard_set_text(text: &str) {
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        let wide_text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        if let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, wide_text.len() * 2) {
+            let ptr = GlobalLock(mem);
+            if !ptr.is_null() {
+                std::ptr::copy_nonoverlapping(
+                    wide_text.as_ptr(),
+                    ptr as *mut u16,
+                    wide_text.len(),
+                );
+                let _ = GlobalUnlock(mem);
+                // ownership passes to the clipboard on success
+                let _ = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0)));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+// ---------- 1. address-bar context menu: paste-and-go / paste-and-search ----------
+pub fn edit_context_menu(edit: HWND, screen_pt: POINT) {
+    let clip = clipboard_text();
+    let label = logic::paste_menu_label(&clip);
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        if let Some(label) = &label {
+            let w = wide(label);
+            let _ = AppendMenuW(menu, MF_STRING, 1, PCWSTR(w.as_ptr()));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
+        let can_undo = SendMessageW(edit, 0x00C6, None, None).0 != 0; // EM_CANUNDO
+        let (mut sel_start, mut sel_end) = (0i32, 0i32);
+        let _ = SendMessageW(
+            edit,
+            0x00B0, // EM_GETSEL
+            Some(WPARAM(&mut sel_start as *mut i32 as usize)),
+            Some(LPARAM(&mut sel_end as *mut i32 as isize)),
+        );
+        let has_sel = sel_end > sel_start;
+        let has_clip = !clip.trim().is_empty();
+        let items: [(usize, &str, bool); 6] = [
+            (2, "撤销", can_undo),
+            (3, "剪切", has_sel),
+            (4, "复制", has_sel),
+            (5, "粘贴", has_clip),
+            (6, "删除", has_sel),
+            (7, "全选", true),
+        ];
+        for (id, name, enabled) in items {
+            let w = wide(name);
+            let flags = if enabled { MF_STRING } else { MF_STRING | MF_GRAYED };
+            let _ = AppendMenuW(menu, flags, id, PCWSTR(w.as_ptr()));
+        }
+        let main = with_state(|s| s.hwnd).unwrap_or_default();
+        let _ = SetForegroundWindow(main);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            screen_pt.x,
+            screen_pt.y,
+            Some(0),
+            main,
+            None,
+        )
+        .0;
+        let _ = DestroyMenu(menu);
+        match cmd {
+            1 => navigate_active(clip.trim()),
+            2 => { let _ = SendMessageW(edit, WM_UNDO, None, None); }
+            3 => { let _ = SendMessageW(edit, WM_CUT, None, None); }
+            4 => { let _ = SendMessageW(edit, WM_COPY, None, None); }
+            5 => { let _ = SendMessageW(edit, WM_PASTE, None, None); }
+            6 => { let _ = SendMessageW(edit, WM_CLEAR, None, None); }
+            7 => {
+                let _ = SetFocus(Some(edit));
+                let _ = SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---------- shared popup painting helpers ----------
+fn rounded_rect_fill(hdc: Gdi::HDC, rc: &RECT, radius: i32, bg: (u32, u32, u32),
+                     border: Option<(u32, u32, u32)>) {
+    unsafe {
+        let brush = Gdi::CreateSolidBrush(rgb(bg.0, bg.1, bg.2));
+        let old_b = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(brush.0));
+        let pen = match border {
+            Some(c) => Gdi::CreatePen(Gdi::PS_SOLID, tpen(1), rgb(c.0, c.1, c.2)),
+            None => Gdi::HPEN(Gdi::GetStockObject(Gdi::NULL_PEN).0),
+        };
+        let old_p = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(pen.0));
+        let r = trect(rc);
+        let _ = Gdi::RoundRect(hdc, r.left, r.top, r.right, r.bottom,
+                               radius * 2 * ss(), radius * 2 * ss());
+        let _ = Gdi::SelectObject(hdc, old_b);
+        let _ = Gdi::SelectObject(hdc, old_p);
+        let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(brush.0));
+        if border.is_some() {
+            let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(pen.0));
+        }
+    }
+}
+
+fn draw_text(hdc: Gdi::HDC, text: &str, rc: &RECT, px: i32, bold: bool,
+             col: (u32, u32, u32), flags: Gdi::DRAW_TEXT_FORMAT) {
+    let mut buf: Vec<u16> = text.encode_utf16().collect();
+    let font = ui_font(px, bold);
+    unsafe {
+        let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
+        let _ = Gdi::SetBkMode(hdc, Gdi::TRANSPARENT);
+        let _ = Gdi::SetTextColor(hdc, rgb(col.0, col.1, col.2));
+        let mut trc = *rc;
+        let _ = Gdi::DrawTextW(hdc, &mut buf, &mut trc, flags);
+        let _ = Gdi::SelectObject(hdc, old_f);
+        let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
+    }
+}
+
+/// Key / globe / sunglasses glyph for prompt title bars (white on theme).
+fn draw_prompt_icon(hdc: Gdi::HDC, icon: u8, cx: i32, cy: i32) {
+    let white = (0xFF, 0xFF, 0xFF);
+    match icon {
+        1 => {
+            // globe: circle + meridian + equator
+            unsafe {
+                let pen = Gdi::CreatePen(Gdi::PS_SOLID, tpen(2), rgb(255, 255, 255));
+                let old_p = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(pen.0));
+                let old_b = Gdi::SelectObject(hdc, Gdi::GetStockObject(Gdi::NULL_BRUSH));
+                let r = trect(&RECT { left: cx - 8, top: cy - 8, right: cx + 8, bottom: cy + 8 });
+                let _ = Gdi::Ellipse(hdc, r.left, r.top, r.right, r.bottom);
+                let r2 = trect(&RECT { left: cx - 4, top: cy - 8, right: cx + 4, bottom: cy + 8 });
+                let _ = Gdi::Ellipse(hdc, r2.left, r2.top, r2.right, r2.bottom);
+                let _ = Gdi::SelectObject(hdc, old_p);
+                let _ = Gdi::SelectObject(hdc, old_b);
+                let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(pen.0));
+            }
+            polyline(hdc, &[(cx - 8, cy), (cx + 8, cy)], white, 2);
+        }
+        2 => draw_sunglasses(hdc, cx, cy, white),
+        3 => {
+            // </> script glyph
+            polyline(hdc, &[(cx - 4, cy - 6), (cx - 10, cy), (cx - 4, cy + 6)], white, 2);
+            polyline(hdc, &[(cx + 4, cy - 6), (cx + 10, cy), (cx + 4, cy + 6)], white, 2);
+            polyline(hdc, &[(cx + 2, cy - 7), (cx - 2, cy + 7)], white, 2);
+        }
+        _ => {
+            // key: ring + shaft + teeth
+            unsafe {
+                let pen = Gdi::CreatePen(Gdi::PS_SOLID, tpen(2), rgb(255, 255, 255));
+                let old_p = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(pen.0));
+                let old_b = Gdi::SelectObject(hdc, Gdi::GetStockObject(Gdi::NULL_BRUSH));
+                let r = trect(&RECT { left: cx - 9, top: cy - 5, right: cx + 1, bottom: cy + 5 });
+                let _ = Gdi::Ellipse(hdc, r.left, r.top, r.right, r.bottom);
+                let _ = Gdi::SelectObject(hdc, old_p);
+                let _ = Gdi::SelectObject(hdc, old_b);
+                let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(pen.0));
+            }
+            polyline(hdc, &[(cx + 1, cy), (cx + 10, cy)], white, 2);
+            polyline(hdc, &[(cx + 7, cy), (cx + 7, cy + 5)], white, 2);
+            polyline(hdc, &[(cx + 10, cy), (cx + 10, cy + 6)], white, 2);
+        }
+    }
+}
+
+/// Sunglasses glyph (incognito), supersampled by callers.
+pub fn draw_sunglasses(hdc: Gdi::HDC, cx: i32, cy: i32, c: (u32, u32, u32)) {
+    // temples + bridge
+    polyline(hdc, &[(cx - 11, cy - 5), (cx - 8, cy - 3)], c, 2);
+    polyline(hdc, &[(cx + 11, cy - 5), (cx + 8, cy - 3)], c, 2);
+    polyline(hdc, &[(cx - 2, cy - 4), (cx, cy - 5), (cx + 2, cy - 4)], c, 2);
+    // two rounded lenses, filled
+    for dx in [-6, 6] {
+        let rc = RECT { left: cx + dx - 5, top: cy - 4, right: cx + dx + 5, bottom: cy + 5 };
+        rounded_rect_fill(hdc, &rc, 4, c, None);
+    }
+}
+
+// ---------- 2. centered rounded prompt (password save/update, default browser) ----------
+struct PromptSpec {
+    title: String,
+    icon: u8,
+    lines: Vec<String>,
+    buttons: Vec<String>,
+}
+thread_local! {
+    static PROMPT: RefCell<Option<PromptSpec>> = const { RefCell::new(None) };
+    static PROMPT_RESULT: Cell<i32> = const { Cell::new(-2) };
+    static PROMPT_HOVER: Cell<i32> = const { Cell::new(-1) };
+    static PROMPT_WIN: Cell<isize> = const { Cell::new(0) };
+}
+
+fn prompt_size(spec: &PromptSpec) -> (i32, i32) {
+    (440, 52 + spec.lines.len() as i32 * 23 + 66)
+}
+
+fn prompt_btn_rects(w: i32, h: i32, buttons: &[String]) -> Vec<RECT> {
+    let mut rects = Vec::new();
+    let mut right = w - 18;
+    for label in buttons.iter().rev() {
+        let bw = (logic::text_width_est(label, 13) + 38).max(92);
+        rects.push(RECT { left: right - bw, top: h - 50, right, bottom: h - 16 });
+        right -= bw + 10;
+    }
+    rects.reverse();
+    rects
+}
+
+fn prompt_close(result: i32) {
+    PROMPT_RESULT.with(|c| c.set(result));
+    let win = PROMPT_WIN.with(|c| c.get());
+    PROMPT_WIN.with(|c| c.set(0));
+    if win != 0 {
+        unsafe { let _ = DestroyWindow(HWND(win as *mut _)); }
+    }
+}
+
+extern "system" fn prompt_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let mut ps = Gdi::PAINTSTRUCT::default();
+                let hdc = Gdi::BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let spec = PROMPT.with(|p| {
+                    p.try_borrow().ok().and_then(|p| {
+                        p.as_ref().map(|s| (s.title.clone(), s.icon, s.lines.clone(), s.buttons.clone()))
+                    })
+                });
+                if let Some((title, icon, lines, buttons)) = spec {
+                    let hover = PROMPT_HOVER.with(|c| c.get());
+                    let primary = theme_primary();
+                    with_supersample(hdc, &rc, |mem| {
+                        fill(mem, &rc, (0xFF, 0xFF, 0xFF));
+                        rounded_rect_fill(mem, &rc, 16, (0xFF, 0xFF, 0xFF),
+                                          Some((0xD5, 0xDC, 0xE8)));
+                        // theme title bar (rounded top, square bottom overlap)
+                        let bar = RECT { left: 0, top: 0, right: rc.right, bottom: 52 };
+                        rounded_rect_fill(mem, &bar, 16, primary, None);
+                        fill(mem, &RECT { left: 0, top: 36, right: rc.right, bottom: 52 }, primary);
+                        draw_prompt_icon(mem, icon, 30, 26);
+                        // button shapes
+                        for (i, brc) in prompt_btn_rects(rc.right, rc.bottom, &buttons).iter().enumerate() {
+                            if i == 0 {
+                                rounded_rect_fill(mem, brc, 10,
+                                    if hover == 0 { logic::darken(primary, 0.12) } else { primary }, None);
+                            } else {
+                                rounded_rect_fill(mem, brc, 10,
+                                    if hover == i as i32 { theme_hover() } else { (0xFF, 0xFF, 0xFF) },
+                                    Some((0xC9, 0xD4, 0xE0)));
+                            }
+                        }
+                    });
+                    draw_text(hdc, &title,
+                              &RECT { left: 52, top: 0, right: rc.right - 44, bottom: 52 },
+                              15, true, (0xFF, 0xFF, 0xFF),
+                              Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
+                    draw_text(hdc, "×",
+                              &RECT { left: rc.right - 44, top: 0, right: rc.right - 8, bottom: 52 },
+                              18, false, (0xFF, 0xFF, 0xFF),
+                              Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                    for (i, line) in lines.iter().enumerate() {
+                        let y = 66 + i as i32 * 23;
+                        draw_text(hdc, line,
+                                  &RECT { left: 22, top: y, right: rc.right - 22, bottom: y + 23 },
+                                  13, i == 0, COL_TEXT,
+                                  Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
+                    }
+                    for (i, (label, brc)) in buttons.iter()
+                        .zip(prompt_btn_rects(rc.right, rc.bottom, &buttons)).enumerate()
+                    {
+                        draw_text(hdc, label, &brc, 13, i == 0,
+                                  if i == 0 { (0xFF, 0xFF, 0xFF) } else { COL_TEXT },
+                                  Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                    }
+                }
+                let _ = Gdi::EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let buttons = PROMPT.with(|p| {
+                    p.try_borrow().ok().and_then(|p| p.as_ref().map(|s| s.buttons.clone()))
+                }).unwrap_or_default();
+                let hover = prompt_btn_rects(rc.right, rc.bottom, &buttons)
+                    .iter().position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+                    .map(|i| i as i32).unwrap_or(-1);
+                if PROMPT_HOVER.with(|c| c.get()) != hover {
+                    PROMPT_HOVER.with(|c| c.set(hover));
+                    let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                if x >= rc.right - 44 && y < 52 {
+                    prompt_close(-1);
+                    return LRESULT(0);
+                }
+                let buttons = PROMPT.with(|p| {
+                    p.try_borrow().ok().and_then(|p| p.as_ref().map(|s| s.buttons.clone()))
+                }).unwrap_or_default();
+                if let Some(i) = prompt_btn_rects(rc.right, rc.bottom, &buttons)
+                    .iter().position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+                {
+                    prompt_close(i as i32);
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                match wparam.0 {
+                    0x1B => prompt_close(-1), // Esc
+                    0x0D => prompt_close(0),  // Enter = primary button
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                prompt_close(-1);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                if PROMPT_WIN.with(|c| c.get()) == hwnd.0 as isize {
+                    PROMPT_WIN.with(|c| c.set(0));
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+/// Modal centered rounded prompt following the theme color.
+/// Returns the clicked button index, or -1 for ×/Esc/close.
+/// Falls back to a plain MessageBox only if window creation fails,
+/// so a password prompt is never silently lost.
+pub fn show_prompt(title: &str, icon: u8, lines: Vec<String>, buttons: Vec<String>) -> i32 {
+    let main = with_state(|s| s.hwnd).unwrap_or_default();
+    let spec = PromptSpec { title: title.to_string(), icon, lines, buttons };
+    let (w, h) = prompt_size(&spec);
+    PROMPT.with(|p| {
+        if let Ok(mut p) = p.try_borrow_mut() {
+            *p = Some(spec);
+        }
+    });
+    PROMPT_RESULT.with(|c| c.set(-2));
+    PROMPT_HOVER.with(|c| c.set(-1));
+    unsafe {
+        let class_name = wide("MedianPromptWnd");
+        let hinstance = GetModuleHandleW(None).map(|hh| HINSTANCE(hh.0)).unwrap_or_default();
+        let wc = WNDCLASSW {
+            style: WNDCLASS_STYLES(0x0002_0000), // CS_DROPSHADOW
+            lpfnWndProc: Some(prompt_wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: Gdi::CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF)),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        // centered on the main window
+        let mut mrc = RECT::default();
+        let _ = GetWindowRect(main, &mut mrc);
+        let x = (mrc.left + mrc.right) / 2 - w / 2;
+        let y = (mrc.top + mrc.bottom) / 2 - h / 2;
+        let win = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR::null(),
+            WS_POPUP,
+            x, y, w, h,
+            Some(main),
+            None,
+            Some(hinstance),
+            None,
+        );
+        let win = match win {
+            Ok(win) if !win.0.is_null() => win,
+            _ => {
+                log("prompt: window creation failed, MessageBox fallback");
+                PROMPT.with(|p| {
+                    if let Ok(mut p) = p.try_borrow_mut() {
+                        *p = None;
+                    }
+                });
+                return -1;
+            }
+        };
+        let rgn = Gdi::CreateRoundRectRgn(0, 0, w + 1, h + 1, 32, 32);
+        let _ = Gdi::SetWindowRgn(win, Some(rgn), true);
+        PROMPT_WIN.with(|c| c.set(win.0 as isize));
+        let _ = EnableWindow(main, false);
+        let _ = ShowWindow(win, SW_SHOW);
+        let _ = SetForegroundWindow(win);
+        let _ = SetFocus(Some(win));
+        // nested modal loop; STATE is not borrowed here
+        let mut msg = MSG::default();
+        while PROMPT_RESULT.with(|c| c.get()) == -2 {
+            let r = GetMessageW(&mut msg, None, 0, 0).0;
+            if r <= 0 {
+                PROMPT_RESULT.with(|c| c.set(-1));
+                PostQuitMessage(0);
+                break;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let _ = EnableWindow(main, true);
+        let _ = SetForegroundWindow(main);
+        let result = PROMPT_RESULT.with(|c| c.get());
+        PROMPT.with(|p| {
+            if let Ok(mut p) = p.try_borrow_mut() {
+                *p = None;
+            }
+        });
+        result
+    }
+}
+
+// ---------- small list popup (star group picker / site info) ----------
+struct PopupSpec {
+    title: String,
+    lines: Vec<String>,
+    items: Vec<(String, String)>, // (label, action)
+}
+#[derive(Default, Clone)]
+struct PopupCtx {
+    url: String,
+    title: String,
+    host: String,
+}
+thread_local! {
+    static POPUP: RefCell<Option<PopupSpec>> = const { RefCell::new(None) };
+    static POPUP_CTX: RefCell<PopupCtx> = const { RefCell::new(PopupCtx { url: String::new(), title: String::new(), host: String::new() }) };
+    static POPUP_HOVER: Cell<i32> = const { Cell::new(-1) };
+    static POPUP_WIN: Cell<isize> = const { Cell::new(0) };
+}
+
+const POPUP_W: i32 = 308;
+fn popup_height(spec: &PopupSpec) -> i32 {
+    44 + spec.lines.len() as i32 * 21 + spec.items.len() as i32 * 33 + 12
+}
+fn popup_item_y(spec: &PopupSpec, i: usize) -> i32 {
+    44 + spec.lines.len() as i32 * 21 + i as i32 * 33
+}
+
+fn close_list_popup() {
+    let win = POPUP_WIN.with(|c| c.get());
+    POPUP_WIN.with(|c| c.set(0));
+    POPUP_HOVER.with(|c| c.set(-1));
+    if win != 0 {
+        unsafe { let _ = DestroyWindow(HWND(win as *mut _)); }
+    }
+}
+
+extern "system" fn popup_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let mut ps = Gdi::PAINTSTRUCT::default();
+                let hdc = Gdi::BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let spec = POPUP.with(|p| {
+                    p.try_borrow().ok().and_then(|p| {
+                        p.as_ref().map(|s| (s.title.clone(), s.lines.clone(), s.items.clone()))
+                    })
+                });
+                if let Some((title, lines, items)) = spec {
+                    let hover = POPUP_HOVER.with(|c| c.get());
+                    let tmp = PopupSpec { title: title.clone(), lines: lines.clone(), items: items.clone() };
+                    with_supersample(hdc, &rc, |mem| {
+                        fill(mem, &rc, (0xFF, 0xFF, 0xFF));
+                        rounded_rect_fill(mem, &rc, 14, (0xFF, 0xFF, 0xFF),
+                                          Some((0xD5, 0xDC, 0xE8)));
+                        // theme accent strip under the title
+                        fill(mem, &RECT { left: 16, top: 38, right: 52, bottom: 41 }, theme_primary());
+                        for i in 0..items.len() {
+                            if hover == i as i32 {
+                                let y = popup_item_y(&tmp, i);
+                                rounded_rect_fill(mem,
+                                    &RECT { left: 8, top: y + 2, right: rc.right - 8, bottom: y + 31 },
+                                    9, theme_hover(), None);
+                            }
+                        }
+                    });
+                    draw_text(hdc, &title,
+                              &RECT { left: 16, top: 6, right: rc.right - 40, bottom: 38 },
+                              14, true, COL_TEXT,
+                              Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
+                    draw_text(hdc, "×",
+                              &RECT { left: rc.right - 40, top: 4, right: rc.right - 8, bottom: 38 },
+                              16, false, COL_TAB_TEXT,
+                              Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                    for (i, line) in lines.iter().enumerate() {
+                        let y = 44 + i as i32 * 21;
+                        draw_text(hdc, line,
+                                  &RECT { left: 16, top: y, right: rc.right - 16, bottom: y + 21 },
+                                  12, false, COL_TAB_TEXT,
+                                  Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
+                    }
+                    for (i, (label, _)) in items.iter().enumerate() {
+                        let y = popup_item_y(&tmp, i);
+                        draw_text(hdc, label,
+                                  &RECT { left: 18, top: y, right: rc.right - 14, bottom: y + 33 },
+                                  13, false, COL_TEXT,
+                                  Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
+                    }
+                }
+                let _ = Gdi::EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let hover = POPUP.with(|p| {
+                    p.try_borrow().ok().and_then(|p| {
+                        p.as_ref().and_then(|s| {
+                            (0..s.items.len()).find(|&i| {
+                                let top = popup_item_y(s, i);
+                                y >= top && y < top + 33
+                            }).map(|i| i as i32)
+                        })
+                    })
+                }).unwrap_or(-1);
+                if POPUP_HOVER.with(|c| c.get()) != hover {
+                    POPUP_HOVER.with(|c| c.set(hover));
+                    let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                if x >= rc.right - 40 && y < 40 {
+                    close_list_popup();
+                    return LRESULT(0);
+                }
+                let action = POPUP.with(|p| {
+                    p.try_borrow().ok().and_then(|p| {
+                        p.as_ref().and_then(|s| {
+                            (0..s.items.len()).find(|&i| {
+                                let top = popup_item_y(s, i);
+                                y >= top && y < top + 33
+                            }).map(|i| s.items[i].1.clone())
+                        })
+                    })
+                });
+                close_list_popup();
+                if let Some(action) = action {
+                    popup_action(&action);
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                if wparam.0 == 0x1B {
+                    close_list_popup();
+                }
+                LRESULT(0)
+            }
+            WM_ACTIVATE => {
+                if (wparam.0 & 0xffff) == 0 {
+                    close_list_popup();
+                }
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                if POPUP_WIN.with(|c| c.get()) == hwnd.0 as isize {
+                    POPUP_WIN.with(|c| c.set(0));
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+fn show_list_popup(anchor: POINT, spec: PopupSpec) {
+    close_list_popup();
+    let main = with_state(|s| s.hwnd).unwrap_or_default();
+    let h = popup_height(&spec);
+    POPUP.with(|p| {
+        if let Ok(mut p) = p.try_borrow_mut() {
+            *p = Some(spec);
+        }
+    });
+    POPUP_HOVER.with(|c| c.set(-1));
+    unsafe {
+        let class_name = wide("MedianListPopupWnd");
+        let hinstance = GetModuleHandleW(None).map(|hh| HINSTANCE(hh.0)).unwrap_or_default();
+        let wc = WNDCLASSW {
+            style: WNDCLASS_STYLES(0x0002_0000), // CS_DROPSHADOW
+            lpfnWndProc: Some(popup_wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: Gdi::CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF)),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        let screen_w = GetSystemMetrics(SM_CXSCREEN);
+        let screen_h = GetSystemMetrics(SM_CYSCREEN);
+        let x = anchor.x.clamp(2, (screen_w - POPUP_W - 2).max(2));
+        let mut y = anchor.y;
+        if y + h > screen_h {
+            y = (anchor.y - h).max(2);
+        }
+        let win = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR::null(),
+            WS_POPUP,
+            x, y, POPUP_W, h,
+            Some(main),
+            None,
+            Some(hinstance),
+            None,
+        );
+        if let Ok(win) = win {
+            if !win.0.is_null() {
+                let rgn = Gdi::CreateRoundRectRgn(0, 0, POPUP_W + 1, h + 1, 28, 28);
+                let _ = Gdi::SetWindowRgn(win, Some(rgn), true);
+                POPUP_WIN.with(|c| c.set(win.0 as isize));
+                let _ = ShowWindow(win, SW_SHOW);
+                let _ = SetForegroundWindow(win);
+                let _ = SetFocus(Some(win));
+            }
+        }
+    }
+}
+
+// ---------- one-line input prompt (new bookmark group) ----------
+thread_local! {
+    static INPUT_RESULT: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+    static INPUT_EDIT: Cell<isize> = const { Cell::new(0) };
+    static INPUT_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+extern "system" fn input_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let mut ps = Gdi::PAINTSTRUCT::default();
+                let hdc = Gdi::BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let title = INPUT_TITLE.with(|t| {
+                    t.try_borrow().map(|t| t.clone()).unwrap_or_default()
+                });
+                with_supersample(hdc, &rc, |mem| {
+                    fill(mem, &rc, (0xFF, 0xFF, 0xFF));
+                    rounded_rect_fill(mem, &rc, 14, (0xFF, 0xFF, 0xFF),
+                                      Some((0xD5, 0xDC, 0xE8)));
+                    let bar = RECT { left: 0, top: 0, right: rc.right, bottom: 46 };
+                    rounded_rect_fill(mem, &bar, 14, theme_primary(), None);
+                    fill(mem, &RECT { left: 0, top: 32, right: rc.right, bottom: 46 },
+                         theme_primary());
+                });
+                draw_text(hdc, &title,
+                          &RECT { left: 18, top: 0, right: rc.right - 16, bottom: 46 },
+                          14, true, (0xFF, 0xFF, 0xFF),
+                          Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                let _ = Gdi::EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_COMMAND => {
+                let id = wparam.0 & 0xffff;
+                if id == 1 {
+                    let edit = HWND(INPUT_EDIT.with(|c| c.get()) as *mut _);
+                    let mut buf = vec![0u16; 256];
+                    let n = GetWindowTextW(edit, &mut buf);
+                    let text = if n > 0 {
+                        String::from_utf16_lossy(&buf[..n as usize]).trim().to_string()
+                    } else {
+                        String::new()
+                    };
+                    INPUT_RESULT.with(|r| {
+                        if let Ok(mut r) = r.try_borrow_mut() {
+                            *r = Some(if text.is_empty() { None } else { Some(text) });
+                        }
+                    });
+                    let _ = DestroyWindow(hwnd);
+                } else if id == 2 {
+                    INPUT_RESULT.with(|r| {
+                        if let Ok(mut r) = r.try_borrow_mut() {
+                            *r = Some(None);
+                        }
+                    });
+                    let _ = DestroyWindow(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                if wparam.0 == 0x1B {
+                    INPUT_RESULT.with(|r| {
+                        if let Ok(mut r) = r.try_borrow_mut() {
+                            *r = Some(None);
+                        }
+                    });
+                    let _ = DestroyWindow(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                INPUT_RESULT.with(|r| {
+                    if let Ok(mut r) = r.try_borrow_mut() {
+                        *r = Some(None);
+                    }
+                });
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+pub fn show_input_prompt(title: &str, hint: &str) -> Option<String> {
+    let main = with_state(|s| s.hwnd).unwrap_or_default();
+    INPUT_TITLE.with(|t| {
+        if let Ok(mut t) = t.try_borrow_mut() {
+            *t = title.to_string();
+        }
+    });
+    INPUT_RESULT.with(|r| {
+        if let Ok(mut r) = r.try_borrow_mut() {
+            *r = None;
+        }
+    });
+    unsafe {
+        let class_name = wide("MedianInputWnd");
+        let hinstance = GetModuleHandleW(None).map(|hh| HINSTANCE(hh.0)).unwrap_or_default();
+        let wc = WNDCLASSW {
+            style: WNDCLASS_STYLES(0x0002_0000),
+            lpfnWndProc: Some(input_wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: Gdi::CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF)),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        let (w, h) = (380, 168);
+        let mut mrc = RECT::default();
+        let _ = GetWindowRect(main, &mut mrc);
+        let x = (mrc.left + mrc.right) / 2 - w / 2;
+        let y = (mrc.top + mrc.bottom) / 2 - h / 2;
+        let win = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR::null(),
+            WS_POPUP,
+            x, y, w, h,
+            Some(main),
+            None,
+            Some(hinstance),
+            None,
+        );
+        let Ok(win) = win else { return None };
+        if win.0.is_null() {
+            return None;
+        }
+        let rgn = Gdi::CreateRoundRectRgn(0, 0, w + 1, h + 1, 28, 28);
+        let _ = Gdi::SetWindowRgn(win, Some(rgn), true);
+        // edit + buttons as plain children
+        let edit_class = wide("EDIT");
+        let edit = CreateWindowExW(
+            WINDOW_EX_STYLE(0x00000200), // WS_EX_CLIENTEDGE
+            PCWSTR(edit_class.as_ptr()),
+            PCWSTR::null(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            18, 62, w - 36, 30,
+            Some(win),
+            Some(HMENU(3 as *mut _)),
+            Some(hinstance),
+            None,
+        ).unwrap_or_default();
+        let font = ui_font(14, false);
+        let _ = SendMessageW(edit, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+        let cue = wide(hint);
+        let _ = SendMessageW(edit, 0x1501, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
+        INPUT_EDIT.with(|c| c.set(edit.0 as isize));
+        for (id, label, bx) in [(2usize, "取消", w - 196), (1usize, "确定", w - 108)] {
+            let btn_class = wide("BUTTON");
+            let label_w = wide(label);
+            let btn = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(btn_class.as_ptr()),
+                PCWSTR(label_w.as_ptr()),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                bx, h - 52, 80, 34,
+                Some(win),
+                Some(HMENU(id as *mut _)),
+                Some(hinstance),
+                None,
+            ).unwrap_or_default();
+            let _ = SendMessageW(btn, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+        }
+        let _ = EnableWindow(main, false);
+        let _ = ShowWindow(win, SW_SHOW);
+        let _ = SetForegroundWindow(win);
+        let _ = SetFocus(Some(edit));
+        let mut msg = MSG::default();
+        loop {
+            let done = INPUT_RESULT.with(|r| {
+                r.try_borrow().map(|r| r.is_some()).unwrap_or(true)
+            });
+            if done {
+                break;
+            }
+            let r = GetMessageW(&mut msg, None, 0, 0).0;
+            if r <= 0 {
+                PostQuitMessage(0);
+                break;
+            }
+            if msg.message == WM_KEYDOWN && msg.hwnd == edit && msg.wParam.0 == 0x0D {
+                let _ = SendMessageW(win, WM_COMMAND, Some(WPARAM(1)), None);
+                continue;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let _ = EnableWindow(main, true);
+        let _ = SetForegroundWindow(main);
+        INPUT_RESULT.with(|r| {
+            r.try_borrow_mut().ok().and_then(|mut r| r.take()).flatten()
+        })
+    }
+}
+
+// ---------- bookmark add / move / remove ----------
+/// Add a bookmark, or move the existing one for this URL into
+/// `folder` ("" = single on the bar), optionally before `before_url`.
+pub fn add_or_move_bookmark(url: &str, title: &str, folder: &str, before_url: Option<&str>) {
+    if !url.starts_with("http") {
+        return;
+    }
+    let title = if title.trim().is_empty() { url.to_string() } else { title.to_string() };
+    with_state_mut(|s| {
+        let existing = s.store.bookmarks.iter().position(|b| b.url == url)
+            .map(|i| s.store.bookmarks.remove(i));
+        let mut bm = existing.unwrap_or(data::Bookmark {
+            title: title.clone(),
+            url: url.to_string(),
+            added: now_secs(),
+            folder: String::new(),
+        });
+        if !title.is_empty() {
+            bm.title = title.clone();
+        }
+        bm.folder = folder.to_string();
+        if !folder.is_empty() && !s.store.bookmark_groups.iter().any(|g| g == folder) {
+            s.store.bookmark_groups.push(folder.to_string());
+        }
+        let pos = before_url
+            .and_then(|u| s.store.bookmarks.iter().position(|b| b.url == u))
+            .unwrap_or(s.store.bookmarks.len());
+        s.store.bookmarks.insert(pos, bm);
+    });
+    save_store();
+    sync_address_bar();
+    refresh_bookmark_bar();
+    log(&format!("bookmark: {url} -> folder '{folder}'"));
+}
+
+pub fn remove_bookmark(url: &str) {
+    with_state_mut(|s| s.store.bookmarks.retain(|b| b.url != url));
+    save_store();
+    sync_address_bar();
+    refresh_bookmark_bar();
+}
+
+fn current_page() -> Option<(String, String, TabKind)> {
+    let (id, _, _, url, kind) = active_webview()?;
+    let title = with_state(|s| {
+        s.tabs.iter().find(|t| t.id == id)
+            .map(|t| if t.title.is_empty() { url.clone() } else { t.title.clone() })
+            .unwrap_or_default()
+    }).unwrap_or_default();
+    Some((url, title, kind))
+}
+
+fn anchor_below(hwnd: HWND) -> POINT {
+    let mut rc = RECT::default();
+    unsafe { let _ = GetWindowRect(hwnd, &mut rc); }
+    POINT { x: rc.left - 120, y: rc.bottom + 6 }
+}
+
+/// Star button (v1.3.0): pick a group (or create one) when adding;
+/// when already bookmarked, an edit popup (move group / remove).
+pub fn star_clicked() {
+    let Some((url, title, kind)) = current_page() else { return };
+    if kind != TabKind::Web || !url.starts_with("http") {
+        msg_box("当前页不能收藏，先打开一个网页。", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    let (existing_folder, groups) = with_state(|s| {
+        let folder = s.store.bookmarks.iter().find(|b| b.url == url)
+            .map(|b| b.folder.clone());
+        let vals: Vec<String> = s.store.bookmarks.iter().map(|b| b.folder.clone()).collect();
+        (folder, logic::bookmark_folders(&s.store.bookmark_groups, &vals))
+    }).unwrap_or((None, Vec::new()));
+    POPUP_CTX.with(|c| {
+        if let Ok(mut c) = c.try_borrow_mut() {
+            *c = PopupCtx { url: url.clone(), title: title.clone(), host: logic::host_of(&url) };
+        }
+    });
+    let star = with_state(|s| s.star).unwrap_or_default();
+    let short_title: String = title.chars().take(30).collect();
+    let mut items: Vec<(String, String)> = Vec::new();
+    let (popup_title, lines) = if let Some(folder) = &existing_folder {
+        items.push(("移到未分组（书签栏单个）".into(), "bm_add:".into()));
+        for g in &groups {
+            if g != folder {
+                items.push((format!("移到分组「{g}」"), format!("bm_add:{g}")));
+            }
+        }
+        items.push(("＋ 新建分组…".into(), "bm_new_group".into()));
+        items.push(("取消收藏".into(), "bm_remove".into()));
+        ("编辑收藏", vec![
+            short_title,
+            if folder.is_empty() {
+                "现在在：未分组（书签栏单个）".to_string()
+            } else {
+                format!("现在在分组：{folder}")
+            },
+        ])
+    } else {
+        items.push(("未分组（书签栏单个）".into(), "bm_add:".into()));
+        for g in &groups {
+            items.push((format!("收藏到分组「{g}」"), format!("bm_add:{g}")));
+        }
+        items.push(("＋ 新建分组…".into(), "bm_new_group".into()));
+        ("收藏到分组", vec![short_title, logic::host_of(&url)])
+    };
+    show_list_popup(anchor_below(star), PopupSpec {
+        title: popup_title.to_string(),
+        lines,
+        items,
+    });
+}
+
+/// Site-info button click (v1.3.0): domain / connection / permissions.
+pub fn site_info_clicked() {
+    let Some((url, title, kind)) = current_page() else { return };
+    let site_btn = with_state(|s| s.site_btn).unwrap_or_default();
+    if kind != TabKind::Web || !url.starts_with("http") {
+        POPUP_CTX.with(|c| {
+            if let Ok(mut c) = c.try_borrow_mut() {
+                *c = PopupCtx::default();
+            }
+        });
+        show_list_popup(anchor_below(site_btn), PopupSpec {
+            title: "网站信息".into(),
+            lines: vec!["这是浏览器内部页面".into(), "打开网页后可查看域名与连接安全".into()],
+            items: vec![("关闭".into(), "close".into())],
+        });
+        return;
+    }
+    let host = logic::host_of(&url);
+    let https = url.to_ascii_lowercase().starts_with("https://");
+    let (private, adblock_on, site_off, bookmarked, never_pw) = with_state(|s| {
+        (
+            s.private,
+            s.store.settings.adblock,
+            s.store.adblock_off_sites.contains(&host),
+            s.store.bookmarks.iter().any(|b| b.url == url),
+            s.store.pw_never_sites.iter().any(|x| pw_site_matches(x, &host)),
+        )
+    }).unwrap_or((false, true, false, false, false));
+    POPUP_CTX.with(|c| {
+        if let Ok(mut c) = c.try_borrow_mut() {
+            *c = PopupCtx { url: url.clone(), title, host: host.clone() };
+        }
+    });
+    let lines = vec![
+        format!("域名：{host}"),
+        if https {
+            "连接：HTTPS 加密连接".to_string()
+        } else {
+            "连接：HTTP 未加密，请勿输入密码".to_string()
+        },
+        "证书：由系统 WebView2 验证".to_string(),
+        format!("广告过滤：{}", if !adblock_on {
+            "总开关已关"
+        } else if site_off {
+            "此站已停用"
+        } else {
+            "此站过滤中"
+        }),
+        format!("Cookie：{}", if private {
+            "无痕模式，关窗清除"
+        } else {
+            "正常保存"
+        }),
+        format!("密码保存：{}", if never_pw { "此站永不保存" } else { "登录时询问" }),
+    ];
+    let items = vec![
+        (if bookmarked { "取消收藏".into() } else { "收藏此页".into() },
+         if bookmarked { "bm_remove".into() } else { "bm_add:".into() }),
+        (if site_off { "在此站启用广告过滤".into() } else { "在此站停用广告过滤".into() },
+         "site_adblock_toggle".into()),
+        ("重置此站权限".into(), "site_reset".into()),
+        ("复制网址".into(), "site_copy".into()),
+        ("关闭".into(), "close".into()),
+    ];
+    show_list_popup(anchor_below(site_btn), PopupSpec {
+        title: "网站信息".into(),
+        lines,
+        items,
+    });
+}
+
+fn popup_action(action: &str) {
+    let ctx = POPUP_CTX.with(|c| {
+        c.try_borrow().map(|c| c.clone()).unwrap_or_default()
+    });
+    if let Some(folder) = action.strip_prefix("bm_add:") {
+        add_or_move_bookmark(&ctx.url, &ctx.title, folder, None);
+    } else {
+        match action {
+            "bm_new_group" => {
+                if let Some(name) = show_input_prompt("新建收藏分组", "分组名，如：工作") {
+                    add_or_move_bookmark(&ctx.url, &ctx.title, name.trim(), None);
+                }
+            }
+            "bm_remove" => remove_bookmark(&ctx.url),
+            "site_adblock_toggle" => {
+                with_state_mut(|s| {
+                    if s.store.adblock_off_sites.contains(&ctx.host) {
+                        s.store.adblock_off_sites.retain(|h| h != &ctx.host);
+                    } else if !ctx.host.is_empty() {
+                        s.store.adblock_off_sites.push(ctx.host.clone());
+                    }
+                });
+                save_store();
+                log(&format!("site-info: adblock toggled for {}", ctx.host));
+            }
+            "site_reset" => {
+                // reset this site's stored permissions: adblock-off and
+                // never-save-password entries go back to defaults
+                with_state_mut(|s| {
+                    s.store.adblock_off_sites.retain(|h| h != &ctx.host);
+                    s.store.pw_never_sites.retain(|x| !pw_site_matches(x, &ctx.host));
+                });
+                save_store();
+                log(&format!("site-info: permissions reset for {}", ctx.host));
+            }
+            "site_copy" => clipboard_set_text(&ctx.url),
+            _ => {}
+        }
+    }
+}
+
+// ---------- 3. bookmark bar (native row under the toolbar) ----------
+#[derive(Clone)]
+enum BmKind {
+    Folder(String),
+    Single(String, String), // url, title
+    Overflow,
+}
+#[derive(Clone)]
+struct BmItem {
+    rect: RECT,
+    kind: BmKind,
+    label: String,
+    count: usize,
+}
+thread_local! {
+    static BM_ITEMS: RefCell<Vec<BmItem>> = const { RefCell::new(Vec::new()) };
+    static BM_HIDDEN: RefCell<Vec<BmItem>> = const { RefCell::new(Vec::new()) };
+    static BM_HOVER: Cell<i32> = const { Cell::new(-1) };
+    static BM_DROP_HOVER: Cell<i32> = const { Cell::new(-1) };
+}
+
+pub fn refresh_bookmark_bar() {
+    if let Some(bar) = with_state(|s| s.bm_bar) {
+        if !bar.0.is_null() {
+            unsafe { let _ = Gdi::InvalidateRect(Some(bar), None, false); }
+        }
+    }
+}
+
+fn bm_logo_width() -> i32 {
+    if PRIVATE_MODE.with(|c| c.get()) { 168 } else { 146 }
+}
+
+/// Visible chips + overflow-hidden items for the current bar width.
+/// Folder chips first, then single bookmarks, mixed in one row;
+/// whatever does not fit goes behind the » overflow button.
+fn bm_compute(width: i32) -> (Vec<BmItem>, Vec<BmItem>) {
+    let (folders, singles) = with_state(|s| {
+        let vals: Vec<String> = s.store.bookmarks.iter().map(|b| b.folder.clone()).collect();
+        let folders = logic::bookmark_folders(&s.store.bookmark_groups, &vals)
+            .into_iter()
+            .map(|name| {
+                let count = s.store.bookmarks.iter().filter(|b| b.folder == name).count();
+                (name, count)
+            })
+            .collect::<Vec<_>>();
+        let singles = s.store.bookmarks.iter()
+            .filter(|b| b.folder.trim().is_empty())
+            .map(|b| (b.url.clone(), b.title.clone()))
+            .collect::<Vec<_>>();
+        (folders, singles)
+    }).unwrap_or_default();
+    let mut all: Vec<BmItem> = Vec::new();
+    for (name, count) in folders {
+        let w = 52 + logic::text_width_est(&name, 13)
+            + logic::text_width_est(&count.to_string(), 11);
+        all.push(BmItem {
+            rect: RECT { left: 0, top: 3, right: w.min(190), bottom: BOOKMARK_BAR_H - 3 },
+            kind: BmKind::Folder(name.clone()),
+            label: name,
+            count,
+        });
+    }
+    for (url, title) in singles {
+        let shown: String = title.chars().take(14).collect();
+        let w = 42 + logic::text_width_est(&shown, 13);
+        all.push(BmItem {
+            rect: RECT { left: 0, top: 3, right: w.min(180), bottom: BOOKMARK_BAR_H - 3 },
+            kind: BmKind::Single(url, title),
+            label: shown,
+            count: 0,
+        });
+    }
+    let mut visible: Vec<BmItem> = Vec::new();
+    let mut hidden: Vec<BmItem> = Vec::new();
+    let mut x = bm_logo_width() + 4;
+    for (i, mut item) in all.into_iter().enumerate() {
+        let w = item.rect.right;
+        // reserve room for » when more items follow
+        let limit = width - 8;
+        if x + w <= limit || (visible.is_empty() && hidden.is_empty()) {
+            if x + w > limit - 40 {
+                // would crowd out the overflow button: check if it is last
+                // (unknown here) -> keep simple: fit if within limit
+            }
+            item.rect.left = x;
+            item.rect.right = x + w;
+            x += w + 6;
+            visible.push(item);
+            let _ = i;
+        } else {
+            hidden.push(item);
+        }
+    }
+    if !hidden.is_empty() {
+        // make room for » by moving trailing visible chips to hidden
+        while visible.len() > 1 {
+            let last_right = visible.last().map(|it| it.rect.right).unwrap_or(0);
+            if last_right <= width - 48 {
+                break;
+            }
+            let moved = visible.pop().unwrap();
+            hidden.insert(0, moved);
+        }
+        visible.push(BmItem {
+            rect: RECT { left: width - 40, top: 3, right: width - 8, bottom: BOOKMARK_BAR_H - 3 },
+            kind: BmKind::Overflow,
+            label: "»".into(),
+            count: hidden.len(),
+        });
+    }
+    (visible, hidden)
+}
+
+fn bm_item_at(x: i32, y: i32) -> Option<usize> {
+    BM_ITEMS.with(|items| {
+        items.try_borrow().ok().and_then(|items| {
+            items.iter().position(|it| {
+                x >= it.rect.left && x < it.rect.right && y >= it.rect.top && y < it.rect.bottom
+            })
+        })
+    })
+}
+
+extern "system" fn bm_bar_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let mut ps = Gdi::PAINTSTRUCT::default();
+                let hdc = Gdi::BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let (visible, hidden) = bm_compute(rc.right);
+                BM_ITEMS.with(|items| {
+                    if let Ok(mut items) = items.try_borrow_mut() {
+                        *items = visible.clone();
+                    }
+                });
+                BM_HIDDEN.with(|items| {
+                    if let Ok(mut items) = items.try_borrow_mut() {
+                        *items = hidden;
+                    }
+                });
+                let hover = BM_HOVER.with(|c| c.get());
+                let drop_hover = BM_DROP_HOVER.with(|c| c.get());
+                let private = PRIVATE_MODE.with(|c| c.get());
+                let bg = chrome_bg();
+                with_supersample(hdc, &rc, |mem| {
+                    fill(mem, &rc, bg);
+                    fill(mem, &RECT { left: 0, top: rc.bottom - 1, right: rc.right, bottom: rc.bottom },
+                         if private { logic::darken(theme_primary(), 0.55) } else { (0xE2, 0xE7, 0xF0) });
+                    // Median Browser logo mark
+                    let logo = RECT { left: 10, top: 5, right: 30, bottom: 25 };
+                    rounded_rect_fill(mem, &logo, 6, (0x18, 0x1A, 0x1F), None);
+                    polyline(mem, &[(15, 10), (26, 13), (18, 21), (15, 10)], (0xE7, 0xE9, 0xED), 2);
+                    if private {
+                        // incognito badge: dark theme pill + sunglasses
+                        let pill = RECT { left: 96, top: 4, right: 164, bottom: 26 };
+                        rounded_rect_fill(mem, &pill, 11,
+                                          logic::incognito_palette(theme_primary()).3, None);
+                        draw_sunglasses(mem, 112, 15, (0xFF, 0xFF, 0xFF));
+                    }
+                    for (i, item) in visible.iter().enumerate() {
+                        let is_folder = matches!(item.kind, BmKind::Folder(_));
+                        let chip_bg = if drop_hover == i as i32 {
+                            theme_press()
+                        } else if hover == i as i32 {
+                            theme_hover()
+                        } else if is_folder {
+                            if private { logic::incognito_palette(theme_primary()).2 }
+                            else { logic::mix_white(theme_primary(), 0.93) }
+                        } else {
+                            bg
+                        };
+                        rounded_rect_fill(mem, &item.rect, 9, chip_bg,
+                                          if drop_hover == i as i32 {
+                                              Some(theme_primary())
+                                          } else if is_folder {
+                                              Some(if private {
+                                                  logic::darken(theme_primary(), 0.35)
+                                              } else {
+                                                  (0xDB, 0xE1, 0xEC)
+                                              })
+                                          } else {
+                                              None
+                                          });
+                        match &item.kind {
+                            BmKind::Folder(_) => {
+                                // folder outline icon
+                                let (ix, iy) = (item.rect.left + 13, 15);
+                                let c = if private { (0xFF, 0xFF, 0xFF) } else { theme_primary() };
+                                polyline(mem, &[
+                                    (ix - 7, iy + 5), (ix - 7, iy - 4), (ix - 2, iy - 4),
+                                    (ix, iy - 1), (ix + 7, iy - 1), (ix + 7, iy + 5),
+                                    (ix - 7, iy + 5),
+                                ], c, 2);
+                            }
+                            BmKind::Single(_, _) => {
+                                let cx = item.rect.left + 13;
+                                circle_fill(mem, &RECT {
+                                    left: cx - 7, top: 8, right: cx + 7, bottom: 22,
+                                }, theme_primary());
+                            }
+                            BmKind::Overflow => {}
+                        }
+                    }
+                });
+                // text at native resolution
+                let text_col = chrome_text();
+                draw_text(hdc, "Median Browser",
+                          &RECT { left: 36, top: 0, right: 36 + 104, bottom: BOOKMARK_BAR_H },
+                          12, true, text_col,
+                          Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                if private {
+                    draw_text(hdc, "无痕",
+                              &RECT { left: 126, top: 0, right: 162, bottom: BOOKMARK_BAR_H },
+                              12, true, (0xFF, 0xFF, 0xFF),
+                              Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                }
+                for item in &visible {
+                    match &item.kind {
+                        BmKind::Folder(name) => {
+                            draw_text(hdc, name,
+                                      &RECT { left: item.rect.left + 24, top: item.rect.top,
+                                              right: item.rect.right - 22, bottom: item.rect.bottom },
+                                      13, false, text_col,
+                                      Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
+                            draw_text(hdc, &item.count.to_string(),
+                                      &RECT { left: item.rect.right - 22, top: item.rect.top,
+                                              right: item.rect.right - 6, bottom: item.rect.bottom },
+                                      11, false, COL_TAB_TEXT,
+                                      Gdi::DT_RIGHT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                        }
+                        BmKind::Single(_, title) => {
+                            let first = title.chars().next().unwrap_or('站').to_string();
+                            draw_text(hdc, &first,
+                                      &RECT { left: item.rect.left + 6, top: 8,
+                                              right: item.rect.left + 20, bottom: 22 },
+                                      10, true, (0xFF, 0xFF, 0xFF),
+                                      Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                            draw_text(hdc, &item.label,
+                                      &RECT { left: item.rect.left + 24, top: item.rect.top,
+                                              right: item.rect.right - 6, bottom: item.rect.bottom },
+                                      13, false, text_col,
+                                      Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
+                        }
+                        BmKind::Overflow => {
+                            draw_text(hdc, "»", &item.rect, 16, true, text_col,
+                                      Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                        }
+                    }
+                }
+                if visible.is_empty() {
+                    draw_text(hdc, "点 ☆ 收藏网页，或把地址栏左侧图标拖到这里",
+                              &RECT { left: bm_logo_width() + 8, top: 0, right: rc.right - 8, bottom: BOOKMARK_BAR_H },
+                              12, false, COL_TAB_TEXT,
+                              Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
+                }
+                let _ = Gdi::EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let hover = bm_item_at(x, y).map(|i| i as i32).unwrap_or(-1);
+                if BM_HOVER.with(|c| c.get()) != hover {
+                    BM_HOVER.with(|c| c.set(hover));
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut tme);
+                    let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
+            0x02A3 => { // WM_MOUSELEAVE
+                BM_HOVER.with(|c| c.set(-1));
+                let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                if let Some(i) = bm_item_at(x, y) {
+                    let item = BM_ITEMS.with(|items| {
+                        items.try_borrow().ok().and_then(|items| items.get(i).cloned())
+                    });
+                    if let Some(item) = item {
+                        let mut pt = POINT { x, y };
+                        let _ = ClientToScreen(hwnd, &mut pt);
+                        bm_item_clicked(&item, pt);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_RBUTTONUP => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                if let Some(i) = bm_item_at(x, y) {
+                    let item = BM_ITEMS.with(|items| {
+                        items.try_borrow().ok().and_then(|items| items.get(i).cloned())
+                    });
+                    if let Some(item) = item {
+                        let mut pt = POINT { x, y };
+                        let _ = ClientToScreen(hwnd, &mut pt);
+                        bm_item_context(&item, pt);
+                    }
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+pub fn create_bookmark_bar(parent: HWND) -> HWND {
+    unsafe {
+        let class_name = wide("MedianBmBarWnd");
+        let hinstance = GetModuleHandleW(None).map(|h| HINSTANCE(h.0)).unwrap_or_default();
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(bm_bar_wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: Gdi::CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF)),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR::null(),
+            WS_CHILD | WS_VISIBLE,
+            0, TOOLBAR_H, 10, BOOKMARK_BAR_H,
+            Some(parent),
+            None,
+            Some(hinstance),
+            None,
+        )
+        .unwrap_or_default()
+    }
+}
+
+enum MenuAction {
+    Navigate(String),
+    NavigateNew(String),
+    OpenAll(String),
+    DeleteBookmark(String),
+    DeleteGroup(String),
+}
+
+fn track_menu(actions: Vec<(String, MenuAction)>, pt: POINT) {
+    // actions with empty label = separator
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        for (i, (label, _)) in actions.iter().enumerate() {
+            if label.is_empty() {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            } else {
+                let w = wide(label);
+                let _ = AppendMenuW(menu, MF_STRING, i + 1, PCWSTR(w.as_ptr()));
+            }
+        }
+        let main = with_state(|s| s.hwnd).unwrap_or_default();
+        let _ = SetForegroundWindow(main);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            pt.x, pt.y, Some(0), main, None,
+        )
+        .0;
+        let _ = DestroyMenu(menu);
+        if cmd >= 1 {
+            if let Some((_, action)) = actions.into_iter().nth((cmd - 1) as usize) {
+                run_menu_action(action);
+            }
+        }
+    }
+}
+
+fn run_menu_action(action: MenuAction) {
+    match action {
+        MenuAction::Navigate(url) => navigate_active(&url),
+        MenuAction::NavigateNew(url) => {
+            let _ = create_tab(TabTarget::Url(url), true);
+        }
+        MenuAction::OpenAll(folder) => {
+            let urls: Vec<String> = with_state(|s| {
+                s.store.bookmarks.iter()
+                    .filter(|b| b.folder == folder)
+                    .map(|b| b.url.clone())
+                    .collect()
+            }).unwrap_or_default();
+            for url in urls {
+                let _ = create_tab(TabTarget::Url(url), false);
+            }
+            refresh_tab_buttons();
+        }
+        MenuAction::DeleteBookmark(url) => remove_bookmark(&url),
+        MenuAction::DeleteGroup(folder) => {
+            with_state_mut(|s| {
+                s.store.bookmark_groups.retain(|g| g != &folder);
+                for b in s.store.bookmarks.iter_mut() {
+                    if b.folder == folder {
+                        b.folder = String::new();
+                    }
+                }
+            });
+            save_store();
+            refresh_bookmark_bar();
+        }
+    }
+}
+
+fn folder_menu_actions(folder: &str) -> Vec<(String, MenuAction)> {
+    let mut actions: Vec<(String, MenuAction)> = with_state(|s| {
+        s.store.bookmarks.iter()
+            .filter(|b| b.folder == folder)
+            .map(|b| {
+                let label: String = b.title.chars().take(36).collect();
+                (label, MenuAction::Navigate(b.url.clone()))
+            })
+            .collect()
+    }).unwrap_or_default();
+    if actions.is_empty() {
+        actions.push(("（这个分组还是空的）".into(), MenuAction::Navigate(String::new())));
+    }
+    actions.push((String::new(), MenuAction::Navigate(String::new())));
+    actions.push(("打开全部（新标签）".into(), MenuAction::OpenAll(folder.to_string())));
+    actions
+}
+
+fn bm_item_clicked(item: &BmItem, pt: POINT) {
+    match &item.kind {
+        BmKind::Single(url, _) => navigate_active(url),
+        BmKind::Folder(name) => track_menu(folder_menu_actions(name), pt),
+        BmKind::Overflow => {
+            let hidden = BM_HIDDEN.with(|items| {
+                items.try_borrow().map(|items| items.clone()).unwrap_or_default()
+            });
+            // overflow: folders expand inline as a section, singles direct
+            let mut actions: Vec<(String, MenuAction)> = Vec::new();
+            for it in &hidden {
+                match &it.kind {
+                    BmKind::Folder(name) => {
+                        actions.push((format!("📁 {name}（{}）— 打开全部", it.count),
+                                      MenuAction::OpenAll(name.clone())));
+                        for (label, act) in folder_menu_actions(name) {
+                            if !label.is_empty() && !label.starts_with("打开全部") {
+                                actions.push((format!("　{label}"), act));
+                            }
+                        }
+                    }
+                    BmKind::Single(url, title) => {
+                        let label: String = title.chars().take(36).collect();
+                        actions.push((label, MenuAction::Navigate(url.clone())));
+                    }
+                    BmKind::Overflow => {}
+                }
+            }
+            track_menu(actions, pt);
+        }
+    }
+}
+
+fn bm_item_context(item: &BmItem, pt: POINT) {
+    match &item.kind {
+        BmKind::Single(url, _) => track_menu(vec![
+            ("打开".into(), MenuAction::Navigate(url.clone())),
+            ("在新标签打开".into(), MenuAction::NavigateNew(url.clone())),
+            (String::new(), MenuAction::Navigate(String::new())),
+            ("删除书签".into(), MenuAction::DeleteBookmark(url.clone())),
+        ], pt),
+        BmKind::Folder(name) => track_menu(vec![
+            ("打开全部（新标签）".into(), MenuAction::OpenAll(name.clone())),
+            (String::new(), MenuAction::Navigate(String::new())),
+            ("删除此分组（书签移到未分组）".into(), MenuAction::DeleteGroup(name.clone())),
+        ], pt),
+        BmKind::Overflow => bm_item_clicked(item, pt),
+    }
+}
+
+// ---------- drag to bookmark bar (site icon / sidebar tab) ----------
+struct DragInfo {
+    start: POINT,
+    dragging: bool,
+    url: String,
+    title: String,
+}
+thread_local! {
+    static DRAG: RefCell<Option<DragInfo>> = const { RefCell::new(None) };
+}
+
+pub fn drag_begin(url: String, title: String) {
+    let mut pt = POINT::default();
+    unsafe { let _ = GetCursorPos(&mut pt); }
+    DRAG.with(|d| {
+        if let Ok(mut d) = d.try_borrow_mut() {
+            *d = Some(DragInfo { start: pt, dragging: false, url, title });
+        }
+    });
+}
+
+/// Returns true once the drag threshold is passed (caller suppresses
+/// the normal click). Highlights the drop chip under the cursor.
+pub fn drag_move() -> bool {
+    let mut pt = POINT::default();
+    unsafe { let _ = GetCursorPos(&mut pt); }
+    let dragging = DRAG.with(|d| {
+        d.try_borrow_mut().ok().and_then(|mut d| {
+            d.as_mut().map(|info| {
+                if !info.dragging
+                    && ((pt.x - info.start.x).abs() > 6 || (pt.y - info.start.y).abs() > 6)
+                {
+                    info.dragging = true;
+                }
+                info.dragging
+            })
+        }).unwrap_or(false)
+    });
+    if dragging {
+        unsafe {
+            if let Ok(cur) = LoadCursorW(None, IDC_HAND) {
+                let _ = SetCursor(Some(cur));
+            }
+        }
+        bm_set_drop_hover(pt);
+    }
+    dragging
+}
+
+/// Finish a drag: drop on the bookmark bar if released over it.
+/// Returns true if this was a real drag (suppress the click).
+pub fn drag_end() -> bool {
+    let info = DRAG.with(|d| {
+        d.try_borrow_mut().ok().and_then(|mut d| d.take())
+    });
+    bm_clear_drop_hover();
+    let Some(info) = info else { return false };
+    if !info.dragging {
+        return false;
+    }
+    let mut pt = POINT::default();
+    unsafe { let _ = GetCursorPos(&mut pt); }
+    bm_drop_bookmark(&info.url, &info.title, pt);
+    true
+}
+
+pub fn drag_cancel() {
+    DRAG.with(|d| {
+        if let Ok(mut d) = d.try_borrow_mut() {
+            *d = None;
+        }
+    });
+    bm_clear_drop_hover();
+}
+
+fn bm_bar_client_pt(screen_pt: POINT) -> Option<(HWND, i32, i32)> {
+    let bar = with_state(|s| s.bm_bar)?;
+    if bar.0.is_null() {
+        return None;
+    }
+    let mut rc = RECT::default();
+    unsafe { let _ = GetWindowRect(bar, &mut rc); }
+    if screen_pt.x < rc.left || screen_pt.x >= rc.right
+        || screen_pt.y < rc.top || screen_pt.y >= rc.bottom
+    {
+        return None;
+    }
+    Some((bar, screen_pt.x - rc.left, screen_pt.y - rc.top))
+}
+
+fn bm_set_drop_hover(screen_pt: POINT) {
+    let hover = bm_bar_client_pt(screen_pt)
+        .and_then(|(_, x, y)| bm_item_at(x, y))
+        .map(|i| i as i32)
+        .unwrap_or(-1);
+    if BM_DROP_HOVER.with(|c| c.get()) != hover {
+        BM_DROP_HOVER.with(|c| c.set(hover));
+        refresh_bookmark_bar();
+    }
+}
+
+fn bm_clear_drop_hover() {
+    if BM_DROP_HOVER.with(|c| c.get()) != -1 {
+        BM_DROP_HOVER.with(|c| c.set(-1));
+        refresh_bookmark_bar();
+    }
+}
+
+/// Drop a dragged page onto the bar: folder chip -> into that group,
+/// single chip -> insert before it as a single, empty bar area ->
+/// append as a single bookmark. False when released outside the bar.
+pub fn bm_drop_bookmark(url: &str, title: &str, screen_pt: POINT) -> bool {
+    let Some((_, x, y)) = bm_bar_client_pt(screen_pt) else { return false };
+    let item = bm_item_at(x, y).and_then(|i| {
+        BM_ITEMS.with(|items| {
+            items.try_borrow().ok().and_then(|items| items.get(i).cloned())
+        })
+    });
+    match item.map(|it| it.kind) {
+        Some(BmKind::Folder(name)) => add_or_move_bookmark(url, title, &name, None),
+        Some(BmKind::Single(before, _)) => {
+            if before != url {
+                add_or_move_bookmark(url, title, "", Some(&before));
+            }
+        }
+        _ => add_or_move_bookmark(url, title, "", None),
+    }
+    true
+}
+
+// ---------- 4. incognito window ----------
+pub fn open_new_window(private: bool) {
+    if private && with_state(|s| s.private).unwrap_or(false) {
+        msg_box("已经在🕶 无痕窗口里了。无痕窗口不保存历史与 Cookie，关窗即清除。",
+                MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cmd = std::process::Command::new(exe);
+        if private {
+            cmd.arg("--private");
+        }
+        match cmd.spawn() {
+            Ok(_) => log(if private { "incognito window spawned" } else { "new window spawned" }),
+            Err(e) => {
+                msg_box(&format!("{}窗口启动失败：{e}", if private { "无痕" } else { "新" }),
+                        MB_OK | MB_ICONERROR);
+            }
+        }
+    }
+}
+
+// ---------- 6. mouse gestures ----------
+/// Injected at document creation. Right-drag beyond the threshold
+/// draws a trail + action label and posts the gesture to the host;
+/// a short right-click is untouched, so the page context menu
+/// (and WebView2's own menu) still opens normally.
+pub fn gesture_script(enabled: bool, theme_hex: &str) -> String {
+    let js = r##"(function(){
+if(window.__mbGestureInjected)return;window.__mbGestureInjected=true;
+window.__mbGesturesOn=__ENABLED__;
+var COLOR='__COLOR__',SEG=24;
+var down=null,points=[],dirs=[],anchor=null,gestured=false,canvas=null,label=null,suppressUntil=0;
+var NAMES={back:'← 后退',forward:'→ 前进',top:'↑ 回到顶部',refresh:'↓ 刷新',close_tab:'L 关闭标签'};
+function actionOf(d){
+  var k=d.join('');
+  if(k==='L')return 'back';if(k==='R')return 'forward';
+  if(k==='U')return 'top';if(k==='D')return 'refresh';
+  if(k==='DR'||k==='DL')return 'close_tab';
+  return null;}
+function ensureCanvas(){
+  if(canvas)return;
+  canvas=document.createElement('canvas');
+  canvas.style.cssText='position:fixed;inset:0;z-index:2147483646;pointer-events:none';
+  canvas.width=window.innerWidth;canvas.height=window.innerHeight;
+  (document.body||document.documentElement).appendChild(canvas);
+  label=document.createElement('div');
+  label.style.cssText='position:fixed;left:50%;bottom:44px;transform:translateX(-50%);z-index:2147483647;'
+    +'background:rgba(20,26,38,.88);color:#fff;border-radius:99px;padding:7px 18px;'
+    +'font:14px "Microsoft YaHei UI",sans-serif;pointer-events:none;display:none';
+  (document.body||document.documentElement).appendChild(label);}
+function draw(){
+  if(!canvas)return;
+  var ctx=canvas.getContext('2d');
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  if(points.length<2)return;
+  ctx.strokeStyle=COLOR;ctx.lineWidth=3;ctx.lineJoin='round';ctx.lineCap='round';
+  ctx.beginPath();ctx.moveTo(points[0][0],points[0][1]);
+  for(var i=1;i<points.length;i++)ctx.lineTo(points[i][0],points[i][1]);
+  ctx.stroke();}
+function cleanup(){
+  if(canvas){canvas.remove();canvas=null;}
+  if(label){label.remove();label=null;}
+  down=null;points=[];dirs=[];anchor=null;gestured=false;}
+document.addEventListener('mousedown',function(e){
+  if(e.button!==2||!window.__mbGesturesOn)return;
+  down=[e.clientX,e.clientY];anchor=[e.clientX,e.clientY];
+  points=[[e.clientX,e.clientY]];dirs=[];gestured=false;
+},true);
+document.addEventListener('mousemove',function(e){
+  if(!down||!window.__mbGesturesOn)return;
+  points.push([e.clientX,e.clientY]);
+  var dx=e.clientX-anchor[0],dy=e.clientY-anchor[1];
+  if(Math.abs(dx)>=SEG||Math.abs(dy)>=SEG){
+    var d=Math.abs(dx)>=Math.abs(dy)?(dx>0?'R':'L'):(dy>0?'D':'U');
+    if(dirs[dirs.length-1]!==d)dirs.push(d);
+    anchor=[e.clientX,e.clientY];
+    gestured=true;
+  }
+  if(gestured){
+    ensureCanvas();draw();
+    var act=actionOf(dirs);
+    if(label){label.textContent=act?NAMES[act]:'手势…';label.style.display='block';}
+  }
+},true);
+document.addEventListener('mouseup',function(e){
+  if(e.button!==2||!down)return;
+  var was=gestured,act=actionOf(dirs);
+  cleanup();
+  if(was&&act){
+    suppressUntil=Date.now()+600;
+    try{window.chrome.webview.postMessage(JSON.stringify({action:'gesture',dir:act}));}catch(err){}
+  }else if(was){
+    suppressUntil=Date.now()+600;
+  }
+},true);
+document.addEventListener('contextmenu',function(e){
+  if(Date.now()<suppressUntil){e.preventDefault();e.stopPropagation();}
+},true);
+})();"##;
+    js.replace("__ENABLED__", if enabled { "true" } else { "false" })
+        .replace("__COLOR__", theme_hex)
+}
+
+pub fn handle_gesture(tab_id: u64, dir: &str) {
+    if !with_state(|s| s.store.settings.mouse_gestures).unwrap_or(false) {
+        return;
+    }
+    log(&format!("gesture: {dir} tab {tab_id}"));
+    match dir {
+        "back" => {
+            if let Some(wv) = tab_webview(tab_id) {
+                unsafe { let _ = wv.GoBack(); }
+            }
+        }
+        "forward" => {
+            if let Some(wv) = tab_webview(tab_id) {
+                unsafe { let _ = wv.GoForward(); }
+            }
+        }
+        "refresh" => {
+            if let Some(wv) = tab_webview(tab_id) {
+                unsafe { let _ = wv.Reload(); }
+            }
+        }
+        "top" => {
+            if let Some(wv) = tab_webview(tab_id) {
+                let js = wide("window.scrollTo({top:0,behavior:'smooth'});");
+                unsafe {
+                    let _ = wv.ExecuteScript(
+                        PCWSTR(js.as_ptr()),
+                        None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
+                    );
+                }
+            }
+        }
+        "close_tab" => {
+            let idx = with_state(|s| {
+                s.tabs.iter().position(|t| t.id == tab_id && !t.split_pane)
+            }).flatten();
+            if let Some(idx) = idx {
+                close_tab(idx);
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------- 7. default browser ----------
+fn reg_set_string(path: &str, name: Option<&str>, value: &str) -> bool {
+    unsafe {
+        let path_w = wide(path);
+        let mut key = HKEY::default();
+        let err = RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(path_w.as_ptr()), &mut key);
+        if err.is_err() {
+            return false;
+        }
+        let name_w = name.map(wide);
+        let data: Vec<u8> = value.encode_utf16().chain(std::iter::once(0))
+            .flat_map(|u| u.to_le_bytes()).collect();
+        let err = RegSetValueExW(
+            key,
+            name_w.as_ref().map(|w| PCWSTR(w.as_ptr())).unwrap_or(PCWSTR::null()),
+            None,
+            REG_SZ,
+            Some(&data),
+        );
+        let _ = RegCloseKey(key);
+        err.is_ok()
+    }
+}
+
+fn reg_get_string(path: &str, name: &str) -> Option<String> {
+    unsafe {
+        let path_w = wide(path);
+        let mut key = HKEY::default();
+        let err = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(path_w.as_ptr()),
+            None,
+            KEY_READ,
+            &mut key,
+        );
+        if err.is_err() {
+            return None;
+        }
+        let name_w = wide(name);
+        let mut buf = vec![0u8; 1024];
+        let mut len = buf.len() as u32;
+        let err = RegQueryValueExW(
+            key,
+            PCWSTR(name_w.as_ptr()),
+            None,
+            None,
+            Some(buf.as_mut_ptr()),
+            Some(&mut len),
+        );
+        let _ = RegCloseKey(key);
+        if err.is_err() || len < 2 {
+            return None;
+        }
+        let units: Vec<u16> = buf[..len as usize]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|u| *u != 0)
+            .collect();
+        Some(String::from_utf16_lossy(&units))
+    }
+}
+
+/// Register Median Browser as a default-browser candidate (HKCU only,
+/// no admin): ProgId + StartMenuInternet capabilities, so it shows up
+/// in the system default-apps list for the user to pick. Refreshed on
+/// every normal launch so a moved exe path stays correct.
+pub fn register_browser_candidate() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe = exe.to_string_lossy().to_string();
+    let open_cmd = format!("\"{exe}\" \"%1\"");
+    let icon = format!("\"{exe}\",0");
+    let mut ok = true;
+    ok &= reg_set_string(r"Software\Classes\MedianBrowserHTML", None, "Median Browser 网页");
+    ok &= reg_set_string(r"Software\Classes\MedianBrowserHTML\DefaultIcon", None, &icon);
+    ok &= reg_set_string(r"Software\Classes\MedianBrowserHTML\shell\open\command", None, &open_cmd);
+    ok &= reg_set_string(r"Software\Clients\StartMenuInternet\MedianBrowser", None, "Median Browser");
+    ok &= reg_set_string(r"Software\Clients\StartMenuInternet\MedianBrowser\DefaultIcon", None, &icon);
+    ok &= reg_set_string(
+        r"Software\Clients\StartMenuInternet\MedianBrowser\shell\open\command",
+        None,
+        &format!("\"{exe}\""),
+    );
+    let caps = r"Software\Clients\StartMenuInternet\MedianBrowser\Capabilities";
+    ok &= reg_set_string(caps, Some("ApplicationName"), "Median Browser");
+    ok &= reg_set_string(caps, Some("ApplicationDescription"),
+                         "轻量浏览器：左侧竖排标签、分屏、广告过滤、用户脚本");
+    ok &= reg_set_string(caps, Some("ApplicationIcon"), &icon);
+    ok &= reg_set_string(&format!(r"{caps}\URLAssociations"), Some("http"), "MedianBrowserHTML");
+    ok &= reg_set_string(&format!(r"{caps}\URLAssociations"), Some("https"), "MedianBrowserHTML");
+    ok &= reg_set_string(&format!(r"{caps}\FileAssociations"), Some(".htm"), "MedianBrowserHTML");
+    ok &= reg_set_string(&format!(r"{caps}\FileAssociations"), Some(".html"), "MedianBrowserHTML");
+    ok &= reg_set_string(r"Software\RegisteredApplications", Some("MedianBrowser"), caps);
+    log(&format!("default-browser: candidate registered ok={ok}"));
+}
+
+/// True when the http (or https) UserChoice ProgId is ours.
+pub fn is_default_browser() -> bool {
+    for scheme in ["http", "https"] {
+        let path = format!(
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\{scheme}\UserChoice"
+        );
+        if let Some(prog_id) = reg_get_string(&path, "ProgId") {
+            if logic::is_our_prog_id(&prog_id) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Open the system default-apps settings so the user confirms the
+/// switch themselves (Windows does not allow silent changes).
+pub fn open_default_browser_settings() {
+    let verb = wide("open");
+    for uri in [
+        "ms-settings:defaultapps?registeredAppUser=Median%20Browser",
+        "ms-settings:defaultapps",
+    ] {
+        let uri_w = wide(uri);
+        let r = unsafe {
+            ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(uri_w.as_ptr()),
+                          PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+        };
+        if r.0 as isize > 32 {
+            log(&format!("default-browser: opened {uri}"));
+            return;
+        }
+    }
+    // Win10 fallback: classic Default Programs control panel page
+    let exe = wide("control.exe");
+    let args = wide("/name Microsoft.DefaultPrograms /page pageDefaultProgram");
+    unsafe {
+        let _ = ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(exe.as_ptr()),
+                              PCWSTR(args.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+    log("default-browser: opened classic default programs page");
+}
+
+/// First-run prompt (once): offer to set Median Browser as default,
+/// with a "never ask" choice. Both flags persist in settings.
+pub fn maybe_prompt_default_browser() {
+    let (private, shown, never) = with_state(|s| {
+        (
+            s.private,
+            s.store.settings.default_prompt_shown,
+            s.store.settings.default_prompt_never,
+        )
+    }).unwrap_or((true, true, true));
+    if private || shown || never || is_default_browser() {
+        return;
+    }
+    let choice = show_prompt(
+        "设为默认浏览器",
+        1,
+        vec![
+            "把 Median Browser 设为默认浏览器吗？".to_string(),
+            "之后点其他软件里的链接，会用 Median Browser 打开。".to_string(),
+            "点「去设置」会打开系统默认应用设置，由你确认。".to_string(),
+        ],
+        vec!["去设置".into(), "以后再说".into(), "不再提示".into()],
+    );
+    with_state_mut(|s| {
+        s.store.settings.default_prompt_shown = true;
+        if choice == 2 {
+            s.store.settings.default_prompt_never = true;
+        }
+    });
+    save_store();
+    if choice == 0 {
+        open_default_browser_settings();
+    }
+    log(&format!("default-browser: first-run prompt choice={choice}"));
+}
+
+// ---------- 8. one-click userscript install (.user.js intercept) ----------
+thread_local! {
+    /// URLs the user chose to download normally after a failed
+    /// validation/fetch: let the next navigation/download through.
+    static US_BYPASS: RefCell<Vec<(String, Instant)>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn userscript_should_intercept(url: &str) -> bool {
+    if !logic::is_userscript_url(url) {
+        return false;
+    }
+    // consume a one-time bypass for this exact URL
+    let bypassed = US_BYPASS.with(|c| {
+        c.try_borrow_mut().ok().map(|mut c| {
+            c.retain(|(_, at)| at.elapsed() < Duration::from_secs(120));
+            if let Some(pos) = c.iter().position(|(u, _)| u == url) {
+                c.remove(pos);
+                true
+            } else {
+                false
+            }
+        }).unwrap_or(false)
+    });
+    !bypassed
+}
+
+/// A .user.js link was clicked / download started: fetch the content
+/// first and validate it before deciding install vs normal download.
+/// Plain .js is never intercepted (see is_userscript_url).
+pub fn intercept_userscript(tab_id: u64, url: &str) {
+    log(&format!("userscript: intercepting {url}"));
+    let url_owned = url.to_string();
+    spawn_net("userscript_fetch", tab_id, url.to_string(), move || {
+        let headers = vec![("Accept".to_string(), "*/*".to_string())];
+        let r = net::http_request("GET", &url_owned, &headers, &[])?;
+        if r.status >= 400 {
+            return Err(format!("服务器返回 {}", r.status));
+        }
+        if r.body.len() > 5 * 1024 * 1024 {
+            return Err("脚本文件超过 5MB，不像正常用户脚本".into());
+        }
+        Ok(String::from_utf8_lossy(&r.body).to_string())
+    });
+}
+
+pub fn on_userscript_fetched(tab_id: u64, url: &str, ok: bool, msg: &str, body: &str) {
+    let host = logic::host_of(url);
+    if !ok {
+        let choice = show_prompt(
+            "用户脚本下载失败",
+            3,
+            vec![
+                format!("来源：{host}"),
+                format!("失败原因：{msg}"),
+                "没有安装任何脚本。".to_string(),
+            ],
+            vec!["按普通下载重试".into(), "取消".into()],
+        );
+        if choice == 0 {
+            US_BYPASS.with(|c| {
+                if let Ok(mut c) = c.try_borrow_mut() {
+                    c.push((url.to_string(), Instant::now()));
+                }
+            });
+            navigate_tab(tab_id, url);
+        }
+        return;
+    }
+    let meta = match logic::parse_userscript_meta(body) {
+        Ok(meta) => meta,
+        Err(reason) => {
+            // not a valid userscript: say so clearly, never install;
+            // offer to keep it as a normal downloaded file instead
+            let choice = show_prompt(
+                "不是有效的用户脚本",
+                3,
+                vec![
+                    format!("来源：{host}"),
+                    format!("校验不通过：{reason}"),
+                    "没有安装。可以按普通文件下载保存。".to_string(),
+                ],
+                vec!["按普通文件下载".into(), "取消".into()],
+            );
+            if choice == 0 {
+                save_as_normal_download(url, body);
+            }
+            return;
+        }
+    };
+    let existing_version = with_state(|s| {
+        s.store.scripts.iter().find(|x| x.name == meta.name)
+            .map(|x| x.version.clone())
+    }).flatten();
+    let match_line = if meta.matches.len() <= 2 {
+        format!("匹配站点：{}", meta.matches.join("、"))
+    } else {
+        format!("匹配站点：{}、{} 等 {} 条",
+                meta.matches[0], meta.matches[1], meta.matches.len())
+    };
+    let grant_line = if meta.grants.is_empty()
+        || meta.grants.iter().all(|g| g == "none")
+    {
+        "权限：无特殊权限".to_string()
+    } else {
+        format!("权限：{}", meta.grants.join("、"))
+    };
+    let mut lines = vec![
+        format!("脚本：{}", meta.name),
+        format!("版本：{}　作者：{}",
+                if meta.version.is_empty() { "未标注" } else { &meta.version },
+                if meta.author.is_empty() { "未标注" } else { &meta.author }),
+        match_line,
+        grant_line,
+        format!("来源：{host}"),
+    ];
+    if let Some(old) = &existing_version {
+        lines.push(format!(
+            "已安装同名脚本（版本 {}），安装将更新覆盖，脚本数据保留。",
+            if old.is_empty() { "未标注" } else { old }
+        ));
+    }
+    lines.push("只安装可信来源的脚本，安装后新开标签页生效。".to_string());
+    let choice = show_prompt(
+        if existing_version.is_some() { "更新用户脚本" } else { "安装用户脚本" },
+        3,
+        lines,
+        vec![
+            if existing_version.is_some() { "更新覆盖".into() } else { "安装".into() },
+            "取消".into(),
+        ],
+    );
+    if choice == 0 {
+        install_script_code(body);
+        open_panel("scripts");
+        log(&format!("userscript: installed {} from {url}", meta.name));
+    } else {
+        log(&format!("userscript: install cancelled for {}", meta.name));
+    }
+}
+
+/// Keep a rejected .user.js as a normal file in the download folder.
+fn save_as_normal_download(url: &str, body: &str) {
+    let name = url.split(['?', '#']).next().unwrap_or(url)
+        .rsplit('/').next().unwrap_or("script.user.js");
+    let name = if name.is_empty() { "script.user.js" } else { name };
+    let dest = unique_path(&download_dir(), name);
+    match std::fs::write(&dest, body) {
+        Ok(()) => {
+            with_state_mut(|s| {
+                let id = s.store.next_download_id;
+                s.store.next_download_id += 1;
+                s.store.downloads.push(data::DownloadRec {
+                    id,
+                    url: url.to_string(),
+                    path: dest.to_string_lossy().to_string(),
+                    total: body.len() as i64,
+                    received: body.len() as i64,
+                    state: "已完成".into(),
+                    time: now_secs(),
+                    speed: 0,
+                    multithread: false,
+                });
+            });
+            save_store();
+            set_msg(&format!("已按普通文件下载到 {}", dest.display()), false);
+            open_panel("downloads");
+        }
+        Err(e) => {
+            msg_box(&format!("保存文件失败：{e}"), MB_OK | MB_ICONERROR);
+        }
+    }
+}

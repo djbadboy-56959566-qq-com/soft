@@ -131,6 +131,15 @@ pub struct Settings {
     /// (default on).
     #[serde(default = "default_true")]
     pub perf_clear_cache_on_exit: bool,
+    /// Mouse gestures on web pages (v1.3.0, default on).
+    #[serde(default = "default_true")]
+    pub mouse_gestures: bool,
+    /// Default-browser first-run prompt already shown (v1.3.0).
+    #[serde(default)]
+    pub default_prompt_shown: bool,
+    /// User chose "never ask" for the default-browser prompt (v1.3.0).
+    #[serde(default)]
+    pub default_prompt_never: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -153,6 +162,9 @@ impl Default for Settings {
             perf_preheat: true,
             perf_lazy_images: true,
             perf_clear_cache_on_exit: true,
+            mouse_gestures: true,
+            default_prompt_shown: false,
+            default_prompt_never: false,
         }
     }
 }
@@ -381,7 +393,14 @@ pub fn copy_dir_missing(src: &std::path::Path, dst: &std::path::Path) -> (usize,
 /// the user deletes it manually; from then on only the system dir is used).
 pub fn data_dir(private: bool) -> (PathBuf, Option<String>) {
     if private {
-        let dir = std::env::temp_dir().join(format!("MedianBrowserPrivate-{}", std::process::id()));
+        // Unique per launch (pid + timestamp) so a crashed earlier
+        // incognito profile is never reused; deleted on window close.
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir()
+            .join(format!("MedianBrowserPrivate-{}-{stamp}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         return (dir, None);
     }

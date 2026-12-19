@@ -1542,6 +1542,273 @@ pub fn parse_content_range(v: &str) -> Option<(i64, i64, i64)> {
 }
 
 
+
+// ---------- v1.3.0: paste-and-go, incognito palette, gestures ----------
+
+/// Does clipboard text look like a URL / bare domain (vs plain text
+/// that should be searched)? Single token, scheme or host-like.
+pub fn clipboard_is_url(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.contains(char::is_whitespace) {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return host_of(s).contains('.') || host_of(s) == "localhost";
+    }
+    if s.contains("://") {
+        return false; // other schemes: treat as search text, never launch
+    }
+    let host_part = s.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host_part.split(':').next().unwrap_or("");
+    if host == "localhost" {
+        return true;
+    }
+    // IPv4 literal, optionally with port/path.
+    let octets: Vec<&str> = host.split('.').collect();
+    if octets.len() == 4
+        && octets.iter().all(|o| !o.is_empty() && o.len() <= 3
+            && o.chars().all(|c| c.is_ascii_digit())
+            && o.parse::<u32>().map(|v| v <= 255).unwrap_or(false))
+    {
+        return true;
+    }
+    host.contains('.')
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && host.rsplit('.').next()
+            .map(|t| t.len() >= 2 && t.chars().all(|c| c.is_ascii_alphabetic()))
+            .unwrap_or(false)
+}
+
+/// Address-bar context-menu first item for clipboard content:
+/// "粘贴并转到 <网址>" for URLs, "粘贴并搜索 <文字>" for plain text,
+/// None when the clipboard is empty/blank (item hidden).
+pub fn paste_menu_label(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let one_line: String = s.chars().map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c }).collect();
+    let shown: String = if one_line.chars().count() > 40 {
+        one_line.chars().take(40).collect::<String>() + "…"
+    } else {
+        one_line
+    };
+    if clipboard_is_url(s) {
+        Some(format!("粘贴并转到 {shown}"))
+    } else {
+        Some(format!("粘贴并搜索 {shown}"))
+    }
+}
+
+/// Mix a color toward black by `t` (0 = color, 1 = black).
+pub fn darken(c: (u32, u32, u32), t: f64) -> (u32, u32, u32) {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: u32| ((x as f64) * (1.0 - t)).round() as u32;
+    (m(c.0), m(c.1), m(c.2))
+}
+
+/// Incognito (dark) palette derived from the theme primary color:
+/// (window bg, sidebar strip, hover, press, accent-on-dark).
+/// The dark window still follows the user's theme color (v1.3.0).
+pub fn incognito_palette(primary: (u32, u32, u32))
+    -> ((u32, u32, u32), (u32, u32, u32), (u32, u32, u32), (u32, u32, u32), (u32, u32, u32))
+{
+    (
+        darken(primary, 0.86),          // bg: near-black tint of theme
+        darken(primary, 0.78),          // strip: slightly lighter
+        darken(primary, 0.62),          // hover
+        darken(primary, 0.48),          // press
+        mix_white(primary, 0.35),       // accent readable on dark
+    )
+}
+
+/// Mouse-gesture recognition from a right-drag point trail.
+/// Segments are dominant-axis runs of at least 24px; consecutive
+/// same-direction segments merge. Returns the action name:
+/// left=back, right=forward, up=top, down=refresh,
+/// down+right / down+left (L shape)=close_tab. Short trails
+/// (a plain right-click) return None so the context menu still opens.
+pub fn gesture_action(points: &[(i32, i32)]) -> Option<&'static str> {
+    const SEG: i32 = 24;
+    if points.len() < 2 {
+        return None;
+    }
+    let mut dirs: Vec<char> = Vec::new();
+    let (mut ax, mut ay) = points[0];
+    for &(x, y) in &points[1..] {
+        let (dx, dy) = (x - ax, y - ay);
+        if dx.abs() < SEG && dy.abs() < SEG {
+            continue;
+        }
+        let d = if dx.abs() >= dy.abs() {
+            if dx > 0 { 'R' } else { 'L' }
+        } else if dy > 0 {
+            'D'
+        } else {
+            'U'
+        };
+        if dirs.last() != Some(&d) {
+            dirs.push(d);
+        }
+        ax = x;
+        ay = y;
+        if dirs.len() > 3 {
+            break;
+        }
+    }
+    match dirs.as_slice() {
+        ['L'] => Some("back"),
+        ['R'] => Some("forward"),
+        ['U'] => Some("top"),
+        ['D'] => Some("refresh"),
+        ['D', 'R'] | ['D', 'L'] => Some("close_tab"),
+        _ => None,
+    }
+}
+
+/// Bookmark-bar folder chips: user-created groups first (in their
+/// saved order), then any other folder found on bookmarks, deduped,
+/// blanks dropped. Order is stable for the bar layout.
+pub fn bookmark_folders(groups: &[String], bookmark_folder_values: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in groups.iter().chain(bookmark_folder_values.iter()) {
+        let name = name.trim();
+        if !name.is_empty() && !out.iter().any(|x| x == name) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+/// Rough text width estimate for bookmark-bar chip layout without a
+/// device context: CJK/fullwidth ~1em, ASCII ~0.55em at `px` font.
+pub fn text_width_est(s: &str, px: i32) -> i32 {
+    let mut w = 0f64;
+    for c in s.chars() {
+        w += if (c as u32) >= 0x2E80 {
+            px as f64
+        } else if c == ' ' {
+            px as f64 * 0.32
+        } else {
+            px as f64 * 0.55
+        };
+    }
+    w.ceil() as i32
+}
+
+/// Is this UserChoice ProgId ours? We register "MedianBrowserHTML".
+pub fn is_our_prog_id(prog_id: &str) -> bool {
+    prog_id.trim().eq_ignore_ascii_case("MedianBrowserHTML")
+        || prog_id.to_ascii_lowercase().contains("medianbrowser")
+}
+
+
+// ---------- v1.3.0: one-click userscript install ----------
+/// True when the URL path ends in .user.js (query/fragment ignored).
+/// Plain .js URLs are NOT intercepted.
+pub fn is_userscript_url(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    path.to_ascii_lowercase().ends_with(".user.js")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UserscriptMeta {
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub description: String,
+    pub matches: Vec<String>,
+    pub grants: Vec<String>,
+}
+
+/// Validate + parse a userscript header. A real userscript must have
+/// a ==UserScript== ... ==/UserScript== block near the top with a
+/// non-empty @name and at least one @match/@include. Anything else
+/// is rejected with a human-readable reason (never installed).
+pub fn parse_userscript_meta(code: &str) -> Result<UserscriptMeta, String> {
+    let mut in_block = false;
+    let mut saw_block = false;
+    let mut closed = false;
+    let mut name = String::new();
+    let mut name_localized = String::new();
+    let mut meta = UserscriptMeta {
+        name: String::new(),
+        version: String::new(),
+        author: String::new(),
+        description: String::new(),
+        matches: Vec::new(),
+        grants: Vec::new(),
+    };
+    for (i, line) in code.lines().enumerate() {
+        if i > 200 && !in_block {
+            break;
+        }
+        let l = line.trim().trim_start_matches('/').trim();
+        if l.contains("==UserScript==") && !l.contains("==/UserScript==") {
+            in_block = true;
+            saw_block = true;
+            continue;
+        }
+        if l.contains("==/UserScript==") {
+            closed = true;
+            break;
+        }
+        if !in_block {
+            continue;
+        }
+        let Some(rest) = l.strip_prefix('@') else { continue };
+        let (key, value) = match rest.split_once(char::is_whitespace) {
+            Some((k, v)) => (k.trim(), v.trim()),
+            None => (rest.trim(), ""),
+        };
+        match key {
+            "name" => {
+                if name.is_empty() {
+                    name = value.to_string();
+                }
+            }
+            k if k.starts_with("name:") => {
+                if name_localized.is_empty() {
+                    name_localized = value.to_string();
+                }
+            }
+            "version" => meta.version = value.to_string(),
+            "author" => meta.author = value.to_string(),
+            "description" => {
+                if meta.description.is_empty() {
+                    meta.description = value.to_string();
+                }
+            }
+            "match" | "include" => {
+                if !value.is_empty() {
+                    meta.matches.push(value.to_string());
+                }
+            }
+            "grant" => {
+                if !value.is_empty() {
+                    meta.grants.push(value.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    if !saw_block {
+        return Err("没有 ==UserScript== 脚本头，不是用户脚本".into());
+    }
+    if !closed {
+        return Err("脚本头没有 ==/UserScript== 结尾，元数据不完整".into());
+    }
+    meta.name = if !name.is_empty() { name } else { name_localized };
+    if meta.name.trim().is_empty() {
+        return Err("脚本头缺少 @name（脚本名）".into());
+    }
+    if meta.matches.is_empty() {
+        return Err("脚本头缺少 @match（匹配站点），不知道该在哪些网站运行".into());
+    }
+    Ok(meta)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1970,5 +2237,98 @@ mod tests {
         assert!(sidebar_is_icon(64));
         assert!(!sidebar_is_icon(65));
         assert!(!sidebar_is_icon(170));
+    }
+
+    #[test]
+    fn paste_menu_label_url_vs_search() {
+        assert_eq!(paste_menu_label("https://example.com/a").unwrap(),
+                   "粘贴并转到 https://example.com/a");
+        assert_eq!(paste_menu_label("www.baidu.com").unwrap(),
+                   "粘贴并转到 www.baidu.com");
+        assert_eq!(paste_menu_label("192.168.2.80:8080/x").unwrap(),
+                   "粘贴并转到 192.168.2.80:8080/x");
+        assert_eq!(paste_menu_label("今天天气怎么样").unwrap(),
+                   "粘贴并搜索 今天天气怎么样");
+        assert_eq!(paste_menu_label("hello world").unwrap(),
+                   "粘贴并搜索 hello world");
+        assert!(paste_menu_label("").is_none());
+        assert!(paste_menu_label("  \n ").is_none());
+        // long clipboard text is truncated with an ellipsis
+        let long = "词".repeat(60);
+        let label = paste_menu_label(&long).unwrap();
+        assert!(label.ends_with('…') && label.chars().count() < 60);
+        assert!(!clipboard_is_url("ftp://example.com"));
+        assert!(clipboard_is_url("localhost:3000"));
+    }
+
+    #[test]
+    fn gesture_recognition() {
+        // plain right-click jitter: no gesture, menu still opens
+        assert_eq!(gesture_action(&[(100, 100), (104, 102), (98, 101)]), None);
+        assert_eq!(gesture_action(&[(200, 100), (150, 104), (100, 98)]), Some("back"));
+        assert_eq!(gesture_action(&[(100, 100), (160, 96), (220, 102)]), Some("forward"));
+        assert_eq!(gesture_action(&[(100, 300), (104, 220), (98, 140)]), Some("top"));
+        assert_eq!(gesture_action(&[(100, 100), (96, 180), (104, 260)]), Some("refresh"));
+        // L shape: down then right (or left) closes the tab
+        assert_eq!(gesture_action(&[(100, 100), (102, 190), (200, 196)]), Some("close_tab"));
+        assert_eq!(gesture_action(&[(300, 100), (298, 190), (200, 196)]), Some("close_tab"));
+        assert_eq!(gesture_action(&[]), None);
+    }
+
+    #[test]
+    fn incognito_palette_follows_theme() {
+        let (bg, strip, hover, press, accent) = incognito_palette((0x2f, 0x7d, 0xe1));
+        // dark but still blue-tinted, ordered dark -> light
+        assert!(bg.2 > bg.0 && strip.2 > bg.2 && hover.2 > strip.2 && press.2 > hover.2);
+        assert!(bg.0 < 40 && bg.1 < 60 && bg.2 < 90);
+        assert!(accent.2 > 0xe1 - 40);
+        assert_eq!(darken((100, 150, 200), 0.0), (100, 150, 200));
+        assert_eq!(darken((100, 150, 200), 1.0), (0, 0, 0));
+    }
+
+    #[test]
+    fn bookmark_bar_folders_and_prog_id() {
+        let groups = vec!["工作".to_string(), "AI".to_string(), " ".to_string()];
+        let vals = vec!["AI".to_string(), "购物".to_string(), "".to_string(), "工作".to_string()];
+        assert_eq!(bookmark_folders(&groups, &vals),
+                   vec!["工作".to_string(), "AI".to_string(), "购物".to_string()]);
+        assert!(is_our_prog_id("MedianBrowserHTML"));
+        assert!(is_our_prog_id("medianbrowserhtml"));
+        assert!(!is_our_prog_id("MSEdgeHTM"));
+        assert!(!is_our_prog_id(""));
+        assert!(text_width_est("书签栏", 13) > text_width_est("abc", 13));
+    }
+
+    #[test]
+    fn userscript_url_detection() {
+        assert!(is_userscript_url("https://scriptcat.org/scripts/code/123/LinkSwift.user.js"));
+        assert!(is_userscript_url("https://example.com/a/b.USER.JS?x=1"));
+        assert!(!is_userscript_url("https://example.com/app.js"));
+        assert!(!is_userscript_url("https://example.com/user.js"));
+        assert!(!is_userscript_url("https://example.com/page.html"));
+    }
+
+    #[test]
+    fn userscript_meta_validation() {
+        let good = "// ==UserScript==\n// @name LinkSwift\n// @version 1.2.3\n\
+                    // @author dj\n// @match *://*.example.com/*\n\
+                    // @grant GM_getValue\n// @grant GM_setValue\n\
+                    // ==/UserScript==\nconsole.log(1);";
+        let meta = parse_userscript_meta(good).unwrap();
+        assert_eq!(meta.name, "LinkSwift");
+        assert_eq!(meta.version, "1.2.3");
+        assert_eq!(meta.author, "dj");
+        assert_eq!(meta.matches.len(), 1);
+        assert_eq!(meta.grants, vec!["GM_getValue".to_string(), "GM_setValue".to_string()]);
+        // plain JS: no header -> rejected
+        assert!(parse_userscript_meta("console.log(1);").is_err());
+        // header without @name / without @match -> rejected
+        assert!(parse_userscript_meta(
+            "// ==UserScript==\n// @match *://*/*\n// ==/UserScript==\n").is_err());
+        assert!(parse_userscript_meta(
+            "// ==UserScript==\n// @name X\n// ==/UserScript==\n").is_err());
+        // unclosed header -> rejected
+        assert!(parse_userscript_meta(
+            "// ==UserScript==\n// @name X\n// @match *://*/*\n").is_err());
     }
 }

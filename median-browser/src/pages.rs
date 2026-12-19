@@ -68,18 +68,10 @@ fn shell(title: &str, body: &str, msg: &str, is_err: bool) -> String {
         format!("<div class=\"msg{}\">{}</div>", if is_err { " err" } else { "" }, esc(msg))
     };
     format!(
+        // v1.3.0: no text nav bar on internal pages any more; the
+        // native bookmark bar sits above every page and all panel
+        // entries live in the main menu (nothing was removed).
         "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{}</title><style>{vars}{CSS}</style></head><body>\
-         <div class=\"nav\"><b><svg viewBox=\"0 0 108 108\" width=\"18\" height=\"18\" style=\"vertical-align:-4px\"><rect width=\"108\" height=\"108\" rx=\"26\" fill=\"#181A1F\"/><path d=\"M31 28 84 43 41 81Z\" fill=\"none\" stroke=\"#E7E9ED\" stroke-width=\"6.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"m31 28 31.5 34\" fill=\"none\" stroke=\"#7D8590\" stroke-width=\"5.5\" stroke-linecap=\"round\"/></svg> Median Browser</b>\
-         <a data-act=\"open_panel\" data-kind=\"home\">主页</a>\
-         <a data-act=\"open_panel\" data-kind=\"bookmarks\">书签</a>\
-         <a data-act=\"open_panel\" data-kind=\"history\">历史</a>\
-         <a data-act=\"open_panel\" data-kind=\"downloads\">下载中心</a>\
-         <a data-act=\"open_panel\" data-kind=\"adblock\">广告过滤</a>\
-         <a data-act=\"open_panel\" data-kind=\"scripts\">用户脚本</a>\
-         <a data-act=\"open_panel\" data-kind=\"passwords\">密码库</a>\
-         <a data-act=\"open_panel\" data-kind=\"onetab\">OneTab</a>\
-         <a data-act=\"open_panel\" data-kind=\"settings\">设置同步</a>\
-         <a data-act=\"open_panel\" data-kind=\"about\">关于</a></div>\
          <div class=\"wrap\">{msg_html}{body}</div><script>{JS}</script></body></html>",
         esc(title), vars = theme_css_vars()
     )
@@ -107,7 +99,7 @@ pub fn home(store: &Store, private: bool, msg: &str) -> String {
         .collect();
     let body = format!(
         "<div class=\"logo\"><svg viewBox=\"0 0 108 108\" width=\"62\" height=\"62\" style=\"vertical-align:0\"><rect width=\"108\" height=\"108\" rx=\"26\" fill=\"#181A1F\"/><path d=\"M31 28 84 43 41 81Z\" fill=\"none\" stroke=\"#E7E9ED\" stroke-width=\"6.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"m31 28 31.5 34\" fill=\"none\" stroke=\"#7D8590\" stroke-width=\"5.5\" stroke-linecap=\"round\"/></svg></div><div style=\"text-align:center;font-weight:700;font-size:19px\">Median Browser{}</div>\
-         <div style=\"text-align:center\" class=\"mut\">无限进步 · 无限优化 · 无限极速</div>\
+         <div style=\"text-align:center\" class=\"mut\">{}</div>\
          <div class=\"search\"><input id=\"q\" data-field=\"q\" placeholder=\"搜索或输入网址\" autofocus>\
          <select data-field=\"engine\">{}</select></div>\
          <div class=\"grid\">{sites}<div class=\"site add\" id=\"add-card\"><b>＋</b>添加</div></div>\
@@ -120,7 +112,12 @@ pub fn home(store: &Store, private: bool, msg: &str) -> String {
          <script>document.getElementById('q').addEventListener('keydown',function(e){{if(e.key==='Enter')\
          post('home_search',{{q:this.value,engine:document.querySelector('[data-field=engine]').value}});}});\
          document.getElementById('add-card').addEventListener('click',function(){{var i=document.querySelector('[data-field=sc_name]');i.scrollIntoView({{behavior:'smooth',block:'center'}});i.focus();}});</script>",
-        if private { "（隐私窗口）" } else { "" },
+        if private { "（🕶 无痕窗口）" } else { "" },
+        if private {
+            "🕶 无痕模式：不保存历史与 Cookie，关闭窗口即清除"
+        } else {
+            "无限进步 · 无限优化 · 无限极速"
+        },
         engine_options(&store.settings.engine),
         if store.settings.adblock { "开" } else { "关" },
         store.scripts.iter().filter(|s| s.enabled).count(),
@@ -381,7 +378,7 @@ pub fn scripts(store: &Store, msg: &str, is_err: bool) -> String {
             esc(&s.name), esc(&s.matches.join("\n")), esc(&s.code))).collect()
     };
     shell("用户脚本", &format!(
-        "<h2>用户脚本</h2><div class=\"mut\">支持常用 GM API：GM_getValue / GM_setValue / GM_deleteValue / GM_xmlhttpRequest / GM_registerMenuCommand / GM_addStyle / GM_log。脚本在页面打开时按 @match 注入；新增或修改后，新开标签页生效。只安装可信来源的脚本。</div>\
+        "<h2>用户脚本</h2><div class=\"mut\">支持常用 GM API：GM_getValue / GM_setValue / GM_deleteValue / GM_xmlhttpRequest / GM_registerMenuCommand / GM_addStyle / GM_log。脚本在页面打开时按 @match 注入；新增或修改后，新开标签页生效。网页里点 .user.js 安装链接（如 ScriptCat 的安装按钮）会自动弹出安装确认，不用粘贴地址。只安装可信来源的脚本。</div>\
          {rows}\
          <div class=\"card\"><b>安装脚本（粘贴代码）</b>\
          <textarea data-field=\"new_code\" rows=\"8\" placeholder=\"// ==UserScript==&#10;// @name 我的脚本&#10;// @match *://*.example.com/*&#10;// ==/UserScript==\"></textarea>\
@@ -497,7 +494,7 @@ fn cloud_backup_section(store: &Store, cloud: &CloudBackups) -> String {
     out
 }
 
-fn theme_card(store: &Store) -> String {
+fn theme_card(store: &Store, is_default_browser: bool) -> String {
     let cur = store.settings.theme_color.to_lowercase();
     let presets: [(&str, &str); 8] = [
         ("#2f7de1", "蓝"), ("#22c55e", "绿"), ("#0d9488", "青"), ("#f97316", "橙"),
@@ -506,8 +503,29 @@ fn theme_card(store: &Store) -> String {
     let dots: String = presets.iter().map(|(c, name)| format!(
         "<button type=\"button\" class=\"dot{sel}\" data-act=\"theme_set\" data-color=\"{c}\"          title=\"{name}\" aria-label=\"主题色{name}\" style=\"background:{c}\"></button>",
         sel = if cur == *c { " sel" } else { "" })).collect();
+    // Default-browser switch sits right of the theme dots (v1.3.0).
+    // Clicking opens the system default-apps settings for the user
+    // to confirm; the switch itself only reflects registry state.
+    let (sw_bg, sw_knob, sw_label) = if is_default_browser {
+        ("var(--color-primary)", "right:3px", "已是默认浏览器")
+    } else {
+        ("#c9d4e0", "left:3px", "未设为默认，点开去设置")
+    };
     format!(
-        "<div class=\"card\"><b>🎨 主题色 Theme Color</b>         <div class=\"mut\">点哪个全软件主色跟着变（按钮、链接、选中、进度、工具栏和侧栏），强调色跟随，保存后重启保留。</div>         <div class=\"flex\" style=\"margin-top:12px\">{dots}</div>         <div class=\"flex\" style=\"margin-top:12px\"><span class=\"mut\">自定义</span>         <input type=\"color\" data-field=\"theme_custom\" value=\"{cur}\" style=\"width:52px;height:34px;padding:2px\">         <button data-act=\"theme_custom_apply\">应用自定义色</button>         <button data-act=\"theme_set\" data-color=\"#2f7de1\">恢复默认蓝色</button></div></div>")
+        "<div class=\"card\"><b>🎨 主题色 Theme Color</b>\
+         <div class=\"mut\">点哪个全软件主色跟着变（按钮、链接、选中、进度、工具栏和侧栏），强调色跟随，保存后重启保留。🕶 无痕窗口是深色版主题色，同样跟随这里的颜色。</div>\
+         <div class=\"flex\" style=\"margin-top:12px;justify-content:space-between\">\
+         <span class=\"flex\">{dots}</span>\
+         <button type=\"button\" data-act=\"default_browser_open\" title=\"打开系统默认应用设置\" \
+         style=\"display:flex;align-items:center;gap:9px;border:none;background:transparent;padding:2px 0;font-size:13px\">\
+         <span>默认浏览器</span>\
+         <span style=\"position:relative;display:inline-block;width:46px;height:26px;border-radius:99px;background:{sw_bg};flex:none\">\
+         <span style=\"position:absolute;top:3px;{sw_knob};width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25)\"></span></span>\
+         <span class=\"mut\">{sw_label}</span></button></div>\
+         <div class=\"flex\" style=\"margin-top:12px\"><span class=\"mut\">自定义</span>\
+         <input type=\"color\" data-field=\"theme_custom\" value=\"{cur}\" style=\"width:52px;height:34px;padding:2px\">\
+         <button data-act=\"theme_custom_apply\">应用自定义色</button>\
+         <button data-act=\"theme_set\" data-color=\"#2f7de1\">恢复默认蓝色</button></div></div>")
 }
 
 fn translate_card(store: &Store) -> String {
@@ -604,7 +622,7 @@ pub fn settings(store: &Store, data_path: &str, mem_text: &str, cloud: &CloudBac
          <label>启动时打开（home=主页，或填网址）</label><input data-field=\"homepage\" value=\"{}\" style=\"width:100%\">\
          <label>恢复上次标签</label><select data-field=\"restore_tabs\"><option value=\"no\"{}>否</option><option value=\"yes\"{}>是</option></select>\
          <div style=\"margin-top:12px\"><button class=\"primary\" data-act=\"settings_save\">保存设置</button></div>\
-         <div class=\"mut\" style=\"margin-top:8px\">数据文件夹（系统目录，exe 旁边不产生文件）：{}</div></div>{theme_card}{translate_card}{memory_card}{perf_card}\
+         <div class=\"mut\" style=\"margin-top:8px\">数据文件夹（系统目录，exe 旁边不产生文件）：{}</div></div>{translate_card}{memory_card}{perf_card}\
          <div class=\"card\"><div class=\"row\" id=\"wd-head\" style=\"cursor:pointer;border:none\" title=\"点击展开/收缩\">\
          <span><b>坚果云 WebDAV 同步</b> <span class=\"mut\">{wd_summary}</span></span>\
          <span id=\"wd-arrow\">展开 ▾</span></div>\
@@ -648,7 +666,6 @@ pub fn settings(store: &Store, data_path: &str, mem_text: &str, cloud: &CloudBac
         dl_ask_off = if st.download_ask { "" } else { " selected" },
         dl_mt_on = if st.download_multithread { " selected" } else { "" },
         dl_mt_off = if st.download_multithread { "" } else { " selected" },
-        theme_card = theme_card(store),
         translate_card = translate_card(store),
         perf_card = perf_card(store, mem_text)), msg, is_err)
 }
@@ -706,6 +723,8 @@ pub fn onetab(store: &Store, tz_offset_minutes: i32, msg: &str, is_err: bool) ->
 /// "downloading"; while busy the page auto-refreshes to show progress.
 #[allow(clippy::too_many_arguments)]
 pub fn about(
+    store: &Store,
+    is_default_browser: bool,
     version: &str,
     new_version: &str,
     busy: &str,
@@ -752,11 +771,12 @@ pub fn about(
             "<div class=\"logo\"><svg viewBox=\"0 0 108 108\" width=\"62\" height=\"62\"><rect width=\"108\" height=\"108\" rx=\"26\" fill=\"#181A1F\"/><path d=\"M31 28 84 43 41 81Z\" fill=\"none\" stroke=\"#E7E9ED\" stroke-width=\"6.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"m31 28 31.5 34\" fill=\"none\" stroke=\"#7D8590\" stroke-width=\"5.5\" stroke-linecap=\"round\"/></svg></div>\
              <div style=\"text-align:center;font-weight:700;font-size:19px\">Median Browser</div>\
              <div style=\"text-align:center\" class=\"mut\">版本 v{} · Windows 版（非官方）</div>\
-             <div class=\"card\"><b>在线更新</b><div style=\"margin-top:8px\">{update_area}</div></div>\
+             <div class=\"card\"><b>在线更新</b><div style=\"margin-top:8px\">{update_area}</div></div>{theme_card}\
              <div class=\"card\"><b>关于本程序</b>\
-             <div class=\"mut\" style=\"margin-top:6px\">原生 Win32 + 系统 WebView2，单 exe 无伴随 DLL。功能：左侧竖排标签、分屏、多标签、主页常用站、书签/历史、下载中心、广告过滤（订阅+元素隐藏）、用户脚本（GM API）、本地密码库、隐私窗口、阅读模式、离线保存、页内查找、网页翻译、Via 书签导入、坚果云 WebDAV 同步、后台标签挂起与 OneTab 内存优化。名字与功能对齐开源项目 bi-box/Median（GPL-3.0），本程序为本地构建，不是官方版；已嵌入官方图标。数据存在系统目录 %LOCALAPPDATA%\\MedianBrowser，exe 旁边不产生文件；旧版 exe 旁边的 MedianBrowser.data 首次运行会自动复制迁移过去，旧文件夹可手动删除。</div></div>\
+             <div class=\"mut\" style=\"margin-top:6px\">原生 Win32 + 系统 WebView2，单 exe 无伴随 DLL。功能：左侧竖排标签、分屏、多标签、主页常用站、书签/历史、下载中心、广告过滤（订阅+元素隐藏）、用户脚本（GM API）、本地密码库、🕶 无痕窗口（Ctrl+Shift+N）、阅读模式、离线保存、页内查找、网页翻译、书签栏（文件夹+单个书签混排、拖拽收藏）、鼠标手势、用户脚本一键安装、默认浏览器设置、Via 书签导入、坚果云 WebDAV 同步、后台标签挂起与 OneTab 内存优化。名字与功能对齐开源项目 bi-box/Median（GPL-3.0），本程序为本地构建，不是官方版；已嵌入官方图标。数据存在系统目录 %LOCALAPPDATA%\\MedianBrowser，exe 旁边不产生文件；旧版 exe 旁边的 MedianBrowser.data 首次运行会自动复制迁移过去，旧文件夹可手动删除。</div></div>\
              <div class=\"card\" style=\"padding:11px 13px\"><div style=\"border:1px solid #f2d5a0;background:#fff8ea;border-radius:10px;padding:10px 13px;color:#7a5a12;text-align:center\">声明：仅供个人学习使用，禁止商用。</div></div>{refresh}",
             esc(version),
+            theme_card = theme_card(store, is_default_browser),
         ),
         msg,
         is_err,
@@ -777,4 +797,53 @@ pub fn reading(title: &str, text: &str, url: &str) -> String {
          <body><div class=\"wrap\"><h1>{}</h1><div class=\"mut\">{}</div>{}</div></body></html>",
         esc(title), esc(title), esc(url), paras
     )
+}
+
+/// 快捷键与手势 internal page (v1.3.0). Every shortcut listed here is
+/// really implemented (accelerator handler + native message loop).
+pub fn shortcuts(store: &Store, msg: &str, is_err: bool) -> String {
+    let keys: [(&str, &str); 13] = [
+        ("Ctrl + T", "新建标签页"),
+        ("Ctrl + W", "关闭当前标签页"),
+        ("Ctrl + N", "新建窗口"),
+        ("Ctrl + Shift + N", "🕶 无痕窗口"),
+        ("Ctrl + L", "选中地址栏（输入网址或搜索）"),
+        ("Ctrl + F", "页内查找"),
+        ("Ctrl + D", "收藏此页（选分组）"),
+        ("Ctrl + R", "刷新当前页"),
+        ("Ctrl + Tab / Ctrl + Shift + Tab", "切换到下一个 / 上一个标签"),
+        ("Ctrl + + / Ctrl + −", "放大 / 缩小页面"),
+        ("Ctrl + 0", "缩放恢复 100%"),
+        ("Alt + T", "网页翻译（整页）"),
+        ("地址栏回车", "打开网址或搜索"),
+    ];
+    let key_rows: String = keys
+        .iter()
+        .map(|(k, what)| format!(
+            "<div class=\"row\"><span><b style=\"font-family:Consolas,monospace\">{}</b></span><span>{}</span></div>",
+            esc(k), esc(what)))
+        .collect();
+    let gestures_on = store.settings.mouse_gestures;
+    let gesture_rows: String = [
+        ("← 左划", "后退"),
+        ("→ 右划", "前进"),
+        ("↑ 上划", "回到页面顶部"),
+        ("↓ 下划", "刷新"),
+        ("↓ → L 形（先下后右）", "关闭当前标签页"),
+    ]
+    .iter()
+    .map(|(g, what)| format!(
+        "<div class=\"row\"><span><b>{}</b></span><span>{}</span></div>",
+        esc(g), esc(what)))
+    .collect();
+    shell("快捷键与手势", &format!(
+        "<h2>⌨ 快捷键与手势</h2>\
+         <div class=\"card\"><b>键盘快捷键</b>{key_rows}</div>\
+         <div class=\"card\"><div class=\"row\" style=\"border:none\">\
+         <span><b>鼠标手势</b><div class=\"mut\">在网页区按住右键拖动，松开执行；拖动时显示轨迹线和动作名。\
+         拖动距离很短时松开仍是普通右键菜单，不影响网页右键。开关对新打开的标签立即生效，已打开页面同步更新。</div></span>\
+         <button data-act=\"gesture_toggle\" class=\"{}\">{}</button></div>{gesture_rows}</div>",
+        if gestures_on { "primary" } else { "" },
+        if gestures_on { "开（点关闭）" } else { "关（点开启）" },
+    ), msg, is_err)
 }
