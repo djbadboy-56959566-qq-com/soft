@@ -14,6 +14,6 @@ src/main.cpp:5:9: warning: '_WIN32_WINNT' macro redefined [-Wmacro-redefined]
     4 | #define _WIN32_WINNT 0x0a00
       |         ^
 1 warning generated.
-0784ee3dd8a853adca22e33b3751adcc1754349ec55433a29e0738c155ee493b  DjNotepad-v1.5.16-A.exe
-9e60ca8497112084a4e7de80f0637d6504bea75e845acfe5c52fe81488d36155  DjNotepad-v1.5.16-B.exe
-deleting old release dj-notepad-v1.5.15
+d1fa4d879cc4022cfcfe7518e4c663692d38c0356b544437c88357340fd1adb9  DjNotepad-v1.5.17-A.exe
+e5ad7ce96a00563c01cb2e25acd1b7254f4c9cff5348ff74732bb6f3881d4a45  DjNotepad-v1.5.17-B.exe
+deleting old release dj-notepad-v1.5.16
