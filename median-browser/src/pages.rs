@@ -1,0 +1,446 @@
+//! Internal pages (home + feature panels) rendered by WebView2 itself.
+//! Buttons post JSON to the host via window.chrome.webview.postMessage;
+//! the host performs the action and re-renders the page with fresh data.
+use crate::data::{now_secs, Store, VaultEntry};
+use crate::logic::{html_escape as esc, host_of, onetab_group_label};
+
+const CSS: &str = "\
+*{box-sizing:border-box}body{font-family:'Microsoft YaHei',sans-serif;margin:0;color:#222;background:#f5f7fa}\
+a{color:#1677d2;text-decoration:none;cursor:pointer}button{cursor:pointer;border:1px solid #c9d4e0;background:#fff;border-radius:7px;padding:5px 12px;font-size:13px}\
+button:hover{background:#eaf2fb}button.primary{background:#1677d2;color:#fff;border-color:#1677d2}\
+input,select,textarea{border:1px solid #c9d4e0;border-radius:7px;padding:6px 9px;font-size:13px;font-family:inherit}\
+textarea{width:100%}h2{font-size:17px;margin:4px 0 12px}.wrap{max-width:860px;margin:0 auto;padding:18px 16px 40px}\
+.nav{display:flex;gap:14px;flex-wrap:wrap;padding:10px 16px;background:#fff;border-bottom:1px solid #dde5ee;font-size:13px}\
+.card{background:#fff;border:1px solid #dde5ee;border-radius:10px;padding:14px;margin:12px 0}\
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 2px;border-bottom:1px solid #eef2f7}\
+.row:last-child{border-bottom:none}.mut{color:#7a8794;font-size:12px}.msg{background:#e8f4e8;border:1px solid #b7dcb7;border-radius:8px;padding:9px 12px;margin:10px 0;font-size:13px}\
+.err{background:#fdecec;border-color:#f3b8b8}.bar{height:8px;background:#e6edf5;border-radius:99px;overflow:hidden;min-width:140px}\
+.bar i{display:block;height:100%;background:#1677d2}.logo{width:62px;height:62px;margin:26px auto 8px}.logo svg{display:block}\
+.search{display:flex;align-items:center;max-width:560px;margin:18px auto;background:#fff;border:1px solid #d7dfe9;border-radius:99px;padding:4px 8px 4px 20px;box-shadow:0 2px 10px rgba(20,40,80,.06)}.search input{flex:1;border:none;outline:none;background:transparent;padding:9px 4px;font-size:15px;min-width:0}.search select{border:none;outline:none;background:transparent;color:#5b6a7a;font-size:13px;cursor:pointer;padding:6px 2px}\
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;max-width:560px;margin:18px auto}\
+.site{background:#fff;border:1px solid #dde5ee;border-radius:11px;padding:14px 4px;text-align:center;cursor:pointer;position:relative;font-size:13px}\
+.site b{display:block;font-size:19px;color:#1c2330;font-weight:700;margin-bottom:4px}.site.add{color:#5b6a7a}.site.add b{color:#5b6a7a;font-weight:400}.site .del{position:absolute;top:3px;right:3px;width:26px;height:26px;padding:0;border:none;border-radius:50%;background:transparent;color:#98a6b5;font-size:17px;line-height:1;z-index:2}.site .del:hover{background:#fdecec;color:#c0392b}\
+.chips{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;font-size:12px}.chip{background:#fff;border:1px solid #dde5ee;border-radius:99px;padding:4px 12px}\
+label{font-size:13px;display:block;margin:8px 0 3px}.flex{display:flex;gap:8px;flex-wrap:wrap;align-items:center}";
+
+const JS: &str = "\
+function post(a,o){o=o||{};o.action=a;window.chrome.webview.postMessage(JSON.stringify(o));}\
+document.addEventListener('click',function(e){var el=e.target.closest('[data-act]');if(!el)return;\
+var o={};document.querySelectorAll('[data-field]').forEach(function(i){o[i.dataset.field]=i.value;});\
+for(var k in el.dataset){if(k!=='act')o[k]=el.dataset[k];}\
+if(el.dataset.act==='shortcut_del'){e.preventDefault();e.stopPropagation();var card=el.closest('.site');if(card)card.remove();}\
+if(o.idx!==undefined&&el.dataset.act.indexOf('script')===0){['name','code','matches','url'].forEach(function(f){var x=document.getElementById(f+o.idx);if(x)o[f]=x.value;});}\
+if(el.dataset.confirm&&!confirm(el.dataset.confirm))return;post(el.dataset.act,o);});";
+
+fn shell(title: &str, body: &str, msg: &str, is_err: bool) -> String {
+    let msg_html = if msg.is_empty() {
+        String::new()
+    } else {
+        format!("<div class=\"msg{}\">{}</div>", if is_err { " err" } else { "" }, esc(msg))
+    };
+    format!(
+        "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{}</title><style>{CSS}</style></head><body>\
+         <div class=\"nav\"><b><svg viewBox=\"0 0 108 108\" width=\"18\" height=\"18\" style=\"vertical-align:-4px\"><rect width=\"108\" height=\"108\" rx=\"26\" fill=\"#181A1F\"/><path d=\"M31 28 84 43 41 81Z\" fill=\"none\" stroke=\"#E7E9ED\" stroke-width=\"6.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"m31 28 31.5 34\" fill=\"none\" stroke=\"#7D8590\" stroke-width=\"5.5\" stroke-linecap=\"round\"/></svg> Median Browser</b>\
+         <a data-act=\"open_panel\" data-kind=\"home\">主页</a>\
+         <a data-act=\"open_panel\" data-kind=\"bookmarks\">书签</a>\
+         <a data-act=\"open_panel\" data-kind=\"history\">历史</a>\
+         <a data-act=\"open_panel\" data-kind=\"downloads\">下载中心</a>\
+         <a data-act=\"open_panel\" data-kind=\"adblock\">广告过滤</a>\
+         <a data-act=\"open_panel\" data-kind=\"scripts\">用户脚本</a>\
+         <a data-act=\"open_panel\" data-kind=\"passwords\">密码库</a>\
+         <a data-act=\"open_panel\" data-kind=\"onetab\">OneTab</a>\
+         <a data-act=\"open_panel\" data-kind=\"settings\">设置同步</a>\
+         <a data-act=\"open_panel\" data-kind=\"about\">关于</a></div>\
+         <div class=\"wrap\">{msg_html}{body}</div><script>{JS}</script></body></html>",
+        esc(title)
+    )
+}
+
+fn engine_options(current: &str) -> String {
+    [("baidu", "百度"), ("google", "Google"), ("bing", "Bing"), ("duckduckgo", "DuckDuckGo")]
+        .iter()
+        .map(|(v, n)| format!("<option value=\"{v}\"{}>{n}</option>", if *v == current { " selected" } else { "" }))
+        .collect()
+}
+
+pub fn home(store: &Store, private: bool, msg: &str) -> String {
+    let sites: String = store
+        .shortcuts
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let first = s.name.chars().next().unwrap_or('站');
+            format!(
+                "<div class=\"site\" data-act=\"open_url\" data-url=\"{}\"><button type=\"button\" class=\"del\" data-act=\"shortcut_del\" data-idx=\"{i}\" data-url=\"{}\" data-name=\"{}\" title=\"删除\" aria-label=\"删除\">×</button><b>{}</b>{}</div>",
+                esc(&s.url), esc(&s.url), esc(&s.name), esc(&first.to_string()), esc(&s.name)
+            )
+        })
+        .collect();
+    let body = format!(
+        "<div class=\"logo\"><svg viewBox=\"0 0 108 108\" width=\"62\" height=\"62\" style=\"vertical-align:0\"><rect width=\"108\" height=\"108\" rx=\"26\" fill=\"#181A1F\"/><path d=\"M31 28 84 43 41 81Z\" fill=\"none\" stroke=\"#E7E9ED\" stroke-width=\"6.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"m31 28 31.5 34\" fill=\"none\" stroke=\"#7D8590\" stroke-width=\"5.5\" stroke-linecap=\"round\"/></svg></div><div style=\"text-align:center;font-weight:700;font-size:19px\">Median Browser{}</div>\
+         <div style=\"text-align:center\" class=\"mut\">无限进步 · 无限优化 · 无限极速</div>\
+         <div class=\"search\"><input id=\"q\" data-field=\"q\" placeholder=\"搜索或输入网址\" autofocus>\
+         <select data-field=\"engine\">{}</select></div>\
+         <div class=\"grid\">{sites}<div class=\"site add\" id=\"add-card\"><b>＋</b>添加</div></div>\
+         <div class=\"chips\"><span class=\"chip\">🛡 广告过滤 {}</span><span class=\"chip\">🧩 脚本 {} 个</span>\
+         <span class=\"chip\">⬇ 下载 {} 条</span><span class=\"chip\">☁ {}</span></div>\
+         <div class=\"card\"><b>添加常用网站</b><div class=\"flex\" style=\"margin-top:8px\">\
+         <input data-field=\"sc_name\" placeholder=\"名称\" style=\"width:130px\">\
+         <input data-field=\"sc_url\" placeholder=\"网址，如 example.com\" style=\"flex:1;min-width:180px\">\
+         <button data-act=\"shortcut_add\">添加</button></div></div>\
+         <script>document.getElementById('q').addEventListener('keydown',function(e){{if(e.key==='Enter')\
+         post('home_search',{{q:this.value,engine:document.querySelector('[data-field=engine]').value}});}});\
+         document.getElementById('add-card').addEventListener('click',function(){{var i=document.querySelector('[data-field=sc_name]');i.scrollIntoView({{behavior:'smooth',block:'center'}});i.focus();}});</script>",
+        if private { "（隐私窗口）" } else { "" },
+        engine_options(&store.settings.engine),
+        if store.settings.adblock { "开" } else { "关" },
+        store.scripts.iter().filter(|s| s.enabled).count(),
+        store.downloads.len(),
+        if store.webdav.last_sync > 0 { "坚果云已同步" } else { "坚果云未同步" },
+    );
+    shell("主页", &body, msg, false)
+}
+
+pub fn bookmarks(store: &Store, msg: &str) -> String {
+    let rows: String = if store.bookmarks.is_empty() {
+        "<div class=\"mut\">还没有书签。浏览网页时点工具栏 ☆ 收藏，或在设置页导入 Via 的 bookmarks.html。</div>".into()
+    } else {
+        store.bookmarks.iter().map(|b| format!(
+            "<div class=\"row\"><span><a data-act=\"open_url\" data-url=\"{u}\">{t}</a><div class=\"mut\">{u}</div></span>\
+             <span class=\"flex\"><button data-act=\"open_url_new\" data-url=\"{u}\">新标签打开</button>\
+             <button data-act=\"bookmark_del\" data-url=\"{u}\" data-confirm=\"删除这个书签？\">删除</button></span></div>",
+            u = esc(&b.url), t = esc(&b.title))).collect()
+    };
+    shell("书签", &format!("<h2>书签（{}）</h2><div class=\"card\">{rows}</div>", store.bookmarks.len()), msg, false)
+}
+
+pub fn history(store: &Store, msg: &str) -> String {
+    let rows: String = if store.history.is_empty() {
+        "<div class=\"mut\">暂无历史记录。</div>".into()
+    } else {
+        store.history.iter().rev().take(300).map(|h| format!(
+            "<div class=\"row\"><span><a data-act=\"open_url\" data-url=\"{u}\">{t}</a><div class=\"mut\">{u}</div></span>\
+             <button data-act=\"history_del\" data-url=\"{u}\">删除</button></div>",
+            u = esc(&h.url), t = esc(if h.title.is_empty() { &h.url } else { &h.title }))).collect()
+    };
+    shell("历史", &format!(
+        "<h2>历史记录</h2><div class=\"flex\"><button data-act=\"history_clear\" data-confirm=\"清空全部历史记录？\">清空历史</button></div>\
+         <div class=\"card\">{rows}</div>"), msg, false)
+}
+
+pub fn downloads(store: &Store, msg: &str) -> String {
+    let any_active = store.downloads.iter().any(|d| d.state == "进行中");
+    let rows: String = if store.downloads.is_empty() {
+        "<div class=\"mut\">暂无下载记录。网页里点下载链接会自动进入这里。</div>".into()
+    } else {
+        store.downloads.iter().rev().map(|d| {
+            let pct = if d.total > 0 { (d.received * 100 / d.total).clamp(0, 100) } else { 0 };
+            let name = d.path.rsplit(['\\', '/']).next().unwrap_or(&d.path);
+            format!(
+                "<div class=\"row\"><span style=\"flex:1;min-width:200px\"><b>{}</b> <span class=\"mut\">{}</span>\
+                 <div class=\"bar\"><i style=\"width:{pct}%\"></i></div>\
+                 <div class=\"mut\">{} / {} · {}</div><div class=\"mut\">{}</div></span>\
+                 <span class=\"flex\">\
+                 <button data-act=\"dl_pause\" data-id=\"{id}\">暂停</button>\
+                 <button data-act=\"dl_resume\" data-id=\"{id}\">继续</button>\
+                 <button data-act=\"dl_cancel\" data-id=\"{id}\">取消</button>\
+                 <button data-act=\"dl_open\" data-id=\"{id}\">打开</button>\
+                 <button data-act=\"dl_folder\" data-id=\"{id}\">文件夹</button>\
+                 <button data-act=\"dl_remove\" data-id=\"{id}\">移除记录</button></span></div>",
+                esc(name), esc(&d.state),
+                fmt_bytes(d.received), if d.total > 0 { fmt_bytes(d.total) } else { "未知大小".into() },
+                pct, esc(&d.path), id = d.id)
+        }).collect()
+    };
+    let refresh = if any_active {
+        "<script>setTimeout(function(){post('refresh_panel',{});},1500);</script>"
+    } else { "" };
+    shell("下载中心", &format!("<h2>下载中心</h2><div class=\"card\">{rows}</div>{refresh}"), msg, false)
+}
+
+pub fn fmt_bytes(n: i64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1024 * 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else if n < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / 1048576.0)
+    } else {
+        format!("{:.2} GB", n as f64 / 1073741824.0)
+    }
+}
+
+pub fn adblock(store: &Store, current_host: &str, builtin_count: usize, total_count: usize, msg: &str, is_err: bool) -> String {
+    let site_off = store.adblock_off_sites.iter().any(|h| h == current_host);
+    let subs: String = store.subscriptions.iter().enumerate().map(|(i, s)| format!(
+        "<div class=\"row\"><span><b>{}</b> <span class=\"mut\">{}</span><div class=\"mut\">规则 {} 条{}</div></span>\
+         <span class=\"flex\"><button data-act=\"sub_toggle\" data-idx=\"{i}\">{}</button>\
+         <button data-act=\"sub_update\" data-idx=\"{i}\">更新</button>\
+         <button data-act=\"sub_del\" data-idx=\"{i}\" data-confirm=\"删除这个订阅？\">删除</button></span></div>",
+        esc(&s.name), esc(&s.url), s.rule_count,
+        if s.updated > 0 { " · 已下载" } else { " · 未下载" },
+        if s.enabled { "已启用（点停用）" } else { "已停用（点启用）" })).collect();
+    shell("广告过滤", &format!(
+        "<h2>广告过滤</h2><div class=\"card\">\
+         <div class=\"row\"><span>总开关 <span class=\"mut\">内置规则 {builtin_count} 条，当前生效共 {total_count} 条</span></span>\
+         <button data-act=\"adblock_toggle\">{}</button></div>\
+         <div class=\"row\"><span>当前网站 <b>{}</b> <span class=\"mut\">{}</span></span>\
+         <button data-act=\"adblock_site_toggle\">在此站{}</button></div>\
+         <div class=\"mut\">支持 ABP 的 ||域名^、hosts、##元素隐藏规则；@@ 例外规则暂不处理。订阅更新后对新打开的页面生效。</div></div>\
+         <div class=\"card\"><b>规则订阅</b>{subs}\
+         <div class=\"flex\" style=\"margin-top:10px\"><input data-field=\"sub_name\" placeholder=\"订阅名称\" style=\"width:150px\">\
+         <input data-field=\"sub_url\" placeholder=\"规则文件网址 https://...\" style=\"flex:1;min-width:220px\">\
+         <button data-act=\"sub_add\">添加并更新</button></div></div>\
+         <div class=\"card\"><b>自定义规则</b><div class=\"mut\">一行一条，如 ||ads.example.com^ 或 example.com##.ad</div>\
+         <textarea data-field=\"custom_rules\" rows=\"6\">{}</textarea>\
+         <div style=\"margin-top:8px\"><button class=\"primary\" data-act=\"custom_rules_save\">保存规则</button></div></div>",
+        if store.settings.adblock { "开（点关闭）" } else { "关（点开启）" },
+        esc(if current_host.is_empty() { "（无）" } else { current_host }),
+        if site_off { "已停用过滤" } else { "过滤中" },
+        if site_off { "启用" } else { "停用" },
+        esc(&store.custom_rules)), msg, is_err)
+}
+
+pub fn scripts(store: &Store, msg: &str, is_err: bool) -> String {
+    let rows: String = if store.scripts.is_empty() {
+        "<div class=\"mut\">还没有用户脚本。在下面粘贴脚本代码安装，或填脚本网址安装。</div>".into()
+    } else {
+        store.scripts.iter().enumerate().map(|(i, s)| format!(
+            "<div class=\"card\"><div class=\"row\" style=\"border:none\"><span><b>{}</b> <span class=\"mut\">v{} · {}</span>\
+             <div class=\"mut\">匹配：{}</div></span><span class=\"flex\">\
+             <button data-act=\"script_toggle\" data-idx=\"{i}\">{}</button>\
+             <button data-act=\"script_del\" data-idx=\"{i}\" data-confirm=\"删除这个脚本？\">删除</button></span></div>\
+             <details><summary class=\"mut\">查看/编辑代码</summary>\
+             <label>名称</label><input id=\"name{i}\" value=\"{}\" style=\"width:100%\">\
+             <label>匹配规则（一行一条）</label><textarea id=\"matches{i}\" rows=\"2\">{}</textarea>\
+             <label>代码</label><textarea id=\"code{i}\" rows=\"10\">{}</textarea>\
+             <div style=\"margin-top:8px\"><button data-act=\"script_save\" data-idx=\"{i}\">保存修改</button></div></details></div>",
+            esc(&s.name), esc(&s.version), if s.enabled { "启用中" } else { "已停用" },
+            esc(&s.matches.join("，")),
+            if s.enabled { "停用" } else { "启用" },
+            esc(&s.name), esc(&s.matches.join("\n")), esc(&s.code))).collect()
+    };
+    shell("用户脚本", &format!(
+        "<h2>用户脚本</h2><div class=\"mut\">支持常用 GM API：GM_getValue / GM_setValue / GM_deleteValue / GM_xmlhttpRequest / GM_registerMenuCommand / GM_addStyle / GM_log。脚本在页面打开时按 @match 注入；新增或修改后，新开标签页生效。只安装可信来源的脚本。</div>\
+         {rows}\
+         <div class=\"card\"><b>安装脚本（粘贴代码）</b>\
+         <textarea data-field=\"new_code\" rows=\"8\" placeholder=\"// ==UserScript==&#10;// @name 我的脚本&#10;// @match *://*.example.com/*&#10;// ==/UserScript==\"></textarea>\
+         <div style=\"margin-top:8px\"><button class=\"primary\" data-act=\"script_add\">安装</button></div>\
+         <label>或从网址安装（.user.js 直链）</label><div class=\"flex\">\
+         <input data-field=\"script_url\" placeholder=\"https://.../xxx.user.js\" style=\"flex:1;min-width:220px\">\
+         <button data-act=\"script_install_url\">下载安装</button></div></div>"), msg, is_err)
+}
+
+pub fn passwords(entries: &[VaultEntry], vault_locked: bool, msg: &str, is_err: bool) -> String {
+    let rows: String = if vault_locked {
+        "<div class=\"mut\">密码库已加密但当前 Windows 用户无法解密（DPAPI 绑定本机账户）。可用加密备份导入恢复。</div>".into()
+    } else if entries.is_empty() {
+        "<div class=\"mut\">密码库为空。在下面手动添加，或在登录页用主菜单「保存当前页密码」。</div>".into()
+    } else {
+        entries.iter().enumerate().map(|(i, e)| format!(
+            "<div class=\"row\"><span><b>{}</b> <span class=\"mut\">{}</span>\
+             <div class=\"mut\">账号 {} · 密码 <span id=\"pw{i}\">••••••</span> {}</div></span>\
+             <span class=\"flex\"><button onclick=\"var x=document.getElementById('pw{i}');x.textContent=x.textContent==='••••••'?this.dataset.p:'••••••';\" data-p=\"{}\">显示/隐藏</button>\
+             <button data-act=\"pw_autofill\" data-idx=\"{i}\">填充到当前页</button>\
+             <button data-act=\"pw_del\" data-idx=\"{i}\" data-confirm=\"删除这条密码？\">删除</button></span></div>",
+            esc(&e.site), esc(&e.note), esc(&e.user), "", esc(&e.pass))).collect()
+    };
+    shell("本地密码库", &format!(
+        "<h2>本地密码库</h2><div class=\"mut\">密码用 Windows DPAPI 加密保存在本机数据文件里，不上传。自动填充只填当前打开的网页表单。</div>\
+         <div class=\"card\">{rows}</div>\
+         <div class=\"card\"><b>添加密码</b>\
+         <label>网站（域名或网址）</label><input data-field=\"pw_site\" style=\"width:100%\" placeholder=\"example.com\">\
+         <label>账号</label><input data-field=\"pw_user\" style=\"width:100%\">\
+         <label>密码</label><input data-field=\"pw_pass\" type=\"password\" style=\"width:100%\">\
+         <label>备注</label><input data-field=\"pw_note\" style=\"width:100%\">\
+         <div style=\"margin-top:10px\"><button class=\"primary\" data-act=\"pw_add\">保存</button></div></div>\
+         <div class=\"card\"><b>加密备份</b><div class=\"mut\">导出文件用你设置的口令加密（ChaCha20 + 口令派生），口令丢失无法恢复。</div>\
+         <label>备份口令</label><input data-field=\"backup_pass\" type=\"password\" style=\"width:100%\">\
+         <div class=\"flex\" style=\"margin-top:10px\"><button data-act=\"pw_export\">导出加密备份</button>\
+         <button data-act=\"pw_import\">导入加密备份（合并）</button></div></div>"), msg, is_err)
+}
+
+pub fn settings(store: &Store, data_path: &str, mem_text: &str, msg: &str, is_err: bool) -> String {
+    let wd = &store.webdav;
+    let st = &store.settings;
+    let minutes_options: String = [1u32, 5, 15, 30]
+        .iter()
+        .map(|m| {
+            format!(
+                "<option value=\"{m}\"{}>{m} 分钟</option>",
+                if *m == st.suspend_minutes { " selected" } else { "" }
+            )
+        })
+        .collect();
+    let memory_card = format!(
+        "<div class=\"card\"><b>内存优化</b>\
+         <div class=\"mut\">后台标签长时间不用会自动挂起释放内存，切回时自动恢复；当前标签、分屏两侧、正在播放声音或有进行中下载的标签不会挂起。挂起的标签在左侧边栏变淡并带月亮标记。</div>\
+         <label>后台标签挂起</label><select data-field=\"suspend_enabled\">\
+         <option value=\"yes\"{}>开</option><option value=\"no\"{}>关</option></select>\
+         <label>挂起时间（后台标签多久不用后挂起）</label><select data-field=\"suspend_minutes\">{minutes_options}</select>\
+         <label>限制渲染进程数量（最多 4 个，省内存；重启浏览器后生效）</label><select data-field=\"limit_renderer\">\
+         <option value=\"yes\"{}>开</option><option value=\"no\"{}>关</option></select>\
+         <div class=\"row\" style=\"margin-top:8px\"><span>当前占用</span><b>{}</b></div>\
+         <div class=\"mut\">改完点上面「保存设置」生效（限制渲染进程需重启）。也可以点工具栏蓝色漏斗把全部网页标签收进 OneTab 立即释放内存。</div></div>",
+        if st.suspend_enabled { " selected" } else { "" },
+        if st.suspend_enabled { "" } else { " selected" },
+        if st.limit_renderer { " selected" } else { "" },
+        if st.limit_renderer { "" } else { " selected" },
+        esc(mem_text),
+    );
+    shell("设置同步", &format!(
+        "<h2>设置</h2><div class=\"card\">\
+         <label>默认搜索引擎</label><select data-field=\"engine\">{}</select>\
+         <label>下载保存文件夹（留空用系统下载文件夹）</label><input data-field=\"download_dir\" value=\"{}\" style=\"width:100%\">\
+         <label>启动时打开（home=主页，或填网址）</label><input data-field=\"homepage\" value=\"{}\" style=\"width:100%\">\
+         <label>恢复上次标签</label><select data-field=\"restore_tabs\"><option value=\"no\"{}>否</option><option value=\"yes\"{}>是</option></select>\
+         <div style=\"margin-top:12px\"><button class=\"primary\" data-act=\"settings_save\">保存设置</button></div>\
+         <div class=\"mut\" style=\"margin-top:8px\">数据文件夹：{}</div></div>{memory_card}\
+         <div class=\"card\"><b>坚果云 WebDAV 同步</b><div class=\"mut\">同步书签、用户脚本、常用网站和设置。账号密码只存本机（密码 DPAPI 加密）。坚果云请用应用密码（坚果云网页版→账户信息→安全选项→第三方应用管理）。上传前会先下载合并，不会覆盖丢数据。</div>\
+         <label>服务器</label><input data-field=\"wd_server\" value=\"{}\" style=\"width:100%\">\
+         <label>目录</label><input data-field=\"wd_dir\" value=\"{}\" style=\"width:100%\">\
+         <label>账号</label><input data-field=\"wd_user\" value=\"{}\" style=\"width:100%\">\
+         <label>应用密码（留空表示不修改已保存的）</label><input data-field=\"wd_pass\" type=\"password\" style=\"width:100%\">\
+         <div class=\"flex\" style=\"margin-top:12px\"><button data-act=\"wd_test\">测试连接</button>\
+         <button data-act=\"wd_upload\">上传同步</button><button data-act=\"wd_download\">下载合并</button></div></div>\
+         <div class=\"card\"><b>导入 Via 书签</b><div class=\"mut\">选择 Via 导出的 bookmarks.html，合并导入（重复网址自动跳过，不会删现有书签）。</div>\
+         <div class=\"flex\" style=\"margin-top:8px\"><button data-act=\"import_bookmarks_file\">选择文件导入</button></div>\
+         <label>或粘贴 bookmarks.html 内容</label><textarea data-field=\"import_html\" rows=\"4\"></textarea>\
+         <div style=\"margin-top:8px\"><button data-act=\"import_bookmarks_text\">粘贴导入</button></div></div>\
+         <div class=\"card\"><b>数据与关于</b><div class=\"flex\" style=\"margin-top:8px\">\
+         <button data-act=\"clear_history\" data-confirm=\"清空全部历史记录？\">清除历史</button>\
+         <button data-act=\"clear_cookies\" data-confirm=\"清除全部 Cookie（各网站会退出登录）？\">清除 Cookie</button>\
+         <button data-act=\"about\">关于 Median Browser</button></div></div>",
+        engine_options(&store.settings.engine),
+        esc(&store.settings.download_dir),
+        esc(&store.settings.homepage),
+        if store.settings.restore_tabs { "" } else { " selected" },
+        if store.settings.restore_tabs { " selected" } else { "" },
+        esc(data_path),
+        esc(&wd.server), esc(&wd.dir), esc(&wd.user)), msg, is_err)
+}
+
+pub fn onetab(store: &Store, tz_offset_minutes: i32, msg: &str, is_err: bool) -> String {
+    let total: usize = store.onetab.iter().map(|g| g.items.len()).sum();
+    let now = now_secs();
+    let groups: String = if store.onetab.is_empty() {
+        "<div class=\"card\"><div class=\"mut\">OneTab 列表是空的。点工具栏蓝色漏斗按钮，可以把全部普通网页标签收进这里并关闭，立即释放内存；需要时再整组或单个还原。列表保存在本机，重启浏览器还在。</div></div>".into()
+    } else {
+        store
+            .onetab
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(gidx, g)| {
+                let items: String = g
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(iidx, item)| {
+                        format!(
+                            "<div class=\"row\"><span style=\"flex:1;min-width:200px\">\
+                             <a data-act=\"onetab_restore_one\" data-gidx=\"{gidx}\" data-iidx=\"{iidx}\">{}</a>\
+                             <div class=\"mut\">{}</div></span>\
+                             <button data-act=\"onetab_del_one\" data-gidx=\"{gidx}\" data-iidx=\"{iidx}\" title=\"删除这一条\" aria-label=\"删除这一条\">×</button></div>",
+                            esc(&item.title),
+                            esc(&host_of(&item.url)),
+                        )
+                    })
+                    .collect();
+                format!(
+                    "<div class=\"card\"><div class=\"row\" style=\"border-bottom:1px solid #dde5ee\">\
+                     <span><b>{}</b> <span class=\"mut\">{} 个标签</span></span>\
+                     <span class=\"flex\"><button class=\"primary\" data-act=\"onetab_restore_group\" data-gidx=\"{gidx}\">在此窗口中还原</button>\
+                     <button data-act=\"onetab_del_group\" data-gidx=\"{gidx}\" data-confirm=\"删除这一组全部标签？\">删除全部</button></span></div>{items}</div>",
+                    esc(&onetab_group_label(g.time, now, tz_offset_minutes)),
+                    g.items.len(),
+                )
+            })
+            .collect()
+    };
+    shell(
+        "OneTab",
+        &format!(
+            "<h2>OneTab（共 {total} 个标签）</h2>\
+             <div class=\"mut\">点标题还原单个标签，点「在此窗口中还原」整组打开；还原后该条会从列表移除。收起新标签：点工具栏蓝色漏斗。</div>{groups}"
+        ),
+        msg,
+        is_err,
+    )
+}
+
+/// About page with one-click update. `busy` is "", "checking" or
+/// "downloading"; while busy the page auto-refreshes to show progress.
+#[allow(clippy::too_many_arguments)]
+pub fn about(
+    version: &str,
+    new_version: &str,
+    busy: &str,
+    progress_pct: u32,
+    progress_line: &str,
+    msg: &str,
+    is_err: bool,
+) -> String {
+    let update_area = if busy == "checking" {
+        "<div class=\"mut\">正在检查更新（依次尝试加速线路与直连）…</div>".to_string()
+    } else if busy == "downloading" {
+        format!(
+            "<div>正在下载新版本 v{}（{}）… <b>{progress_pct}%</b></div>\
+             <div class=\"bar\" style=\"margin-top:8px\"><i style=\"width:{progress_pct}%\"></i></div>\
+             <div class=\"mut\">下载完会自动校验并重启浏览器，数据文件夹不动。</div>",
+            esc(new_version),
+            esc(progress_line),
+        )
+    } else if !new_version.is_empty() {
+        format!(
+            "<div>发现新版本 <b>v{}</b>（当前 v{}）。</div>\
+             <div class=\"flex\" style=\"margin-top:10px\">\
+             <button class=\"primary\" data-act=\"install_update\">一键更新安装</button>\
+             <button data-act=\"check_update\">重新检查</button></div>\
+             <div class=\"mut\">更新会下载新版 exe、校验 SHA256 后替换当前程序并自动重启；书签/密码等数据在 MedianBrowser.data 里，不受影响。</div>",
+            esc(new_version),
+            esc(version),
+        )
+    } else {
+        format!(
+            "<div class=\"flex\"><button class=\"primary\" data-act=\"check_update\">检查更新</button></div>\
+             <div class=\"mut\">当前版本 v{}。检查更新会依次尝试三条加速线路和直连。</div>",
+            esc(version),
+        )
+    };
+    let refresh = if busy.is_empty() {
+        ""
+    } else {
+        "<script>setTimeout(function(){post('refresh_panel',{});},900);</script>"
+    };
+    shell(
+        "关于",
+        &format!(
+            "<div class=\"logo\"><svg viewBox=\"0 0 108 108\" width=\"62\" height=\"62\"><rect width=\"108\" height=\"108\" rx=\"26\" fill=\"#181A1F\"/><path d=\"M31 28 84 43 41 81Z\" fill=\"none\" stroke=\"#E7E9ED\" stroke-width=\"6.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"m31 28 31.5 34\" fill=\"none\" stroke=\"#7D8590\" stroke-width=\"5.5\" stroke-linecap=\"round\"/></svg></div>\
+             <div style=\"text-align:center;font-weight:700;font-size:19px\">Median Browser</div>\
+             <div style=\"text-align:center\" class=\"mut\">版本 v{} · Windows 版（非官方）</div>\
+             <div class=\"card\"><b>在线更新</b><div style=\"margin-top:8px\">{update_area}</div></div>\
+             <div class=\"card\"><b>关于本程序</b>\
+             <div class=\"mut\" style=\"margin-top:6px\">原生 Win32 + 系统 WebView2，单 exe 无伴随 DLL。功能：左侧竖排标签、分屏、多标签、主页常用站、书签/历史、下载中心、广告过滤（订阅+元素隐藏）、用户脚本（GM API）、本地密码库、隐私窗口、阅读模式、离线保存、页内查找、网页翻译、Via 书签导入、坚果云 WebDAV 同步、后台标签挂起与 OneTab 内存优化。名字与功能对齐开源项目 bi-box/Median（GPL-3.0），本程序为本地构建，不是官方版；已嵌入官方图标。数据在 exe 同目录 MedianBrowser.data 文件夹。</div></div>{refresh}",
+            esc(version),
+        ),
+        msg,
+        is_err,
+    )
+}
+
+pub fn reading(title: &str, text: &str, url: &str) -> String {
+    let paras: String = text
+        .split("\n\n")
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| format!("<p>{}</p>", esc(p.trim()).replace('\n', "<br>")))
+        .collect();
+    format!(
+        "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{}（阅读模式）</title>\
+         <style>body{{font-family:'Microsoft YaHei',serif;background:#faf8f2;color:#2b2b2b;margin:0}}\
+         .wrap{{max-width:720px;margin:0 auto;padding:34px 22px 60px}}h1{{font-size:25px;line-height:1.4}}\
+         p{{font-size:17px;line-height:1.9}}.mut{{color:#8a8378;font-size:12px;word-break:break-all}}</style></head>\
+         <body><div class=\"wrap\"><h1>{}</h1><div class=\"mut\">{}</div>{}</div></body></html>",
+        esc(title), esc(title), esc(url), paras
+    )
+}

@@ -1,0 +1,66 @@
+# Median Browser Windows V0.1.0
+
+轻量浏览器，单个 exe 免安装（约 0.85MB），原生 Win32 界面（Rust）+ 系统
+WebView2 渲染，功能对齐安卓版 Median。这是非官方 Windows 版，名字与功能
+对齐开源项目 [bi-box/Median](https://github.com/bi-box/Median)（GPL-3.0）。
+
+当前版本 V0.1.0，下载见
+[Releases](https://github.com/djbadboy-56959566-qq-com/soft/releases)
+里的 `MedianBrowser-v0.1.0.exe`，只保留最新一版。
+
+## 功能
+
+- 左侧竖排标签（可折叠）、多标签、分屏（左右两页、拖分隔条、右键链接
+  在另一侧打开）
+- 主页常用站、书签/历史、地址栏搜索（百度/Google/Bing/DuckDuckGo）
+- 广告过滤（内置规则+ABP/hosts 订阅+元素隐藏+逐站开关）
+- 用户脚本（GM API）、下载中心、阅读模式、离线保存、页内查找、网页翻译
+- 本地密码库（DPAPI 加密）、隐私窗口
+- Via 书签导入、坚果云 WebDAV 同步（书签/脚本/常用站/设置）
+- 内存优化：后台标签超时自动挂起释放内存（默认 5 分钟，可选
+  1/5/15/30；当前/分屏/播放中/下载中不挂起，切回自动恢复）、
+  限制渲染进程、当前占用显示
+- OneTab：一键收起全部标签到列表并关闭释放内存，按时间分组，
+  「在此窗口中还原」整组恢复，也可单个还原/删除，重启保留
+- 关于页一键更新：检查更新、三条加速线路+直连轮换、校验后自动
+  替换重启，数据不动
+- 工具栏按钮中文悬停提示
+
+## 怎么用
+
+1. 下载 `MedianBrowser-v0.1.0.exe`，双击运行，免安装。
+2. 数据存在 exe 同目录 `MedianBrowser.data` 文件夹，拷走 exe 时
+   把文件夹一起拷走；目录不可写时自动改存本地 AppData。
+3. 工具栏蓝色漏斗是 OneTab；☰ 主菜单进书签/历史/下载/脚本/
+   密码库/设置同步/关于。
+
+## 系统要求
+
+- Windows 10/11 64 位，需系统 WebView2 运行时（装了 Edge 一般都有）。
+- 缺运行时时程序会先中文弹窗询问，同意后才从微软官方下载约 2MB
+  的 Evergreen Bootstrapper 安装，不会静默下载。精简版 Windows
+  已实测可运行（需保留 WebView2）。
+- 未签名，SmartScreen 拦截时点「更多信息 → 仍要运行」。
+
+## 在线更新机制
+
+关于页点「检查更新」，程序轮换三条加速线路
+（gh-proxy.com / ghfast.top / ghproxy.net）加 GitHub 直连，拉取
+`median-browser/update/version.txt`（version/url/sha256/size 四行），
+发现新版一键下载、校验 SHA256、替换 exe 并自动重启，
+`MedianBrowser.data` 数据不动。
+
+## 构建
+
+源码在仓库 `median-browser/` 目录。本地（Linux 交叉编译）运行
+`./build.sh`；云端由隔离流水线 `.github/workflows/median-browser.yml`
+在 `median-browser/**` 变更时自动构建发布，只保留本项目最新 Release，
+不影响仓库里其他项目。
+
+## 说明
+
+- 单 exe 无伴随 DLL，不静态导入 WebView2Loader.dll 等，精简系统友好。
+- 启动失败会中文弹窗说明卡在哪一步，日志在 `%TEMP%\MedianBrowser.log`。
+- 本程序为非官方 Windows 版，与上游 Median 官方无关。
+
+联系方式：Telegram @djkyc

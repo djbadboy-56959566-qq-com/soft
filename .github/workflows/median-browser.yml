@@ -1,0 +1,294 @@
+# Median Browser 独立流水线: 只在 median-browser/ 变更或手动触发时运行
+# 不动 dj-notepad / dj56 / djdriver 等其他项目的流水线
+# 改本工作流文件本身不触发 (paths 只写项目目录, 照仓库根 README 隔离规矩)
+# 首次推送必须把 median-browser/ 源码与本文件放进同一个 commit:
+# 只推本文件不会触发, 只推源码时流水线还不存在; 手动 workflow_dispatch 可兜底
+#
+# 构建路线: windows-latest + zig 0.14.1 + x86_64-pc-windows-gnu
+# 复刻本地已真机验证的 build.sh 配方 (zig cc 链接 + msvc_shims.o 前置 +
+# WebView2LoaderStatic.lib 静态链接 + zig rc 嵌图标), 产物导入表与本地版一致:
+# 无 WebView2Loader.dll / synchronization / VCRUNTIME 静态导入, 精简系统可启动
+# 不走 MSVC 目标: 默认动态 CRT 会导入 VCRUNTIME140.dll (精简系统可能缺失,
+# 进程在 main 前静默死亡); msvc_shims.c 用了 GCC asm 标签, cl 也编译不了
+name: 浏览器-median-browser
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'median-browser/**'
+      # 回填 version.txt 的提交只改 update/, 不能再触发自己 (另有 [skip ci] 双保险)
+      - '!median-browser/update/**'
+  workflow_dispatch:
+    inputs:
+      update_log:
+        description: '更新说明一句话 (Release 说明与 version.txt 第4行; 留空用默认文案)'
+        type: string
+        default: ''
+permissions:
+  contents: write  # 建 Release + 回填版本文件提交
+concurrency:
+  group: median-browser
+  cancel-in-progress: false
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    env:
+      # 中文输出强制 UTF-8: 必须用 env 注入, cmd 里 set 会带尾随空格 (djdriver 实证)
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        shell: pwsh
+        env:
+          INPUT_LOG: ${{ inputs.update_log }}
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          # 版本号唯一来源: src/main.rs 的 VERSION 常量, 须与 Cargo.toml 一致
+          # 首版发布 v0.1.0 前, 先把两处都改成 0.1.0 再推送 (当前源码是 1.0.0)
+          $src = Get-Content median-browser/src/main.rs -Raw -Encoding UTF8
+          if ($src -notmatch 'const VERSION: &str = "([0-9]+\.[0-9]+\.[0-9]+)"') { throw "src/main.rs 里找不到 VERSION 常量" }
+          $ver = $Matches[1]
+          $cargo = Get-Content median-browser/Cargo.toml -Raw -Encoding UTF8
+          if ($cargo -notmatch '(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"') { throw "Cargo.toml 里找不到 version" }
+          if ($Matches[1] -ne $ver) { throw "版本号不一致: main.rs=$ver Cargo.toml=$($Matches[1]), 先改一致再发" }
+          $log = "$env:INPUT_LOG".Trim()
+          if (-not $log) { $log = "Median Browser v$ver" }
+          "VER=$ver" >> $env:GITHUB_ENV
+          "TAG=median-browser-v$ver" >> $env:GITHUB_ENV
+          "ASSET=MedianBrowser-v$ver.exe" >> $env:GITHUB_ENV
+          "UPDATE_LOG=$log" >> $env:GITHUB_ENV
+          Write-Host "version=$ver tag=median-browser-v$ver asset=MedianBrowser-v$ver.exe"
+
+      - name: Cache zig
+        id: cache-zig
+        uses: actions/cache@v4
+        with:
+          path: zig-dist
+          key: zig-0.14.1-windows-x86_64-v2
+      - name: Install zig
+        if: steps.cache-zig.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://ziglang.org/download/0.14.1/zig-x86_64-windows-0.14.1.zip -OutFile zig.zip
+          Expand-Archive zig.zip -DestinationPath zig-dist
+      - name: Set zig path
+        shell: pwsh
+        run: |
+          $zig = (Get-ChildItem zig-dist -Recurse -Filter zig.exe).FullName
+          echo "ZIG=$zig" >> $env:GITHUB_ENV
+          & $zig version
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            median-browser/target
+          key: median-browser-cargo-${{ hashFiles('median-browser/Cargo.lock') }}
+          restore-keys: median-browser-cargo-
+      - name: Install Rust target
+        shell: pwsh
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          rustc --version; cargo --version
+
+      - name: Prepare libs and linker wrappers
+        shell: pwsh
+        working-directory: median-browser
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          New-Item -ItemType Directory -Force libs | Out-Null
+          # 空 libuuid.a: WebView2LoaderStatic.lib 带 /DEFAULTLIB 引用它, 但无实际符号
+          & $env:ZIG ar rcs libs/libuuid.a
+          if ($LASTEXITCODE -ne 0) { throw "zig ar libuuid.a failed" }
+          # MSVC 运行时桩 + WaitOnAddress/RoOriginateErrorW 本地实现 (精简系统安全)
+          & $env:ZIG cc -target x86_64-windows-gnu -O2 -c msvc_shims.c -o libs/msvc_shims.o
+          if ($LASTEXITCODE -ne 0) { throw "zig cc msvc_shims.c failed" }
+          # 静态 WebView2 loader 从 webview2-com-sys crate 里取 (cargo fetch 先拉依赖)
+          cargo fetch --target x86_64-pc-windows-gnu
+          if ($LASTEXITCODE -ne 0) { throw "cargo fetch failed" }
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
+          $lib = Get-ChildItem "$cargoHome\registry\src\*\webview2-com-sys-*\x64\WebView2LoaderStatic.lib" | Select-Object -First 1
+          if (-not $lib) { throw "WebView2LoaderStatic.lib not found under $cargoHome" }
+          Copy-Item $lib.FullName libs/WebView2LoaderStatic.lib
+          Write-Host "loader: $($lib.FullName)"
+          # 官方图标嵌入 exe 资源 id 1
+          & $env:ZIG rc /fo libs/app.res app.rc
+          if ($LASTEXITCODE -ne 0) { throw "zig rc app.rc failed" }
+          # 本地 zigcc-x64.sh 是 bash 脚本, Windows 上 cargo 不能直接拿 .sh 当链接器;
+          # 这里现场编译一个原生 wrapper exe, 逻辑与 zigcc-x64.sh 一字不差:
+          # 过滤 mingw 参数, -lWebView2Loader.dll 换静态库, msvc_shims.o 前置,
+          # 末尾补 -lunwind -L libs -luuid -lole32。同一源码加 -DDLLTOOL_MODE
+          # 编成 x86_64-w64-mingw32-dlltool.exe 转发给 zig dlltool。
+          $wrapper = @'
+          #include <windows.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          static char cmd[65536]; static size_t len = 0;
+          static void add_raw(const char *s) { size_t n = strlen(s); memcpy(cmd + len, s, n); len += n; cmd[len] = 0; }
+          static void add_arg(const char *s) {
+              if (len) add_raw(" ");
+              if (!strchr(s, ' ') && !strchr(s, '"')) { add_raw(s); return; }
+              add_raw("\"");
+              for (const char *p = s; *p; p++) { if (*p == '"') add_raw("\\\""); else { char b[2] = {*p, 0}; add_raw(b); } }
+              add_raw("\"");
+          }
+          int main(int argc, char **argv) {
+              char exe_dir[MAX_PATH]; GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
+              char *slash = strrchr(exe_dir, '\\'); if (slash) *slash = 0;
+              const char *zig = getenv("ZIG");
+              if (!zig) { fprintf(stderr, "zigcc wrapper: ZIG env not set\n"); return 1; }
+          #ifdef DLLTOOL_MODE
+              add_arg(zig); add_arg("dlltool");
+              for (int i = 1; i < argc; i++) add_arg(argv[i]);
+          #else
+              static const char *skip[] = {"-nodefaultlibs","-Wl,-Bstatic","-Wl,-Bdynamic","-lgcc_eh",
+                  "-l:libpthread.a","-lmingwex","-lmingw32","-lgcc","-lmsvcrt","-lsynchronization", NULL};
+              char buf[MAX_PATH + 64];
+              add_arg(zig); add_arg("cc"); add_arg("-target"); add_arg("x86_64-windows-gnu");
+              snprintf(buf, sizeof buf, "%s\\libs\\msvc_shims.o", exe_dir); add_arg(buf);
+              for (int i = 1; i < argc; i++) {
+                  int drop = 0;
+                  for (int j = 0; skip[j]; j++) if (!strcmp(argv[i], skip[j])) drop = 1;
+                  if (drop) continue;
+                  if (!strcmp(argv[i], "-lWebView2Loader.dll")) {
+                      snprintf(buf, sizeof buf, "%s\\libs\\WebView2LoaderStatic.lib", exe_dir); add_arg(buf);
+                  } else add_arg(argv[i]);
+              }
+              add_arg("-lunwind");
+              snprintf(buf, sizeof buf, "-L%s\\libs", exe_dir); add_arg(buf);
+              add_arg("-luuid"); add_arg("-lole32");
+          #endif
+              STARTUPINFOA si = {sizeof si}; PROCESS_INFORMATION pi = {0};
+              if (!CreateProcessA(NULL, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+                  fprintf(stderr, "zigcc wrapper: CreateProcess failed %lu\n", GetLastError()); return 1;
+              }
+              WaitForSingleObject(pi.hProcess, INFINITE);
+              DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code);
+              CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+              return (int)code;
+          }
+          '@
+          [System.IO.File]::WriteAllText("zigcc.c", $wrapper, [System.Text.UTF8Encoding]::new($false))
+          & $env:ZIG cc -O2 -o zigcc.exe zigcc.c
+          if ($LASTEXITCODE -ne 0) { throw "build zigcc.exe wrapper failed" }
+          & $env:ZIG cc -O2 -DDLLTOOL_MODE -o x86_64-w64-mingw32-dlltool.exe zigcc.c
+          if ($LASTEXITCODE -ne 0) { throw "build dlltool wrapper failed" }
+          Get-ChildItem libs, zigcc.exe, x86_64-w64-mingw32-dlltool.exe | Format-Table Name, Length
+
+      - name: Build
+        shell: pwsh
+        working-directory: median-browser
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "$PWD\zigcc.exe"
+          $env:RUSTFLAGS = "-C link-arg=$PWD\libs\app.res"
+          $env:PATH = "$PWD;$env:PATH"
+          cargo build --release --target x86_64-pc-windows-gnu
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+
+      - name: Package and verify imports
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          Copy-Item "median-browser/target/x86_64-pc-windows-gnu/release/dj-browser-skeleton.exe" "median-browser/$env:ASSET"
+          $exe = "median-browser/$env:ASSET"
+          $size = (Get-Item $exe).Length
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "SHA256=$sha" >> $env:GITHUB_ENV
+          "SIZE=$size" >> $env:GITHUB_ENV
+          Write-Host "$env:ASSET $size bytes sha256=$sha"
+          "median-browser cloud build: $env:ASSET $size bytes sha256 $sha" >> $env:GITHUB_STEP_SUMMARY
+          # 导入表守卫: 这三类静态导入一出现, 精简系统就可能双击无反应, 直接判失败
+          $bytes = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes((Resolve-Path $exe)))
+          foreach ($bad in @("WebView2Loader.dll", "VCRUNTIME140", "api-ms-win-core-synch")) {
+            if ($bytes.Contains($bad)) { throw "exe 含危险静态导入 $bad, 拒绝发布" }
+          }
+          Write-Host "import guard ok: no WebView2Loader.dll / VCRUNTIME140 / api-ms-win-core-synch"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        # artifact 只是诊断附件, 上传卡住不能阻塞发布 (djdriver #13 实证)
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          name: median-browser
+          if-no-files-found: ignore
+          path: median-browser/${{ env.ASSET }}
+
+      - name: Publish release + backfill version.txt
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $OutputEncoding = [System.Text.Encoding]::UTF8
+          $ver = $env:VER; $tag = $env:TAG; $asset = $env:ASSET; $sha = $env:SHA256
+          $notes = @"
+          Median Browser v$ver - Windows 单文件浏览器, 原生 Win32 界面 + 系统 WebView2 渲染, 单个 exe 免安装。
+
+          ## 本版更新
+          - $env:UPDATE_LOG
+
+          ## 功能
+          - 左侧竖排标签 / 多标签 / 分屏, 主页常用站, 书签 / 历史
+          - 下载中心, 广告过滤 (订阅 + 元素隐藏), 用户脚本 (GM API)
+          - 本地密码库 (DPAPI), 隐私窗口, 阅读模式, 离线保存, 页内查找, 网页翻译
+          - Via 书签导入, 坚果云 WebDAV 同步
+
+          ## 说明
+          - 系统要求: Windows 10 / 11 64 位, 需系统 WebView2 运行时 (Win11 / 新版 Win10 一般自带; 缺失时程序会中文弹窗询问, 同意后才下载微软官方安装器)
+          - 数据在 exe 同目录 MedianBrowser.data 文件夹, 拷贝 exe 时记得一起拷
+          - exe 未做数字签名, 首次运行 SmartScreen 提示时点「更多信息 → 仍要运行」
+          - 名字与图标对齐开源项目 bi-box/Median (GPL-3.0), 本程序为 Windows 本地实现, 不是官方版
+          - 资产: $asset ($env:SIZE 字节), SHA256 ``$sha``
+
+          源码与说明见仓库 median-browser/ 目录, 只保留最新一版 Release。
+          联系方式: Telegram @djkyc
+          "@
+          [System.IO.File]::WriteAllText("notes.md", $notes, [System.Text.UTF8Encoding]::new($false))
+
+          # 先建/传新版 Release, 成功后才删旧版, 中途失败不丢现有发布
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag "median-browser/$asset" --clobber
+            if ($LASTEXITCODE -ne 0) { throw "release upload failed" }
+            gh release edit $tag --title "Median Browser v$ver" --notes-file notes.md
+          } else {
+            gh release create $tag "median-browser/$asset" --title "Median Browser v$ver" --notes-file notes.md
+          }
+          if ($LASTEXITCODE -ne 0) { throw "release publish failed" }
+
+          # 只保留本项目最新一版: 只删 median-browser-v* 的其他 Release, 绝不碰其他项目
+          $tags = gh release list --limit 100 --json tagName --jq '.[].tagName'
+          foreach ($t in $tags) {
+            if ($t -like 'median-browser-v*' -and $t -ne $tag) {
+              Write-Host "delete old release $t"
+              gh release delete $t --yes --cleanup-tag
+              if ($LASTEXITCODE -ne 0) { throw "delete old release $t failed" }
+            }
+          }
+
+          # 回填在线更新版本文件: 版本 / 下载地址 / sha256 / 更新内容四行 (照 djdriver 格式)
+          # 必须 UTF8 无 BOM + LF: 带 BOM 客户端首行版本号校验不过
+          New-Item -ItemType Directory -Force median-browser/update | Out-Null
+          $url = "https://github.com/${{ github.repository }}/releases/download/$tag/$asset"
+          $text = "$ver`n$url`n$sha`n$env:UPDATE_LOG`n"
+          [System.IO.File]::WriteAllText("median-browser/update/version.txt", $text, [System.Text.UTF8Encoding]::new($false))
+          Write-Host "backfill median-browser/update/version.txt: $ver $sha"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add median-browser/update/version.txt
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "median-browser: backfill release sha256 [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+            if ($LASTEXITCODE -ne 0) { throw "backfill push failed" }
+          } else {
+            Write-Host "version file unchanged, no backfill commit"
+          }
+          "median-browser published: $tag $asset sha256 $sha" >> $env:GITHUB_STEP_SUMMARY

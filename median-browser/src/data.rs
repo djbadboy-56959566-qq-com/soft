@@ -1,0 +1,287 @@
+//! Persistent data: one JSON file in MedianBrowser.data beside the exe
+//! (private mode: temp folder). Passwords and the WebDAV password are
+//! stored DPAPI-encrypted (base64) inside it, never in plain text.
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Bookmark {
+    pub title: String,
+    pub url: String,
+    #[serde(default)]
+    pub added: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct HistoryItem {
+    pub title: String,
+    pub url: String,
+    #[serde(default)]
+    pub time: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Shortcut {
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct UserScript {
+    pub name: String,
+    pub matches: Vec<String>,
+    pub code: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub updated: u64,
+    /// GM values: JSON object serialized as string.
+    #[serde(default)]
+    pub values: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Subscription {
+    pub name: String,
+    pub url: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Rule text lives in MedianBrowser.data/subscriptions/<name>.txt,
+    /// not in data.json (keeps per-navigation saves small).
+    #[serde(skip)]
+    pub rules_text: String,
+    #[serde(default)]
+    pub updated: u64,
+    #[serde(default)]
+    pub rule_count: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct DownloadRec {
+    pub id: u64,
+    pub url: String,
+    pub path: String,
+    pub total: i64,
+    pub received: i64,
+    pub state: String, // 进行中/已暂停/已完成/已取消/已中断
+    #[serde(default)]
+    pub time: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Settings {
+    pub engine: String,
+    pub adblock: bool,
+    pub download_dir: String,
+    pub homepage: String, // "home" or a URL
+    pub restore_tabs: bool,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    /// Memory: suspend inactive background tabs (default on).
+    #[serde(default = "default_true")]
+    pub suspend_enabled: bool,
+    /// Idle minutes before a background tab is suspended (1/5/15/30).
+    #[serde(default = "default_suspend_minutes")]
+    pub suspend_minutes: u32,
+    /// Memory: cap WebView2 renderer processes via browser arguments
+    /// (default on; takes effect on next launch).
+    #[serde(default = "default_true")]
+    pub limit_renderer: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            engine: "baidu".into(),
+            adblock: true,
+            download_dir: String::new(),
+            homepage: "home".into(),
+            restore_tabs: false,
+            sidebar_collapsed: false,
+            suspend_enabled: true,
+            suspend_minutes: 5,
+            limit_renderer: true,
+        }
+    }
+}
+
+fn default_suspend_minutes() -> u32 {
+    5
+}
+
+/// OneTab: a group of tabs collected at one moment.
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct OneTabItem {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct OneTabGroup {
+    /// Unix seconds when the group was collected.
+    #[serde(default)]
+    pub time: u64,
+    #[serde(default)]
+    pub items: Vec<OneTabItem>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct WebDavCfg {
+    pub server: String,
+    pub dir: String,
+    pub user: String,
+    /// DPAPI-encrypted password, base64. Plain only if DPAPI unavailable
+    /// (prefixed "plain:" so it is never mistaken for ciphertext).
+    pub pass_enc: String,
+    #[serde(default)]
+    pub last_sync: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Store {
+    #[serde(default)]
+    pub bookmarks: Vec<Bookmark>,
+    #[serde(default)]
+    pub history: Vec<HistoryItem>,
+    #[serde(default)]
+    pub shortcuts: Vec<Shortcut>,
+    #[serde(default)]
+    pub scripts: Vec<UserScript>,
+    #[serde(default)]
+    pub subscriptions: Vec<Subscription>,
+    #[serde(default)]
+    pub custom_rules: String,
+    /// Hosts where adblock is disabled by the user.
+    #[serde(default)]
+    pub adblock_off_sites: Vec<String>,
+    #[serde(default)]
+    pub downloads: Vec<DownloadRec>,
+    #[serde(default)]
+    pub settings: Settings,
+    #[serde(default)]
+    pub webdav: WebDavCfg,
+    /// Whole password vault JSON, DPAPI-encrypted base64.
+    #[serde(default)]
+    pub vault_enc: String,
+    #[serde(default)]
+    pub last_tabs: Vec<String>,
+    #[serde(default)]
+    pub next_download_id: u64,
+    /// OneTab collected groups, oldest first.
+    #[serde(default)]
+    pub onetab: Vec<OneTabGroup>,
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Store {
+            bookmarks: Vec::new(),
+            history: Vec::new(),
+            shortcuts: vec![
+                Shortcut { name: "Google".into(), url: "https://www.google.com/".into() },
+                Shortcut { name: "百度".into(), url: "https://www.baidu.com/".into() },
+                Shortcut { name: "B站".into(), url: "https://www.bilibili.com/".into() },
+                Shortcut { name: "知乎".into(), url: "https://www.zhihu.com/".into() },
+                Shortcut { name: "微博".into(), url: "https://weibo.com/".into() },
+                Shortcut { name: "淘宝".into(), url: "https://www.taobao.com/".into() },
+                Shortcut { name: "京东".into(), url: "https://www.jd.com/".into() },
+                Shortcut { name: "GitHub".into(), url: "https://github.com/".into() },
+            ],
+            scripts: Vec::new(),
+            subscriptions: vec![Subscription {
+                name: "EasyList China（可选订阅）".into(),
+                url: "https://easylist-downloads.adblockplus.org/easylistchina.txt".into(),
+                enabled: false,
+                rules_text: String::new(),
+                updated: 0,
+                rule_count: 0,
+            }],
+            custom_rules: String::new(),
+            adblock_off_sites: Vec::new(),
+            downloads: Vec::new(),
+            settings: Settings::default(),
+            webdav: WebDavCfg {
+                server: "https://dav.jianguoyun.com/dav".into(),
+                dir: "MedianBrowser".into(),
+                user: String::new(),
+                pass_enc: String::new(),
+                last_sync: 0,
+            },
+            vault_enc: String::new(),
+            last_tabs: Vec::new(),
+            next_download_id: 1,
+            onetab: Vec::new(),
+        }
+    }
+}
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Data directory: MedianBrowser.data beside the exe; if that is not
+/// writable (e.g. Program Files), fall back to %LOCALAPPDATA%.
+pub fn data_dir(private: bool) -> PathBuf {
+    if private {
+        let dir = std::env::temp_dir().join(format!("MedianBrowserPrivate-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        return dir;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let dir = parent.join("MedianBrowser.data");
+            if std::fs::create_dir_all(&dir).is_ok() {
+                let probe = dir.join(".write-test");
+                if std::fs::write(&probe, b"1").is_ok() {
+                    let _ = std::fs::remove_file(&probe);
+                    return dir;
+                }
+            }
+        }
+    }
+    let base = std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let dir = base.join("MedianBrowser.data");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+impl Store {
+    pub fn load(dir: &PathBuf) -> Store {
+        let path = dir.join("data.json");
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(store) = serde_json::from_str::<Store>(&text) {
+                return store;
+            }
+            // Corrupt file: keep a copy, start fresh (never silently lose).
+            let _ = std::fs::copy(&path, dir.join("data.json.bak"));
+        }
+        Store::default()
+    }
+    pub fn save(&self, dir: &PathBuf) {
+        if let Ok(text) = serde_json::to_string(self) {
+            let tmp = dir.join("data.json.tmp");
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, dir.join("data.json"));
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct VaultEntry {
+    pub site: String,
+    pub user: String,
+    pub pass: String,
+    #[serde(default)]
+    pub note: String,
+}

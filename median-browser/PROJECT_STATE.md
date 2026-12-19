@@ -1,0 +1,63 @@
+# Median Browser Windows —— 项目状态基线
+
+本文件是本项目唯一状态基线。最后更新：2026-12-19（V0.1.0 首版发布轮）。
+
+## 基本信息
+
+- 形态：Windows 64 位单 exe 轻量浏览器，免安装，约 0.85MB。
+- 技术栈：Rust 原生 Win32 界面 + 系统 WebView2 渲染（非 Tauri/Electron）；
+  WebView2Loader 静态链接 + msvc_shims.c，导入表无 WebView2Loader.dll/
+  urlmon/synchronization/VCRUNTIME，精简版 Windows 可启动。
+- 仓库：djbadboy-56959566-qq-com/soft 的 `median-browser/` 目录；
+  隔离流水线 `.github/workflows/median-browser.yml`，只在
+  `median-browser/**` 变更时触发（update/ 回填除外），改流水线本身不触发，
+  不构建其他项目。
+- 发布：云构建直接发布，只保留本项目最新 Release（tag
+  `median-browser-v<版本>`，资产 `MedianBrowser-v<版本>.exe`）；
+  版本号唯一来源 src/main.rs 的 VERSION 常量，须与 Cargo.toml 一致。
+- 在线更新：关于页检查更新，三条加速线 gh-proxy.com/ghfast.top/
+  ghproxy.net + 直连轮换拉 `median-browser/update/version.txt`
+  （version/url/sha256/size），校验后替换 exe 重启，数据不动。
+- 数据：exe 同目录 `MedianBrowser.data/`（data.json/profile/offline/
+  subscriptions），不可写时回退 %LOCALAPPDATA%。
+- 联系方式：Telegram @djkyc。
+- 名称/图标：用户决定用官方名 Median Browser + 官方图标；本程序为
+  非官方 Windows 版，功能对齐开源 bi-box/Median（GPL-3.0），
+  README/Release 说明须注明非官方。主页大图标保持官方深色图标。
+
+## 已确认功能（勿回滚）
+
+- 左侧竖排标签（展开 170px/折叠 52px，状态持久化）、分屏（拖分隔条、
+  双击半分、每侧地址条、右键在另一侧打开、主栏跟随当前侧）。
+- 主页参考图样式：居中官方图标+标语、搜索胶囊一体化（框内引擎选择）、
+  常用站 4 列+添加卡、底部状态胶囊真实计数；主页搜索/常用站当前
+  标签打开，只有真人点 target=_blank 才开新标签；常用站 × 立即删除。
+- 工具栏扁平圆钮自绘抗锯齿、地址栏胶囊细边、悬停中文 tooltip。
+- 书签/历史/下载中心/广告过滤（订阅+元素隐藏+逐站）/用户脚本 GM API/
+  密码库 DPAPI/隐私窗口/阅读模式/离线保存/页内查找/网页翻译/
+  Via 书签导入/坚果云 WebDAV 同步。
+- 内存优化：后台标签挂起（默认开、5 分钟，当前/分屏/播放/下载不挂起，
+  边栏变淡+月亮，切回恢复）、限制渲染进程（默认开，重启生效）、
+  当前占用显示。
+- OneTab：漏斗按钮一键收起全部普通标签释放内存，按时间分组，
+  「在此窗口中还原」整组/单个还原，删除单个/整组，重启保留。
+- 关于页一键更新（见上）。
+- 防静默失败：窗口先显示、%TEMP%\MedianBrowser.log、中文错误弹窗；
+  STATE 访问 try_borrow，不在 Win32 调用期间持借用。
+
+## 工作约定
+
+- 界面改动先贴全页+局部样式图，用户确认后才编译发布。
+- 云构建直接发布（用户 2026-12-18 standing 规则），发布后回读
+  Release/资产/update 文件核对；服务端校验不等于真机可用，
+  真机验证由用户确认。
+- 构建失败先读 Actions 真实日志/步骤记录再修，不盲猜。
+- 只动 median-browser/ 与本项目流水线，不碰仓库其他项目。
+
+## 已知简化/待验证
+
+- 广告过滤 @@ 例外规则未处理；订阅/脚本变更对新开标签生效；
+  页内查找无匹配计数条；密码填充启发式、无自动保存提示；
+  微软网页翻译国内可用性未验证。
+- V0.1.0 真机待验：挂起实际省内存量、tooltip、OneTab 手感、
+  一键更新全流程（需下一版验证替换重启）。
