@@ -295,7 +295,7 @@ pub fn settings(store: &Store, data_path: &str, mem_text: &str, msg: &str, is_er
          <label>启动时打开（home=主页，或填网址）</label><input data-field=\"homepage\" value=\"{}\" style=\"width:100%\">\
          <label>恢复上次标签</label><select data-field=\"restore_tabs\"><option value=\"no\"{}>否</option><option value=\"yes\"{}>是</option></select>\
          <div style=\"margin-top:12px\"><button class=\"primary\" data-act=\"settings_save\">保存设置</button></div>\
-         <div class=\"mut\" style=\"margin-top:8px\">数据文件夹：{}</div></div>{memory_card}\
+         <div class=\"mut\" style=\"margin-top:8px\">数据文件夹（系统目录，exe 旁边不产生文件）：{}</div></div>{memory_card}\
          <div class=\"card\"><b>坚果云 WebDAV 同步</b><div class=\"mut\">同步书签、用户脚本、常用网站和设置。账号密码只存本机（密码 DPAPI 加密）。坚果云请用应用密码（坚果云网页版→账户信息→安全选项→第三方应用管理）。上传前会先下载合并，不会覆盖丢数据。</div>\
          <label>服务器</label><input data-field=\"wd_server\" value=\"{}\" style=\"width:100%\">\
          <label>目录</label><input data-field=\"wd_dir\" value=\"{}\" style=\"width:100%\">\
@@ -397,7 +397,7 @@ pub fn about(
              <div class=\"flex\" style=\"margin-top:10px\">\
              <button class=\"primary\" data-act=\"install_update\">一键更新安装</button>\
              <button data-act=\"check_update\">重新检查</button></div>\
-             <div class=\"mut\">更新会下载新版 exe、校验 SHA256 后替换当前程序并自动重启；书签/密码等数据在 MedianBrowser.data 里，不受影响。</div>",
+             <div class=\"mut\">更新会下载新版 exe、校验 SHA256 后替换当前程序并自动重启；书签/密码等数据在系统目录 %LOCALAPPDATA%\\MedianBrowser 里，不受影响。</div>",
             esc(new_version),
             esc(version),
         )
@@ -421,7 +421,7 @@ pub fn about(
              <div style=\"text-align:center\" class=\"mut\">版本 v{} · Windows 版（非官方）</div>\
              <div class=\"card\"><b>在线更新</b><div style=\"margin-top:8px\">{update_area}</div></div>\
              <div class=\"card\"><b>关于本程序</b>\
-             <div class=\"mut\" style=\"margin-top:6px\">原生 Win32 + 系统 WebView2，单 exe 无伴随 DLL。功能：左侧竖排标签、分屏、多标签、主页常用站、书签/历史、下载中心、广告过滤（订阅+元素隐藏）、用户脚本（GM API）、本地密码库、隐私窗口、阅读模式、离线保存、页内查找、网页翻译、Via 书签导入、坚果云 WebDAV 同步、后台标签挂起与 OneTab 内存优化。名字与功能对齐开源项目 bi-box/Median（GPL-3.0），本程序为本地构建，不是官方版；已嵌入官方图标。数据在 exe 同目录 MedianBrowser.data 文件夹。</div></div>\
+             <div class=\"mut\" style=\"margin-top:6px\">原生 Win32 + 系统 WebView2，单 exe 无伴随 DLL。功能：左侧竖排标签、分屏、多标签、主页常用站、书签/历史、下载中心、广告过滤（订阅+元素隐藏）、用户脚本（GM API）、本地密码库、隐私窗口、阅读模式、离线保存、页内查找、网页翻译、Via 书签导入、坚果云 WebDAV 同步、后台标签挂起与 OneTab 内存优化。名字与功能对齐开源项目 bi-box/Median（GPL-3.0），本程序为本地构建，不是官方版；已嵌入官方图标。数据存在系统目录 %LOCALAPPDATA%\\MedianBrowser，exe 旁边不产生文件；旧版 exe 旁边的 MedianBrowser.data 首次运行会自动复制迁移过去，旧文件夹可手动删除。</div></div>\
              <div class=\"card\" style=\"padding:11px 13px\"><div style=\"border:1px solid #f2d5a0;background:#fff8ea;border-radius:10px;padding:10px 13px;color:#7a5a12;text-align:center\">声明：仅供个人学习使用，禁止商用。</div></div>{refresh}",
             esc(version),
         ),

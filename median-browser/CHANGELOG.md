@@ -1,5 +1,16 @@
 # Median Browser Windows 变更记录
 
+## V1.0.0 OEM 基线版 — 2026-12-19（同版数据改存系统目录，不升版本号）
+
+用户选定：数据改存系统目录 `%LOCALAPPDATA%\MedianBrowser`
+（data.json/profile/offline/subscriptions），exe 旁边不再产生
+任何文件/文件夹。首次运行若旧 `MedianBrowser.data`（exe 旁或
+旧回退位置 %LOCALAPPDATA%\MedianBrowser.data）有数据且系统
+目录无数据，自动复制迁移并写日志，旧文件夹不自动删除（用户
+手动删），之后只用系统目录。设置页/关于页/README 数据位置
+说明同步。声明保留，OEM 功能全保留，其他功能样式不动。
+同版本号在线更新不会提示，需手动下载覆盖。
+
 ## V1.0.0 OEM 基线版 — 2026-12-19（同版加声明，不升版本号）
 
 关于页底部加浅黄底细边框声明框：「声明：仅供个人学习使用，

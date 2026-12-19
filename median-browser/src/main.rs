@@ -2478,7 +2478,7 @@ fn start_update_install() {
 }
 
 /// Swap the downloaded temp exe in place of the running one, relaunch,
-/// and exit. Data folder (MedianBrowser.data) is untouched.
+/// and exit. Data folder (%LOCALAPPDATA%\MedianBrowser) is untouched.
 fn apply_update(tmp_path: &str, version: &str) {
     let exe = match std::env::current_exe() {
         Ok(e) => e,
@@ -4501,7 +4501,8 @@ fn main() {
     }
     log("window: toolbar children created");
 
-    let data_dir = data::data_dir(private);
+    let (data_dir, migrate_note) = data::data_dir(private);
+    if let Some(note) = migrate_note { log(&note); }
     let store = if private { Store::default() } else { Store::load(&data_dir) };
     SIDEBAR_COLLAPSED.with(|b| b.set(store.settings.sidebar_collapsed));
     log(&format!("data: dir={} bookmarks={} scripts={}", data_dir.display(), store.bookmarks.len(), store.scripts.len()));

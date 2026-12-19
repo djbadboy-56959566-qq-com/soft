@@ -1,4 +1,4 @@
-//! Persistent data: one JSON file in MedianBrowser.data beside the exe
+//! Persistent data: one JSON file in %LOCALAPPDATA%\MedianBrowser
 //! (private mode: temp folder). Passwords and the WebDAV password are
 //! stored DPAPI-encrypted (base64) inside it, never in plain text.
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,7 @@ pub struct Subscription {
     pub url: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Rule text lives in MedianBrowser.data/subscriptions/<name>.txt,
+    /// Rule text lives in <data dir>/subscriptions/<name>.txt,
     /// not in data.json (keeps per-navigation saves small).
     #[serde(skip)]
     pub rules_text: String,
@@ -227,32 +227,100 @@ pub fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Data directory: MedianBrowser.data beside the exe; if that is not
-/// writable (e.g. Program Files), fall back to %LOCALAPPDATA%.
-pub fn data_dir(private: bool) -> PathBuf {
-    if private {
-        let dir = std::env::temp_dir().join(format!("MedianBrowserPrivate-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        return dir;
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            let dir = parent.join("MedianBrowser.data");
-            if std::fs::create_dir_all(&dir).is_ok() {
-                let probe = dir.join(".write-test");
-                if std::fs::write(&probe, b"1").is_ok() {
-                    let _ = std::fs::remove_file(&probe);
-                    return dir;
-                }
-            }
-        }
-    }
+/// System data directory: %LOCALAPPDATA%\MedianBrowser. Nothing is
+/// created beside the exe any more (user decision 2026-12-19).
+pub fn system_data_dir() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
-    let dir = base.join("MedianBrowser.data");
+    base.join("MedianBrowser")
+}
+
+/// Legacy locations used before the move: MedianBrowser.data beside the
+/// exe, or %LOCALAPPDATA%\MedianBrowser.data (old not-writable fallback).
+fn legacy_data_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.join("MedianBrowser.data"));
+        }
+    }
+    if let Ok(base) = std::env::var("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(base).join("MedianBrowser.data"));
+    }
+    dirs
+}
+
+/// Migrate only when the system dir has no data yet and a legacy dir does.
+pub fn should_migrate(system_has_data: bool, legacy_has_data: bool) -> bool {
+    !system_has_data && legacy_has_data
+}
+
+/// Recursively copy src into dst, never overwriting existing files.
+/// Returns (files copied, files failed).
+pub fn copy_dir_missing(src: &std::path::Path, dst: &std::path::Path) -> (usize, usize) {
+    let (mut copied, mut failed) = (0usize, 0usize);
+    if std::fs::create_dir_all(dst).is_err() {
+        return (0, 1);
+    }
+    let entries = match std::fs::read_dir(src) {
+        Ok(e) => e,
+        Err(_) => return (0, 1),
+    };
+    for entry in entries.flatten() {
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => {
+                let (c, f) = copy_dir_missing(&from, &to);
+                copied += c;
+                failed += f;
+            }
+            Ok(_) => {
+                if to.exists() {
+                    continue;
+                }
+                match std::fs::copy(&from, &to) {
+                    Ok(_) => copied += 1,
+                    Err(_) => failed += 1,
+                }
+            }
+            Err(_) => failed += 1,
+        }
+    }
+    (copied, failed)
+}
+
+/// Data directory plus an optional migration note for the log.
+/// First run after the move: if a legacy MedianBrowser.data holds data
+/// and the system dir does not, copy it over (legacy folder is kept,
+/// the user deletes it manually; from then on only the system dir is used).
+pub fn data_dir(private: bool) -> (PathBuf, Option<String>) {
+    if private {
+        let dir = std::env::temp_dir().join(format!("MedianBrowserPrivate-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        return (dir, None);
+    }
+    let dir = system_data_dir();
     let _ = std::fs::create_dir_all(&dir);
-    dir
+    let system_has_data = dir.join("data.json").exists();
+    let mut note = None;
+    for legacy in legacy_data_dirs() {
+        if legacy == dir {
+            continue;
+        }
+        let legacy_has_data = legacy.join("data.json").exists();
+        if should_migrate(system_has_data, legacy_has_data) {
+            let (copied, failed) = copy_dir_missing(&legacy, &dir);
+            note = Some(format!(
+                "data: migrated {copied} files ({failed} failed) from legacy {} to {}; legacy folder kept, delete it manually",
+                legacy.display(),
+                dir.display()
+            ));
+            break;
+        }
+    }
+    (dir, note)
 }
 
 impl Store {

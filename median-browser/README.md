@@ -33,8 +33,9 @@ WebView2 渲染，功能对齐安卓版 Median。这是非官方 Windows 版，�
 ## 怎么用
 
 1. 下载 `dj.MedianBrowser-v1.0.0.exe`，双击运行，免安装。
-2. 数据存在 exe 同目录 `MedianBrowser.data` 文件夹，拷走 exe 时
-   把文件夹一起拷走；目录不可写时自动改存本地 AppData。
+2. 数据存在系统目录 `%LOCALAPPDATA%\MedianBrowser`，exe 旁边
+   不产生任何文件。旧版 exe 旁边的 `MedianBrowser.data` 首次
+   运行会自动复制迁移到系统目录，旧文件夹确认无误后可手动删除。
 3. 工具栏蓝色漏斗是 OneTab；☰ 主菜单进书签/历史/下载/脚本/
    密码库/设置同步/关于。
 
@@ -52,7 +53,7 @@ WebView2 渲染，功能对齐安卓版 Median。这是非官方 Windows 版，�
 （gh-proxy.com / ghfast.top / ghproxy.net）加 GitHub 直连，拉取
 `median-browser/update/version.txt`（version/url/sha256/size 四行），
 发现新版一键下载、校验 SHA256、替换 exe 并自动重启，
-`MedianBrowser.data` 数据不动。
+系统目录里的数据不动。
 
 ## 构建
 

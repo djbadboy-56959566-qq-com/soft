@@ -1,6 +1,6 @@
 # Median Browser Windows —— 项目状态基线
 
-本文件是本项目唯一状态基线。最后更新：2026-12-19（V1.0.0 OEM 基线版，同版加声明）。
+本文件是本项目唯一状态基线。最后更新：2026-12-19（V1.0.0 OEM 基线版，同版数据改存系统目录）。
 
 ## 基本信息
 
@@ -18,8 +18,11 @@
 - 在线更新：关于页检查更新，三条加速线 gh-proxy.com/ghfast.top/
   ghproxy.net + 直连轮换拉 `median-browser/update/version.txt`
   （version/url/sha256/size），校验后替换 exe 重启，数据不动。
-- 数据：exe 同目录 `MedianBrowser.data/`（data.json/profile/offline/
-  subscriptions），不可写时回退 %LOCALAPPDATA%。
+- 数据：系统目录 `%LOCALAPPDATA%\MedianBrowser/`（data.json/profile/
+  offline/subscriptions），exe 旁边不产生任何文件（用户 2026-12-19
+  选定）。首次运行若旧 `MedianBrowser.data`（exe 旁或旧回退位置）
+  有数据且系统目录无数据，自动复制迁移并写日志，旧文件夹不自动
+  删除、用户手动删，之后只用系统目录。
 - 联系方式：Telegram @djkyc。
 - 名称/图标：用户决定用官方名 Median Browser + 官方图标；本程序为
   非官方 Windows 版，功能对齐开源 bi-box/Median（GPL-3.0），
