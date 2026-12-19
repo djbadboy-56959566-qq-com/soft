@@ -272,11 +272,12 @@ jobs:
             }
           }
 
-          # 回填在线更新版本文件: 版本 / 下载地址 / sha256 / 更新内容四行 (照 djdriver 格式)
+          # 回填在线更新版本文件: version=/url=/sha256=/size= 四行 (客户端 parse_update_file 格式)
           # 必须 UTF8 无 BOM + LF: 带 BOM 客户端首行版本号校验不过
           New-Item -ItemType Directory -Force median-browser/update | Out-Null
           $url = "https://github.com/${{ github.repository }}/releases/download/$tag/$asset"
-          $text = "$ver`n$url`n$sha`n$env:UPDATE_LOG`n"
+          $size = (Get-Item "median-browser/$asset").Length
+          $text = "version=$ver`nurl=$url`nsha256=$sha`nsize=$size`n"
           [System.IO.File]::WriteAllText("median-browser/update/version.txt", $text, [System.Text.UTF8Encoding]::new($false))
           Write-Host "backfill median-browser/update/version.txt: $ver $sha"
           git config user.name "github-actions[bot]"
