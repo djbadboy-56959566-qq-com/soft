@@ -1,6 +1,6 @@
 # Median Browser Windows —— 项目状态基线
 
-本文件是本项目唯一状态基线。最后更新：2026-12-19（V0.1.0 首版发布轮）。
+本文件是本项目唯一状态基线。最后更新：2026-12-19（V1.0.0 首版发布轮）。
 
 ## 基本信息
 
@@ -13,7 +13,7 @@
   `median-browser/**` 变更时触发（update/ 回填除外），改流水线本身不触发，
   不构建其他项目。
 - 发布：云构建直接发布，只保留本项目最新 Release（tag
-  `median-browser-v<版本>`，资产 `MedianBrowser-v<版本>.exe`）；
+  `median-browser-v<版本>`，资产 `dj.MedianBrowser-v<版本>.exe`（随版本号改名））；
   版本号唯一来源 src/main.rs 的 VERSION 常量，须与 Cargo.toml 一致。
 - 在线更新：关于页检查更新，三条加速线 gh-proxy.com/ghfast.top/
   ghproxy.net + 直连轮换拉 `median-browser/update/version.txt`
@@ -59,5 +59,5 @@
 - 广告过滤 @@ 例外规则未处理；订阅/脚本变更对新开标签生效；
   页内查找无匹配计数条；密码填充启发式、无自动保存提示；
   微软网页翻译国内可用性未验证。
-- V0.1.0 真机待验：挂起实际省内存量、tooltip、OneTab 手感、
+- V1.0.0 真机待验：挂起实际省内存量、tooltip、OneTab 手感、
   一键更新全流程（需下一版验证替换重启）。

@@ -244,7 +244,7 @@ pub fn http_download(
     };
     let wh = winhttp().ok_or("系统缺少 winhttp.dll，无法联网下载")?;
     unsafe {
-        let agent = wide("MedianBrowser/0.1.0");
+        let agent = wide("MedianBrowser/1.0.0");
         let session = (wh.open)(PCWSTR(agent.as_ptr()), 1, PCWSTR::null(), PCWSTR::null(), 0);
         if session.is_null() {
             return Err("WinHttpOpen 失败".into());

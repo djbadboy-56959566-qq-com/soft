@@ -45,7 +45,7 @@ jobs:
         run: |
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           # 版本号唯一来源: src/main.rs 的 VERSION 常量, 须与 Cargo.toml 一致
-          # 首版发布 v0.1.0 前, 先把两处都改成 0.1.0 再推送 (当前源码是 1.0.0)
+          # 首版 v1.0.0, 资产名 dj.MedianBrowser-v<版本>.exe 随版本号改名
           $src = Get-Content median-browser/src/main.rs -Raw -Encoding UTF8
           if ($src -notmatch 'const VERSION: &str = "([0-9]+\.[0-9]+\.[0-9]+)"') { throw "src/main.rs 里找不到 VERSION 常量" }
           $ver = $Matches[1]
@@ -56,9 +56,9 @@ jobs:
           if (-not $log) { $log = "Median Browser v$ver" }
           "VER=$ver" >> $env:GITHUB_ENV
           "TAG=median-browser-v$ver" >> $env:GITHUB_ENV
-          "ASSET=MedianBrowser-v$ver.exe" >> $env:GITHUB_ENV
+          "ASSET=dj.MedianBrowser-v$ver.exe" >> $env:GITHUB_ENV
           "UPDATE_LOG=$log" >> $env:GITHUB_ENV
-          Write-Host "version=$ver tag=median-browser-v$ver asset=MedianBrowser-v$ver.exe"
+          Write-Host "version=$ver tag=median-browser-v$ver asset=dj.MedianBrowser-v$ver.exe"
 
       - name: Cache zig
         id: cache-zig

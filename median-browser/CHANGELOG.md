@@ -1,8 +1,8 @@
 # Median Browser Windows 变更记录
 
-## V0.1.0 — 2026-12-19（首版：内存优化+一键更新+OneTab+悬停提示）
+## V1.0.0 — 2026-12-19（首版：内存优化+一键更新+OneTab+悬停提示）
 
-版本号统一为 0.1.0（Cargo.toml + 程序内 VERSION）。成品
+版本号统一为 1.0.0（Cargo.toml + 程序内 VERSION）。成品
 849,408 字节单 exe 无伴随 DLL，
 sha256 `ef15291f60c5cc23bcad663f1844b3a06829521b797b86f3d147e5d668281019`，
 留在 target/ 未覆盖交付版、未发布 GitHub。本程序为非官方 Windows 版。
@@ -16,7 +16,7 @@ sha256 `ef15291f60c5cc23bcad663f1844b3a06829521b797b86f3d147e5d668281019`，
    下载的标签不挂起；挂起标签边栏变淡+月亮标记，切回自动恢复；
    挂起/恢复写日志。设置存 data.json，新字段带默认值兼容旧数据。
 2. 关于页一键更新：关于弹窗改为内部关于页（官方图标、Median
-   Browser、v0.1.0、检查更新按钮）。后台拉
+   Browser、v1.0.0、检查更新按钮）。后台拉
    median-browser/update/version.txt（version=/url=/sha256=/size=），
    三条加速线路（gh-proxy.com/ghfast.top/ghproxy.net 前缀）+直连
    轮换；发现新版显示版本号+一键更新安装，下载进度（百分比+线路名）
