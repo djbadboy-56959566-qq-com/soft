@@ -204,6 +204,38 @@ fn draw_prompt_icon(hdc: Gdi::HDC, icon: u8, cx: i32, cy: i32) {
             polyline(hdc, &[(cx + 4, cy - 6), (cx + 10, cy), (cx + 4, cy + 6)], white, 2);
             polyline(hdc, &[(cx + 2, cy - 7), (cx - 2, cy + 7)], white, 2);
         }
+        4 | 5 | 6 | 7 => {
+            // info / question / error / warning: ring + glyph
+            // (error and warning also recolor the title bar, see
+            // prompt_accent)
+            unsafe {
+                let pen = Gdi::CreatePen(Gdi::PS_SOLID, tpen(2), rgb(255, 255, 255));
+                let old_p = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(pen.0));
+                let old_b = Gdi::SelectObject(hdc, Gdi::GetStockObject(Gdi::NULL_BRUSH));
+                let r = trect(&RECT { left: cx - 9, top: cy - 9, right: cx + 9, bottom: cy + 9 });
+                let _ = Gdi::Ellipse(hdc, r.left, r.top, r.right, r.bottom);
+                let _ = Gdi::SelectObject(hdc, old_p);
+                let _ = Gdi::SelectObject(hdc, old_b);
+                let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(pen.0));
+            }
+            // glyphs as strokes (this runs inside the supersample pass)
+            match icon {
+                4 => {
+                    circle_fill(hdc, &RECT { left: cx - 1, top: cy - 7, right: cx + 2, bottom: cy - 4 }, white);
+                    polyline(hdc, &[(cx, cy - 1), (cx, cy + 6)], white, 2);
+                }
+                5 => {
+                    polyline(hdc, &[(cx - 4, cy - 4), (cx - 2, cy - 7), (cx + 2, cy - 7),
+                                    (cx + 4, cy - 4), (cx + 4, cy - 1), (cx, cy + 2), (cx, cy + 4)],
+                             white, 2);
+                    circle_fill(hdc, &RECT { left: cx - 1, top: cy + 6, right: cx + 2, bottom: cy + 8 }, white);
+                }
+                _ => {
+                    polyline(hdc, &[(cx, cy - 6), (cx, cy + 2)], white, 2);
+                    circle_fill(hdc, &RECT { left: cx - 1, top: cy + 5, right: cx + 2, bottom: cy + 8 }, white);
+                }
+            }
+        }
         _ => {
             // key: ring + shaft + teeth
             unsafe {
@@ -236,22 +268,96 @@ pub fn draw_sunglasses(hdc: Gdi::HDC, cx: i32, cy: i32, c: (u32, u32, u32)) {
     }
 }
 
-// ---------- 2. centered rounded prompt (password save/update, default browser) ----------
+// ---------- 2. centered rounded prompt (ALL dialogs, v1.3.0 item 10) ----------
+// Baseline rule: every popup in the program (info / confirm / error /
+// input / password save-update / script install / ...) goes through
+// this self-drawn centered rounded theme window; system MessageBox
+// is only the fallback when this window cannot be created, plus the
+// panic/crash handlers in main.rs where creating a window is unsafe.
+#[derive(Clone)]
 struct PromptSpec {
     title: String,
     icon: u8,
     lines: Vec<String>,
     buttons: Vec<String>,
+    /// Button chosen by Enter and painted as primary.
+    default_idx: usize,
+    /// First body line bold (headline style); message dialogs opt out.
+    bold_first: bool,
+    /// Full text for Ctrl+C.
+    copy_text: String,
 }
 thread_local! {
     static PROMPT: RefCell<Option<PromptSpec>> = const { RefCell::new(None) };
     static PROMPT_RESULT: Cell<i32> = const { Cell::new(-2) };
     static PROMPT_HOVER: Cell<i32> = const { Cell::new(-1) };
     static PROMPT_WIN: Cell<isize> = const { Cell::new(0) };
+    static PROMPT_SCROLL: Cell<i32> = const { Cell::new(0) };
+    /// Shared modal depth (prompt + input prompt): the main window is
+    /// re-enabled only when the outermost dialog closes.
+    static MODAL_DEPTH: Cell<i32> = const { Cell::new(0) };
+}
+
+fn modal_enter(main: HWND) {
+    let depth = MODAL_DEPTH.with(|c| c.get());
+    MODAL_DEPTH.with(|c| c.set(depth + 1));
+    if depth == 0 && !main.0.is_null() {
+        unsafe { let _ = EnableWindow(main, false); }
+    }
+}
+
+fn modal_exit(main: HWND) {
+    let depth = (MODAL_DEPTH.with(|c| c.get()) - 1).max(0);
+    MODAL_DEPTH.with(|c| c.set(depth));
+    if depth == 0 && !main.0.is_null() {
+        unsafe {
+            let _ = EnableWindow(main, true);
+            let _ = SetForegroundWindow(main);
+        }
+    }
+}
+
+/// Title-bar / primary-button color: theme, except error (red) and
+/// warning (amber) dialogs carry their own error styling.
+fn prompt_accent(icon: u8) -> (u32, u32, u32) {
+    match icon {
+        6 => (0xC0, 0x39, 0x2B),
+        7 => (0xD9, 0x8E, 0x00),
+        _ => theme_primary(),
+    }
 }
 
 fn prompt_size(spec: &PromptSpec) -> (i32, i32) {
-    (440, 52 + spec.lines.len() as i32 * 23 + 66)
+    let text_w = spec.lines.iter()
+        .map(|l| logic::text_width_est(l, 13)).max().unwrap_or(0) + 48;
+    let btn_w: i32 = spec.buttons.iter()
+        .map(|b| (logic::text_width_est(b, 13) + 38).max(92) + 10).sum::<i32>() + 26;
+    let (screen_w, screen_h) = unsafe {
+        (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
+    };
+    let w = text_w.max(btn_w).clamp(420, 600).min((screen_w - 32).max(320));
+    let h = (52 + spec.lines.len() as i32 * 23 + 66)
+        .min((screen_h - 80).max(260));
+    (w, h)
+}
+
+/// How far the body can scroll (0 when everything fits).
+fn prompt_max_scroll(h: i32, line_count: usize) -> i32 {
+    (66 + line_count as i32 * 23 - (h - 58)).max(0)
+}
+
+fn prompt_scroll_by(hwnd: HWND, delta: i32) {
+    let lines = PROMPT.with(|p| {
+        p.try_borrow().ok().and_then(|p| p.as_ref().map(|s| s.lines.len()))
+    }).unwrap_or(0);
+    let mut rc = RECT::default();
+    unsafe { let _ = GetClientRect(hwnd, &mut rc); }
+    let max = prompt_max_scroll(rc.bottom, lines);
+    let next = (PROMPT_SCROLL.with(|c| c.get()) + delta).clamp(0, max);
+    if next != PROMPT_SCROLL.with(|c| c.get()) {
+        PROMPT_SCROLL.with(|c| c.set(next));
+        unsafe { let _ = Gdi::InvalidateRect(Some(hwnd), None, false); }
+    }
 }
 
 fn prompt_btn_rects(w: i32, h: i32, buttons: &[String]) -> Vec<RECT> {
@@ -284,27 +390,43 @@ extern "system" fn prompt_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
                 let spec = PROMPT.with(|p| {
-                    p.try_borrow().ok().and_then(|p| {
-                        p.as_ref().map(|s| (s.title.clone(), s.icon, s.lines.clone(), s.buttons.clone()))
-                    })
+                    p.try_borrow().ok().and_then(|p| p.as_ref().cloned())
                 });
-                if let Some((title, icon, lines, buttons)) = spec {
+                if let Some(spec) = spec {
+                    let (title, icon, lines, buttons) =
+                        (spec.title, spec.icon, spec.lines, spec.buttons);
                     let hover = PROMPT_HOVER.with(|c| c.get());
-                    let primary = theme_primary();
+                    let scroll = PROMPT_SCROLL.with(|c| c.get());
+                    let primary = prompt_accent(icon);
+                    let max_scroll = prompt_max_scroll(rc.bottom, lines.len());
                     with_supersample(hdc, &rc, |mem| {
                         fill(mem, &rc, (0xFF, 0xFF, 0xFF));
                         rounded_rect_fill(mem, &rc, 16, (0xFF, 0xFF, 0xFF),
-                                          Some((0xD5, 0xDC, 0xE8)));
+                                          Some(if icon == 6 { (0xE6, 0xB8, 0xB0) } else { (0xD5, 0xDC, 0xE8) }));
                         // theme title bar (rounded top, square bottom overlap)
                         let bar = RECT { left: 0, top: 0, right: rc.right, bottom: 52 };
                         rounded_rect_fill(mem, &bar, 16, primary, None);
                         fill(mem, &RECT { left: 0, top: 36, right: rc.right, bottom: 52 }, primary);
                         draw_prompt_icon(mem, icon, 30, 26);
+                        // scrollbar thumb when the body overflows
+                        if max_scroll > 0 {
+                            let track = RECT { left: rc.right - 11, top: 60,
+                                               right: rc.right - 5, bottom: rc.bottom - 60 };
+                            rounded_rect_fill(mem, &track, 3, (0xE6, 0xED, 0xF5), None);
+                            let view = (rc.bottom - 58 - 66).max(1);
+                            let total = view + max_scroll;
+                            let thumb_h = ((track.bottom - track.top) * view / total).max(28);
+                            let thumb_y = track.top + (track.bottom - track.top - thumb_h)
+                                * scroll.min(max_scroll) / max_scroll;
+                            rounded_rect_fill(mem, &RECT { left: track.left, top: thumb_y,
+                                right: track.right, bottom: thumb_y + thumb_h }, 3,
+                                (0xB9, 0xC6, 0xD6), None);
+                        }
                         // button shapes
                         for (i, brc) in prompt_btn_rects(rc.right, rc.bottom, &buttons).iter().enumerate() {
-                            if i == 0 {
+                            if i == spec.default_idx {
                                 rounded_rect_fill(mem, brc, 10,
-                                    if hover == 0 { logic::darken(primary, 0.12) } else { primary }, None);
+                                    if hover == i as i32 { logic::darken(primary, 0.12) } else { primary }, None);
                             } else {
                                 rounded_rect_fill(mem, brc, 10,
                                     if hover == i as i32 { theme_hover() } else { (0xFF, 0xFF, 0xFF) },
@@ -320,18 +442,25 @@ extern "system" fn prompt_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                               &RECT { left: rc.right - 44, top: 0, right: rc.right - 8, bottom: 52 },
                               18, false, (0xFF, 0xFF, 0xFF),
                               Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                    // body text, clipped between title bar and buttons
+                    let saved_dc = Gdi::SaveDC(hdc);
+                    let _ = Gdi::IntersectClipRect(hdc, 0, 52, rc.right, rc.bottom - 58);
                     for (i, line) in lines.iter().enumerate() {
-                        let y = 66 + i as i32 * 23;
+                        let y = 66 + i as i32 * 23 - scroll;
+                        if y + 23 < 52 || y > rc.bottom - 58 {
+                            continue;
+                        }
                         draw_text(hdc, line,
                                   &RECT { left: 22, top: y, right: rc.right - 22, bottom: y + 23 },
-                                  13, i == 0, COL_TEXT,
+                                  13, spec.bold_first && i == 0, COL_TEXT,
                                   Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
                     }
+                    let _ = Gdi::RestoreDC(hdc, saved_dc);
                     for (i, (label, brc)) in buttons.iter()
                         .zip(prompt_btn_rects(rc.right, rc.bottom, &buttons)).enumerate()
                     {
-                        draw_text(hdc, label, &brc, 13, i == 0,
-                                  if i == 0 { (0xFF, 0xFF, 0xFF) } else { COL_TEXT },
+                        draw_text(hdc, label, &brc, 13, i == spec.default_idx,
+                                  if i == spec.default_idx { (0xFF, 0xFF, 0xFF) } else { COL_TEXT },
                                   Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
                     }
                 }
@@ -374,10 +503,41 @@ extern "system" fn prompt_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 LRESULT(0)
             }
+            0x020A => {
+                // WM_MOUSEWHEEL: scroll long dialog bodies
+                let delta = (((wparam.0 >> 16) & 0xffff) as i16) as i32;
+                prompt_scroll_by(hwnd, -delta / 120 * 69);
+                LRESULT(0)
+            }
             WM_KEYDOWN => {
                 match wparam.0 {
                     0x1B => prompt_close(-1), // Esc
-                    0x0D => prompt_close(0),  // Enter = primary button
+                    0x0D => {
+                        // Enter = default button
+                        let idx = PROMPT.with(|p| {
+                            p.try_borrow().ok()
+                                .and_then(|p| p.as_ref().map(|s| s.default_idx))
+                        }).unwrap_or(0);
+                        prompt_close(idx as i32);
+                    }
+                    0x26 => prompt_scroll_by(hwnd, -23),  // Up
+                    0x28 => prompt_scroll_by(hwnd, 23),   // Down
+                    0x21 => prompt_scroll_by(hwnd, -230), // PgUp
+                    0x22 => prompt_scroll_by(hwnd, 230),  // PgDn
+                    0x24 => prompt_scroll_by(hwnd, -100000), // Home
+                    0x23 => prompt_scroll_by(hwnd, 100000),  // End
+                    0x43 => {
+                        // Ctrl+C copies the full dialog text
+                        if GetKeyState(VK_CONTROL.0 as i32) < 0 {
+                            let text = PROMPT.with(|p| {
+                                p.try_borrow().ok()
+                                    .and_then(|p| p.as_ref().map(|s| s.copy_text.clone()))
+                            }).unwrap_or_default();
+                            if !text.is_empty() {
+                                clipboard_set_text(&text);
+                            }
+                        }
+                    }
                     _ => {}
                 }
                 LRESULT(0)
@@ -398,20 +558,103 @@ extern "system" fn prompt_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 }
 
 /// Modal centered rounded prompt following the theme color.
-/// Returns the clicked button index, or -1 for ×/Esc/close.
-/// Falls back to a plain MessageBox only if window creation fails,
-/// so a password prompt is never silently lost.
+/// Returns the clicked button index, or -1 for ×/Esc/close (and if
+/// the window cannot be created, logged — never silently "yes").
+/// Lines are wrapped to the dialog width; long bodies scroll with
+/// the wheel / arrow keys, Ctrl+C copies the full text. This is the
+/// one dialog every popup in the program must use (item 10 baseline).
 pub fn show_prompt(title: &str, icon: u8, lines: Vec<String>, buttons: Vec<String>) -> i32 {
+    let copy_text = lines.join("\n");
+    let wrapped: Vec<String> = lines.iter()
+        .flat_map(|l| logic::wrap_dialog_text(l, 552, 13)).collect();
+    show_prompt_spec(PromptSpec {
+        title: title.to_string(), icon, lines: wrapped, buttons,
+        default_idx: 0, bold_first: true, copy_text,
+    }).unwrap_or(-1)
+}
+
+/// MessageBox-style dialog on the same rounded window: `style` is a
+/// raw MB_* bitmask, the return is the raw ID* result, preserving
+/// 是/否 and 确定/取消 semantics (×/Esc map to 否/取消). None means
+/// the window could not be created and the caller must fall back to
+/// the system MessageBox so the message is never lost.
+pub fn show_message_dialog(text: &str, style: u32) -> Option<i32> {
+    let (labels, results, close_result): (Vec<&str>, Vec<i32>, i32) =
+        match style & 0x0000_000F {
+            0x1 => (vec!["确定", "取消"], vec![1, 2], 2),          // MB_OKCANCEL
+            0x2 => (vec!["中止", "重试", "忽略"], vec![3, 4, 5], 3), // MB_ABORTRETRYIGNORE
+            0x3 => (vec!["是", "否", "取消"], vec![6, 7, 2], 2),  // MB_YESNOCANCEL
+            0x4 => (vec!["是", "否"], vec![6, 7], 7),             // MB_YESNO
+            0x5 => (vec!["重试", "取消"], vec![4, 2], 2),          // MB_RETRYCANCEL
+            0x6 => (vec!["取消", "重试", "继续"], vec![2, 10, 11], 2), // MB_CANCELTRYCONTINUE
+            _ => (vec!["确定"], vec![1], 1),                      // MB_OK
+        };
+    let (icon, title) = match style & 0x0000_00F0 {
+        0x10 => (6, "出错了"),   // MB_ICONERROR
+        0x20 => (5, "请确认"),   // MB_ICONQUESTION
+        0x30 => (7, "注意"),     // MB_ICONWARNING
+        0x40 => (4, "提示"),     // MB_ICONINFORMATION
+        _ => (4, "Median Browser"),
+    };
+    // MB_DEFBUTTON2/3/4 shift the Enter/default button
+    let default_idx = match style & 0x0000_0F00 {
+        0x0100 => 1,
+        0x0200 => 2,
+        0x0300 => 3,
+        _ => 0,
+    }.min(labels.len() - 1);
+    let choice = show_prompt_spec(PromptSpec {
+        title: title.to_string(),
+        icon,
+        lines: logic::wrap_dialog_text(text, 552, 13),
+        buttons: labels.iter().map(|s| s.to_string()).collect(),
+        default_idx,
+        bold_first: false,
+        copy_text: text.to_string(),
+    })?;
+    if choice < 0 {
+        Some(close_result)
+    } else {
+        Some(results.get(choice as usize).copied().unwrap_or(close_result))
+    }
+}
+
+fn show_prompt_spec(spec: PromptSpec) -> Option<i32> {
     let main = with_state(|s| s.hwnd).unwrap_or_default();
-    let spec = PromptSpec { title: title.to_string(), icon, lines, buttons };
     let (w, h) = prompt_size(&spec);
-    PROMPT.with(|p| {
-        if let Ok(mut p) = p.try_borrow_mut() {
-            *p = Some(spec);
-        }
+    // A dialog can be re-entered from the modal loop (net completion,
+    // timer): stack the previous dialog and hide its window so the
+    // two never paint over each other, restore it afterwards.
+    let prev_spec = PROMPT.with(|p| {
+        p.try_borrow_mut().ok().and_then(|mut p| p.replace(spec))
     });
+    let prev_result = PROMPT_RESULT.with(|c| c.get());
+    let prev_hover = PROMPT_HOVER.with(|c| c.get());
+    let prev_scroll = PROMPT_SCROLL.with(|c| c.get());
+    let prev_win = PROMPT_WIN.with(|c| c.get());
     PROMPT_RESULT.with(|c| c.set(-2));
     PROMPT_HOVER.with(|c| c.set(-1));
+    PROMPT_SCROLL.with(|c| c.set(0));
+    let restore = |result: Option<i32>| -> Option<i32> {
+        PROMPT.with(|p| {
+            if let Ok(mut p) = p.try_borrow_mut() {
+                *p = prev_spec.clone();
+            }
+        });
+        PROMPT_RESULT.with(|c| c.set(prev_result));
+        PROMPT_HOVER.with(|c| c.set(prev_hover));
+        PROMPT_SCROLL.with(|c| c.set(prev_scroll));
+        PROMPT_WIN.with(|c| c.set(prev_win));
+        if prev_win != 0 {
+            unsafe {
+                let _ = ShowWindow(HWND(prev_win as *mut _), SW_SHOW);
+                let _ = SetForegroundWindow(HWND(prev_win as *mut _));
+                let _ = SetFocus(Some(HWND(prev_win as *mut _)));
+                let _ = Gdi::InvalidateRect(Some(HWND(prev_win as *mut _)), None, false);
+            }
+        }
+        result
+    };
     unsafe {
         let class_name = wide("MedianPromptWnd");
         let hinstance = GetModuleHandleW(None).map(|hh| HINSTANCE(hh.0)).unwrap_or_default();
@@ -425,18 +668,25 @@ pub fn show_prompt(title: &str, icon: u8, lines: Vec<String>, buttons: Vec<Strin
             ..Default::default()
         };
         let _ = RegisterClassW(&wc);
-        // centered on the main window
+        // centered on the main window, or on screen before it exists
+        // (early startup dialogs like the WebView2 runtime question)
         let mut mrc = RECT::default();
-        let _ = GetWindowRect(main, &mut mrc);
-        let x = (mrc.left + mrc.right) / 2 - w / 2;
-        let y = (mrc.top + mrc.bottom) / 2 - h / 2;
+        let have_main = !main.0.is_null() && GetWindowRect(main, &mut mrc).is_ok()
+            && mrc.right > mrc.left;
+        let (cx, cy) = if have_main {
+            ((mrc.left + mrc.right) / 2, (mrc.top + mrc.bottom) / 2)
+        } else {
+            (GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2)
+        };
+        let x = (cx - w / 2).max(0);
+        let y = (cy - h / 2).max(0);
         let win = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             PCWSTR(class_name.as_ptr()),
             PCWSTR::null(),
             WS_POPUP,
             x, y, w, h,
-            Some(main),
+            if have_main { Some(main) } else { None },
             None,
             Some(hinstance),
             None,
@@ -444,19 +694,17 @@ pub fn show_prompt(title: &str, icon: u8, lines: Vec<String>, buttons: Vec<Strin
         let win = match win {
             Ok(win) if !win.0.is_null() => win,
             _ => {
-                log("prompt: window creation failed, MessageBox fallback");
-                PROMPT.with(|p| {
-                    if let Ok(mut p) = p.try_borrow_mut() {
-                        *p = None;
-                    }
-                });
-                return -1;
+                log("prompt: window creation failed");
+                return restore(None);
             }
         };
         let rgn = Gdi::CreateRoundRectRgn(0, 0, w + 1, h + 1, 32, 32);
         let _ = Gdi::SetWindowRgn(win, Some(rgn), true);
+        if prev_win != 0 {
+            let _ = ShowWindow(HWND(prev_win as *mut _), SW_HIDE);
+        }
         PROMPT_WIN.with(|c| c.set(win.0 as isize));
-        let _ = EnableWindow(main, false);
+        modal_enter(main);
         let _ = ShowWindow(win, SW_SHOW);
         let _ = SetForegroundWindow(win);
         let _ = SetFocus(Some(win));
@@ -472,15 +720,9 @@ pub fn show_prompt(title: &str, icon: u8, lines: Vec<String>, buttons: Vec<Strin
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        let _ = EnableWindow(main, true);
-        let _ = SetForegroundWindow(main);
+        modal_exit(main);
         let result = PROMPT_RESULT.with(|c| c.get());
-        PROMPT.with(|p| {
-            if let Ok(mut p) = p.try_borrow_mut() {
-                *p = None;
-            }
-        });
-        result
+        restore(Some(result))
     }
 }
 
@@ -697,11 +939,39 @@ fn show_list_popup(anchor: POINT, spec: PopupSpec) {
     }
 }
 
-// ---------- one-line input prompt (new bookmark group) ----------
+// ---------- one-line input prompt (same rounded theme window) ----------
 thread_local! {
     static INPUT_RESULT: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
     static INPUT_EDIT: Cell<isize> = const { Cell::new(0) };
     static INPUT_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
+    static INPUT_HOVER: Cell<i32> = const { Cell::new(-1) };
+}
+
+/// Painted 确定/取消 button rects (no system BUTTON children).
+fn input_btn_rects(w: i32, h: i32) -> [RECT; 2] {
+    [RECT { left: w - 108, top: h - 52, right: w - 18, bottom: h - 18 },
+     RECT { left: w - 206, top: h - 52, right: w - 116, bottom: h - 18 }]
+}
+
+fn input_close(hwnd: HWND, ok: bool) {
+    let text = if ok {
+        let edit = HWND(INPUT_EDIT.with(|c| c.get()) as *mut _);
+        let mut buf = vec![0u16; 512];
+        let n = unsafe { GetWindowTextW(edit, &mut buf) };
+        if n > 0 {
+            String::from_utf16_lossy(&buf[..n as usize]).trim().to_string()
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    INPUT_RESULT.with(|r| {
+        if let Ok(mut r) = r.try_borrow_mut() {
+            *r = Some(if text.is_empty() { None } else { Some(text) });
+        }
+    });
+    unsafe { let _ = DestroyWindow(hwnd); }
 }
 
 extern "system" fn input_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -715,67 +985,94 @@ extern "system" fn input_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let title = INPUT_TITLE.with(|t| {
                     t.try_borrow().map(|t| t.clone()).unwrap_or_default()
                 });
+                let hover = INPUT_HOVER.with(|c| c.get());
+                let primary = theme_primary();
                 with_supersample(hdc, &rc, |mem| {
                     fill(mem, &rc, (0xFF, 0xFF, 0xFF));
-                    rounded_rect_fill(mem, &rc, 14, (0xFF, 0xFF, 0xFF),
+                    rounded_rect_fill(mem, &rc, 16, (0xFF, 0xFF, 0xFF),
                                       Some((0xD5, 0xDC, 0xE8)));
-                    let bar = RECT { left: 0, top: 0, right: rc.right, bottom: 46 };
-                    rounded_rect_fill(mem, &bar, 14, theme_primary(), None);
-                    fill(mem, &RECT { left: 0, top: 32, right: rc.right, bottom: 46 },
-                         theme_primary());
+                    let bar = RECT { left: 0, top: 0, right: rc.right, bottom: 52 };
+                    rounded_rect_fill(mem, &bar, 16, primary, None);
+                    fill(mem, &RECT { left: 0, top: 36, right: rc.right, bottom: 52 }, primary);
+                    draw_prompt_icon(mem, 4, 30, 26);
+                    // rounded input frame behind the EDIT child
+                    rounded_rect_fill(mem,
+                        &RECT { left: 18, top: 66, right: rc.right - 18, bottom: 104 },
+                        10, (0xFF, 0xFF, 0xFF), Some((0xC9, 0xD4, 0xE0)));
+                    for (i, brc) in input_btn_rects(rc.right, rc.bottom).iter().enumerate() {
+                        if i == 0 {
+                            rounded_rect_fill(mem, brc, 10,
+                                if hover == 0 { logic::darken(primary, 0.12) } else { primary }, None);
+                        } else {
+                            rounded_rect_fill(mem, brc, 10,
+                                if hover == 1 { theme_hover() } else { (0xFF, 0xFF, 0xFF) },
+                                Some((0xC9, 0xD4, 0xE0)));
+                        }
+                    }
                 });
                 draw_text(hdc, &title,
-                          &RECT { left: 18, top: 0, right: rc.right - 16, bottom: 46 },
-                          14, true, (0xFF, 0xFF, 0xFF),
-                          Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                          &RECT { left: 52, top: 0, right: rc.right - 44, bottom: 52 },
+                          15, true, (0xFF, 0xFF, 0xFF),
+                          Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
+                draw_text(hdc, "×",
+                          &RECT { left: rc.right - 44, top: 0, right: rc.right - 8, bottom: 52 },
+                          18, false, (0xFF, 0xFF, 0xFF),
+                          Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                for (i, (label, brc)) in ["确定", "取消"].iter()
+                    .zip(input_btn_rects(rc.right, rc.bottom)).enumerate()
+                {
+                    draw_text(hdc, label, &brc, 13, i == 0,
+                              if i == 0 { (0xFF, 0xFF, 0xFF) } else { COL_TEXT },
+                              Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                }
                 let _ = Gdi::EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
+            WM_MOUSEMOVE => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let hover = input_btn_rects(rc.right, rc.bottom).iter()
+                    .position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+                    .map(|i| i as i32).unwrap_or(-1);
+                if INPUT_HOVER.with(|c| c.get()) != hover {
+                    INPUT_HOVER.with(|c| c.set(hover));
+                    let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                if x >= rc.right - 44 && y < 52 {
+                    input_close(hwnd, false);
+                    return LRESULT(0);
+                }
+                if let Some(i) = input_btn_rects(rc.right, rc.bottom).iter()
+                    .position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+                {
+                    input_close(hwnd, i == 0);
+                }
+                LRESULT(0)
+            }
             WM_COMMAND => {
-                let id = wparam.0 & 0xffff;
-                if id == 1 {
-                    let edit = HWND(INPUT_EDIT.with(|c| c.get()) as *mut _);
-                    let mut buf = vec![0u16; 256];
-                    let n = GetWindowTextW(edit, &mut buf);
-                    let text = if n > 0 {
-                        String::from_utf16_lossy(&buf[..n as usize]).trim().to_string()
-                    } else {
-                        String::new()
-                    };
-                    INPUT_RESULT.with(|r| {
-                        if let Ok(mut r) = r.try_borrow_mut() {
-                            *r = Some(if text.is_empty() { None } else { Some(text) });
-                        }
-                    });
-                    let _ = DestroyWindow(hwnd);
-                } else if id == 2 {
-                    INPUT_RESULT.with(|r| {
-                        if let Ok(mut r) = r.try_borrow_mut() {
-                            *r = Some(None);
-                        }
-                    });
-                    let _ = DestroyWindow(hwnd);
+                // Enter in the edit is forwarded here as id 1
+                if wparam.0 & 0xffff == 1 {
+                    input_close(hwnd, true);
                 }
                 LRESULT(0)
             }
             WM_KEYDOWN => {
                 if wparam.0 == 0x1B {
-                    INPUT_RESULT.with(|r| {
-                        if let Ok(mut r) = r.try_borrow_mut() {
-                            *r = Some(None);
-                        }
-                    });
-                    let _ = DestroyWindow(hwnd);
+                    input_close(hwnd, false);
                 }
                 LRESULT(0)
             }
             WM_CLOSE => {
-                INPUT_RESULT.with(|r| {
-                    if let Ok(mut r) = r.try_borrow_mut() {
-                        *r = Some(None);
-                    }
-                });
-                let _ = DestroyWindow(hwnd);
+                input_close(hwnd, false);
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -795,6 +1092,7 @@ pub fn show_input_prompt(title: &str, hint: &str) -> Option<String> {
             *r = None;
         }
     });
+    INPUT_HOVER.with(|c| c.set(-1));
     unsafe {
         let class_name = wide("MedianInputWnd");
         let hinstance = GetModuleHandleW(None).map(|hh| HINSTANCE(hh.0)).unwrap_or_default();
@@ -808,18 +1106,22 @@ pub fn show_input_prompt(title: &str, hint: &str) -> Option<String> {
             ..Default::default()
         };
         let _ = RegisterClassW(&wc);
-        let (w, h) = (380, 168);
+        let (w, h) = (400, 176);
         let mut mrc = RECT::default();
-        let _ = GetWindowRect(main, &mut mrc);
-        let x = (mrc.left + mrc.right) / 2 - w / 2;
-        let y = (mrc.top + mrc.bottom) / 2 - h / 2;
+        let have_main = !main.0.is_null() && GetWindowRect(main, &mut mrc).is_ok()
+            && mrc.right > mrc.left;
+        let (cx, cy) = if have_main {
+            ((mrc.left + mrc.right) / 2, (mrc.top + mrc.bottom) / 2)
+        } else {
+            (GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2)
+        };
         let win = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             PCWSTR(class_name.as_ptr()),
             PCWSTR::null(),
             WS_POPUP,
-            x, y, w, h,
-            Some(main),
+            (cx - w / 2).max(0), (cy - h / 2).max(0), w, h,
+            if have_main { Some(main) } else { None },
             None,
             Some(hinstance),
             None,
@@ -828,16 +1130,16 @@ pub fn show_input_prompt(title: &str, hint: &str) -> Option<String> {
         if win.0.is_null() {
             return None;
         }
-        let rgn = Gdi::CreateRoundRectRgn(0, 0, w + 1, h + 1, 28, 28);
+        let rgn = Gdi::CreateRoundRectRgn(0, 0, w + 1, h + 1, 32, 32);
         let _ = Gdi::SetWindowRgn(win, Some(rgn), true);
-        // edit + buttons as plain children
+        // borderless EDIT inside the painted rounded frame
         let edit_class = wide("EDIT");
         let edit = CreateWindowExW(
-            WINDOW_EX_STYLE(0x00000200), // WS_EX_CLIENTEDGE
+            WINDOW_EX_STYLE(0),
             PCWSTR(edit_class.as_ptr()),
             PCWSTR::null(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-            18, 62, w - 36, 30,
+            28, 75, w - 56, 22,
             Some(win),
             Some(HMENU(3 as *mut _)),
             Some(hinstance),
@@ -848,23 +1150,7 @@ pub fn show_input_prompt(title: &str, hint: &str) -> Option<String> {
         let cue = wide(hint);
         let _ = SendMessageW(edit, 0x1501, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
         INPUT_EDIT.with(|c| c.set(edit.0 as isize));
-        for (id, label, bx) in [(2usize, "取消", w - 196), (1usize, "确定", w - 108)] {
-            let btn_class = wide("BUTTON");
-            let label_w = wide(label);
-            let btn = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                PCWSTR(btn_class.as_ptr()),
-                PCWSTR(label_w.as_ptr()),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                bx, h - 52, 80, 34,
-                Some(win),
-                Some(HMENU(id as *mut _)),
-                Some(hinstance),
-                None,
-            ).unwrap_or_default();
-            let _ = SendMessageW(btn, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
-        }
-        let _ = EnableWindow(main, false);
+        modal_enter(main);
         let _ = ShowWindow(win, SW_SHOW);
         let _ = SetForegroundWindow(win);
         let _ = SetFocus(Some(edit));
@@ -885,11 +1171,14 @@ pub fn show_input_prompt(title: &str, hint: &str) -> Option<String> {
                 let _ = SendMessageW(win, WM_COMMAND, Some(WPARAM(1)), None);
                 continue;
             }
+            if msg.message == WM_KEYDOWN && msg.wParam.0 == 0x1B {
+                input_close(win, false);
+                continue;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        let _ = EnableWindow(main, true);
-        let _ = SetForegroundWindow(main);
+        modal_exit(main);
         INPUT_RESULT.with(|r| {
             r.try_borrow_mut().ok().and_then(|mut r| r.take()).flatten()
         })
@@ -2107,7 +2396,7 @@ pub fn on_userscript_fetched(tab_id: u64, url: &str, ok: bool, msg: &str, body: 
     if !ok {
         let choice = show_prompt(
             "用户脚本下载失败",
-            3,
+            6,
             vec![
                 format!("来源：{host}"),
                 format!("失败原因：{msg}"),
@@ -2132,7 +2421,7 @@ pub fn on_userscript_fetched(tab_id: u64, url: &str, ok: bool, msg: &str, body: 
             // offer to keep it as a normal downloaded file instead
             let choice = show_prompt(
                 "不是有效的用户脚本",
-                3,
+                6,
                 vec![
                     format!("来源：{host}"),
                     format!("校验不通过：{reason}"),

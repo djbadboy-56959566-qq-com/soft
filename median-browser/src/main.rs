@@ -3,7 +3,11 @@
 //! re-implemented for desktop. Name follows the official Median Browser
 //! (bi-box/Median, GPL-3.0); not an official build, not published.
 //! Startup must never fail silently: window first, step log to
-//! %TEMP%\MedianBrowser.log, Chinese MessageBox on every failure.
+//! %TEMP%\MedianBrowser.log, Chinese dialog on every failure.
+//! All dialogs are the self-drawn centered rounded theme window
+//! (v13::show_prompt / show_message_dialog, item 10 baseline);
+//! the system MessageBox remains only as creation-failure fallback
+//! and in the panic/crash handlers where window creation is unsafe.
 //! STATE is only ever accessed with try_borrow/try_borrow_mut and never
 //! held across Win32/WebView2 calls (they reenter wnd_proc/callbacks).
 #![windows_subsystem = "windows"]
@@ -163,6 +167,7 @@ struct State {
     pending_pw_save: bool,
     pending_reading: bool,
     pending_offline: bool,
+    pending_find: bool,
     pending_translate: Option<u64>,
     last_dl_refresh: Instant,
     /// download id -> tab id that started it (suspend protection)
@@ -220,10 +225,26 @@ fn log(step: &str) {
     }
 }
 
-fn msg_box(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+/// System MessageBox, ONLY as fallback: when the rounded dialog
+/// window cannot be created, and from the panic/crash handlers
+/// (creating windows there is unsafe). Everywhere else use msg_box.
+fn msg_box_system(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     let t = wide(text);
     let c = wide("Median Browser");
     unsafe { MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), style) }
+}
+
+/// Unified dialog (item 10): every 提示/确认/错误 popup goes through
+/// the self-drawn centered rounded theme window, preserving the
+/// MB_* button semantics and ID* return values of the old calls.
+fn msg_box(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    match v13::show_message_dialog(text, style.0) {
+        Some(result) => MESSAGEBOX_RESULT(result),
+        None => {
+            log("dialog: rounded window unavailable, system MessageBox fallback");
+            msg_box_system(text, style)
+        }
+    }
 }
 
 fn fail(step: &str, code: i32) {
@@ -245,7 +266,9 @@ unsafe extern "system" fn unhandled_filter(info: *const EXCEPTION_POINTERS) -> i
         (rec.ExceptionCode.0 as u32, rec.ExceptionAddress as usize)
     };
     log(&format!("CRASH unhandled exception code=0x{code:08X} addr=0x{addr:X}"));
-    msg_box(
+    // Crash context: heap/window state may be corrupt, so this one
+    // deliberately stays a system MessageBox (item 10 exception).
+    msg_box_system(
         &format!("程序崩溃了。\n异常代码：0x{code:08X}\n地址：0x{addr:X}\n\n记录已写入临时文件夹的 MedianBrowser.log。"),
         MB_OK | MB_ICONERROR,
     );
@@ -256,7 +279,8 @@ fn install_diagnostics() {
     log("start: main entered");
     std::panic::set_hook(Box::new(|info| {
         log(&format!("PANIC {info}"));
-        msg_box(
+        // Panic context: same system-MessageBox exception as crash.
+        msg_box_system(
             &format!("程序内部出错（panic）。\n{info}\n\n记录已写入临时文件夹的 MedianBrowser.log。"),
             MB_OK | MB_ICONERROR,
         );
@@ -1508,6 +1532,31 @@ fn refresh_pane_headers() {
     }
 }
 
+thread_local! {
+    static LAST_WINDOW_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Window title (item 12): current (focused) tab title + app name +
+/// version, incognito marked. Called on tab switch (activate ->
+/// refresh_tab_buttons / sync_address_bar) and on DocumentTitleChanged
+/// (refresh_tab_buttons), so it always follows the visible page.
+fn update_window_title() {
+    let fid = focused_tab_id();
+    let Some((hwnd, title)) = with_state(|s| {
+        let page = fid.and_then(|id| s.tabs.iter().find(|t| t.id == id))
+            .map(|t| t.title.clone()).unwrap_or_default();
+        (s.hwnd, logic::window_title(&page, VERSION, s.private))
+    }) else { return };
+    let changed = LAST_WINDOW_TITLE.with(|c| {
+        let mut last = c.borrow_mut();
+        if *last == title { false } else { *last = title.clone(); true }
+    });
+    if changed && !hwnd.0.is_null() {
+        let w = wide(&title);
+        unsafe { let _ = SetWindowTextW(hwnd, PCWSTR(w.as_ptr())); }
+    }
+}
+
 fn refresh_tab_buttons() {
     let Some((hwnd, entries, active, old_btns, suspended)) = with_state(|s| {
         (
@@ -1546,6 +1595,7 @@ fn refresh_tab_buttons() {
     }
     with_state_mut(|s| s.tab_btns = btns);
     layout();
+    update_window_title();
 }
 
 fn focused_tab_id() -> Option<u64> {
@@ -1598,6 +1648,7 @@ fn sync_address_bar() {
         let _ = Gdi::InvalidateRect(Some(site_btn), None, false);
     }
     refresh_pane_headers();
+    update_window_title();
 }
 
 fn active_webview() -> Option<(u64, ICoreWebView2, ICoreWebView2Controller, String, TabKind)> {
@@ -2265,7 +2316,11 @@ fn panel_html(kind: &str) -> String {
     with_state(|s| match kind {
         "bookmarks" => pages::bookmarks(&s.store, &s.last_msg),
         "history" => pages::history(&s.store, &s.last_msg),
-        "downloads" => pages::downloads(&s.store, &s.last_msg),
+        "downloads" => {
+            let (offline, dir) = offline_files(&s.data_dir);
+            pages::downloads(&s.store, &offline, &dir.to_string_lossy(),
+                             tz_offset, &s.last_msg)
+        }
         "adblock" => {
             let host = s.tabs.iter().rev().find(|t| t.kind == TabKind::Web)
                 .map(|t| logic::host_of(&t.url)).unwrap_or_default();
@@ -3073,6 +3128,58 @@ fn download_dir() -> PathBuf {
     let dir = base.join("Downloads");
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+/// Offline pages for the download-center list (item 11): .html/.htm
+/// in the download folder (where 离线保存 now writes, following the
+/// download-folder setting) plus the legacy AppData `offline`
+/// folder, which is listed for compatibility and never deleted.
+/// Newest first, de-duplicated, capped at 100.
+fn offline_files(data_dir: &std::path::Path) -> (Vec<pages::OfflineFile>, PathBuf) {
+    let dir = download_dir();
+    let legacy_dir = data_dir.join("offline");
+    let mut out: Vec<pages::OfflineFile> = Vec::new();
+    for (scan_dir, legacy) in [(&dir, false), (&legacy_dir, true)] {
+        let Ok(entries) = std::fs::read_dir(scan_dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_html = path.extension()
+                .map(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+                .unwrap_or(false);
+            if !is_html || !path.is_file() {
+                continue;
+            }
+            let path_str = path.to_string_lossy().to_string();
+            if out.iter().any(|f: &pages::OfflineFile| {
+                f.path.eq_ignore_ascii_case(&path_str)
+            }) {
+                continue;
+            }
+            let meta = entry.metadata().ok();
+            let modified = meta.as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs()).unwrap_or(0);
+            out.push(pages::OfflineFile {
+                name: path.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path_str.clone()),
+                path: path_str,
+                size: meta.map(|m| m.len() as i64).unwrap_or(0),
+                modified,
+                legacy,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out.truncate(100);
+    (out, dir)
+}
+
+fn open_in_explorer_select(path: &str) {
+    let _ = std::process::Command::new("explorer.exe")
+        .arg(format!("/select,{path}"))
+        .spawn();
 }
 
 fn unique_path(dir: &PathBuf, name: &str) -> PathBuf {
@@ -4392,12 +4499,38 @@ fn handle_action(tab_id: u64, source: String, text: String) {
         || (action == "reading_content" && with_state(|s| s.pending_reading).unwrap_or(false))
         || (action == "offline_content" && with_state(|s| s.pending_offline).unwrap_or(false))
         || (action == "translate_segments"
-            && with_state(|s| s.pending_translate == Some(tab_id)).unwrap_or(false));
+            && with_state(|s| s.pending_translate == Some(tab_id)).unwrap_or(false))
+        || (action == "translate_no_paragraphs"
+            && with_state(|s| s.pending_translate == Some(tab_id)).unwrap_or(false))
+        || (action == "find_result" && with_state(|s| s.pending_find).unwrap_or(false));
     if !allowed {
         log(&format!("action blocked: {action} from {source}"));
         return;
     }
+    // Unified confirm dialog (item 10): internal-page buttons carry
+    // data-confirm; ask with the rounded theme window, not JS
+    // confirm(). Cancel/×/Esc leaves the page untouched.
+    let confirm_text = js_str(&v, "confirm");
+    if internal && !confirm_text.trim().is_empty() {
+        let choice = v13::show_prompt(
+            "请确认", 5, vec![confirm_text],
+            vec!["确定".into(), "取消".into()],
+        );
+        if choice != 0 {
+            return;
+        }
+    }
     match action.as_str() {
+        "find_result" => {
+            with_state_mut(|s| s.pending_find = false);
+            if !v.get("found").and_then(|x| x.as_bool()).unwrap_or(false) {
+                msg_box(&format!("没找到：{}", js_str(&v, "q")), MB_OK | MB_ICONINFORMATION);
+            }
+        }
+        "translate_no_paragraphs" => {
+            with_state_mut(|s| s.pending_translate = None);
+            msg_box("这一页没有可翻译的段落。", MB_OK | MB_ICONINFORMATION);
+        }
         "gesture" => v13::handle_gesture(tab_id, &js_str(&v, "dir")),
         "gesture_toggle" => {
             let on = with_state_mut(|s| {
@@ -5106,13 +5239,50 @@ fn handle_action(tab_id: u64, source: String, text: String) {
             with_state_mut(|s| s.pending_offline = false);
             let title = js_str(&v, "title");
             let html = js_str(&v, "html");
-            let dir = with_state(|s| s.data_dir.join("offline")).unwrap_or_else(std::env::temp_dir);
-            let _ = std::fs::create_dir_all(&dir);
+            // Item 11: save into the download folder (follows the
+            // download-folder setting; default D:\Downloads, system
+            // Downloads without a D: drive), not AppData offline.
+            let dir = download_dir();
             let safe: String = title.chars().take(40).map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
             let path = unique_path(&dir, &format!("{}-{}.html", if safe.trim().is_empty() { "page".into() } else { safe }, now_secs()));
             match std::fs::write(&path, html) {
-                Ok(()) => { msg_box(&format!("离线页面已保存：\n{}", path.display()), MB_OK | MB_ICONINFORMATION); }
+                Ok(()) => {
+                    let path_str = path.to_string_lossy().to_string();
+                    let choice = v13::show_prompt(
+                        "离线页面已保存", 1,
+                        vec!["已保存到下载目录，完整路径：".to_string(), path_str.clone()],
+                        vec!["打开文件夹".into(), "打开离线页".into(), "关闭".into()],
+                    );
+                    match choice {
+                        0 => open_in_explorer_select(&path_str),
+                        1 => {
+                            let url = logic::file_url(&path_str);
+                            if let Err(e) = create_tab(TabTarget::Url(url), true) {
+                                msg_box(&e, MB_OK | MB_ICONERROR);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 Err(e) => { msg_box(&format!("离线保存失败：{e}"), MB_OK | MB_ICONERROR); }
+            }
+        }
+        "offline_open" => {
+            let path = js_str(&v, "path");
+            if !path.is_empty() && PathBuf::from(&path).is_file() {
+                let url = logic::file_url(&path);
+                if let Err(e) = create_tab(TabTarget::Url(url), true) {
+                    msg_box(&e, MB_OK | MB_ICONERROR);
+                }
+            } else {
+                msg_box("这个离线文件已经不在了，刷新下载中心可更新列表。", MB_OK | MB_ICONINFORMATION);
+                refresh_active_panel();
+            }
+        }
+        "offline_folder" => {
+            let path = js_str(&v, "path");
+            if !path.is_empty() {
+                open_in_explorer_select(&path);
             }
         }
         "translate_segments" => {
@@ -6425,7 +6595,7 @@ els.forEach(function(el){
   el.dataset.mbTid=id;el.dataset.mbOrig=el.innerHTML;
   items.push({id:id,text:t});
 });
-if(!items.length){alert('这一页没有可翻译的段落。');return;}
+if(!items.length){window.chrome.webview.postMessage(JSON.stringify({action:'translate_no_paragraphs'}));return;}
 var bar=document.createElement('div');bar.id='__mbTrBar';
 bar.style.cssText='position:fixed;top:10px;right:10px;z-index:2147483647;background:#222;color:#fff;border-radius:12px;padding:8px 14px;font-size:13px;box-shadow:0 4px 16px rgba(0,0,0,.25)';
 bar.textContent='正在翻译 '+items.length+' 段…';
@@ -6793,12 +6963,16 @@ fn set_zoom(factor_mul: f64) {
 }
 
 fn do_find() {
-    execute_in_active(
-        "(function(){var q=prompt('页内查找（再次查找请再点菜单）');if(!q)return;\
-         var found=window.find(q);\
-         var count=(document.body.innerText.split(q).length-1);\
-         if(!found)alert('没找到：'+q);})();",
+    // Rounded theme input window (item 10), not JS prompt()/alert().
+    let Some(q) = v13::show_input_prompt("页内查找", "输入要查找的文字（再次查找请再点菜单）")
+    else { return };
+    with_state_mut(|s| s.pending_find = true);
+    let js = format!(
+        "(function(){{var q={};var found=window.find(q);\
+         window.chrome.webview.postMessage(JSON.stringify({{action:'find_result',q:q,found:!!found}}));}})();",
+        serde_json::to_string(&q).unwrap_or_default()
     );
+    execute_in_active(&js);
 }
 
 #[allow(dead_code)]
@@ -7617,7 +7791,7 @@ fn main() {
     log(&format!("com: CoInitializeEx hr=0x{:08X} private={private}", co_hr.0 as u32));
 
     let class_name = wide("MedianBrowser");
-    let title = wide(if private { "Median Browser（🕶 无痕窗口）" } else { "Median Browser" });
+    let title = wide(&logic::window_title("", VERSION, private));
     let hinstance = unsafe { GetModuleHandleW(None) }.map(|h| HINSTANCE(h.0)).unwrap_or_default();
     // official Median icon from exe resources (id 1, see app.rc)
     let app_icon = unsafe { LoadIconW(Some(hinstance), PCWSTR(1 as *const u16)) }.unwrap_or_default();
@@ -7729,6 +7903,7 @@ fn main() {
                 pending_pw_save: false,
                 pending_reading: false,
                 pending_offline: false,
+                pending_find: false,
                 pending_translate: None,
                 last_dl_refresh: Instant::now(),
                 download_tab: HashMap::new(),

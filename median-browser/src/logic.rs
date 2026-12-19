@@ -1697,6 +1697,118 @@ pub fn text_width_est(s: &str, px: i32) -> i32 {
     w.ceil() as i32
 }
 
+/// Wrap dialog text to `max_width` px (at `px` font) for the unified
+/// rounded prompt window: explicit newlines and blank lines are kept,
+/// ASCII words stay whole when they fit, CJK breaks per character,
+/// over-long tokens (paths/URLs) hard-split. No line exceeds the
+/// width estimate except a single character wider than the box.
+pub fn wrap_dialog_text(text: &str, max_width: i32, px: i32) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for para in text.split('\n') {
+        let para = para.trim_end_matches('\r');
+        if para.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        // tokens: runs of ASCII non-space, single other chars, spaces
+        let mut tokens: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for c in para.chars() {
+            if c.is_ascii() && !c.is_whitespace() {
+                cur.push(c);
+            } else {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+                tokens.push(c.to_string());
+            }
+        }
+        if !cur.is_empty() {
+            tokens.push(cur);
+        }
+        let mut line = String::new();
+        for tok in tokens {
+            if tok == " " && line.is_empty() {
+                continue;
+            }
+            if text_width_est(&line, px) + text_width_est(&tok, px) <= max_width {
+                line.push_str(&tok);
+                continue;
+            }
+            if !line.trim().is_empty() {
+                out.push(line.trim_end().to_string());
+            }
+            line = String::new();
+            if tok == " " {
+                continue;
+            }
+            // hard-split a token wider than the whole box
+            let mut rest = tok.as_str();
+            while text_width_est(rest, px) > max_width && rest.chars().count() > 1 {
+                let mut cut = 0usize;
+                let mut w = 0i32;
+                for (i, c) in rest.char_indices() {
+                    let cw = text_width_est(&c.to_string(), px);
+                    if w + cw > max_width && i > 0 {
+                        break;
+                    }
+                    w += cw;
+                    cut = i + c.len_utf8();
+                }
+                if cut == 0 {
+                    break;
+                }
+                out.push(rest[..cut].to_string());
+                rest = &rest[cut..];
+            }
+            line = rest.to_string();
+        }
+        if !line.is_empty() || para.trim().is_empty() {
+            out.push(line.trim_end().to_string());
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+/// Local path -> file:// URL for opening an offline page in a tab
+/// (drive letter kept, other segments percent-encoded).
+pub fn file_url(path: &str) -> String {
+    let mut parts = path.split(['\\', '/']).filter(|s| !s.is_empty());
+    let mut out = String::from("file:///");
+    if let Some(first) = parts.next() {
+        if first.len() == 2 && first.ends_with(':') {
+            out.push_str(first);
+        } else {
+            out.push_str(&url_encode(first));
+        }
+        for seg in parts {
+            out.push('/');
+            out.push_str(&url_encode(seg));
+        }
+    }
+    out
+}
+
+/// Main window title (item 12): "网页标题 - Median Browser v1.3.0",
+/// incognito windows append "（无痕）". Empty page title shows just
+/// the app name + version; whitespace is collapsed and very long
+/// titles are capped so the taskbar text stays sane.
+pub fn window_title(page_title: &str, version: &str, private: bool) -> String {
+    let mut title: String = page_title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.chars().count() > 120 {
+        title = title.chars().take(119).collect::<String>() + "…";
+    }
+    let suffix = if private { "（无痕）" } else { "" };
+    if title.is_empty() {
+        format!("Median Browser v{version}{suffix}")
+    } else {
+        format!("{title} - Median Browser v{version}{suffix}")
+    }
+}
+
 /// Is this UserChoice ProgId ours? We register "MedianBrowserHTML".
 pub fn is_our_prog_id(prog_id: &str) -> bool {
     prog_id.trim().eq_ignore_ascii_case("MedianBrowserHTML")
@@ -2313,6 +2425,29 @@ mod tests {
         assert!(label.ends_with('…') && label.chars().count() < 60);
         assert!(!clipboard_is_url("ftp://example.com"));
         assert!(clipboard_is_url("localhost:3000"));
+    }
+
+    #[test]
+    fn dialog_wrap_and_file_url() {
+        // explicit newlines + blank line kept, long CJK wraps
+        let lines = wrap_dialog_text("第一行\n\n这是一段比较长的中文提示文字用来测试换行效果是否正常", 130, 13);
+        assert_eq!(lines[0], "第一行");
+        assert_eq!(lines[1], "");
+        assert!(lines.len() > 3);
+        assert!(lines.iter().all(|l| text_width_est(l, 13) <= 130));
+        // ASCII words stay whole; over-long path hard-splits
+        let lines = wrap_dialog_text("saved to D:\\Downloads\\a-very-long-offline-file-name.html ok", 130, 13);
+        assert!(lines.iter().all(|l| text_width_est(l, 13) <= 130));
+        assert_eq!(wrap_dialog_text("", 130, 13), vec!["".to_string()]);
+        assert_eq!(file_url("D:\\Downloads\\我的 页面.html"),
+                   "file:///D:/Downloads/%E6%88%91%E7%9A%84%20%E9%A1%B5%E9%9D%A2.html");
+        assert_eq!(window_title("示例网页", "1.3.0", false),
+                   "示例网页 - Median Browser v1.3.0");
+        assert_eq!(window_title("示例网页", "1.3.0", true),
+                   "示例网页 - Median Browser v1.3.0（无痕）");
+        assert_eq!(window_title("  ", "1.3.0", false), "Median Browser v1.3.0");
+        assert_eq!(window_title("a\n b", "1.3.0", true),
+                   "a b - Median Browser v1.3.0（无痕）");
     }
 
     #[test]

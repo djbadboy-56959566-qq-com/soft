@@ -51,25 +51,37 @@ label{font-size:13px;display:block;margin:8px 0 3px}.flex{display:flex;gap:8px;f
 mark{background:#ffe58a;padding:0 1px;border-radius:2px}details.bm-group{border-bottom:1px solid #eef2f7;padding:4px 0}details.bm-group:last-child{border-bottom:none}\
 details.bm-group>summary{cursor:pointer;padding:8px 2px;font-size:14px;list-style-position:outside}details.bm-group>summary:hover{color:var(--color-primary)}\
 .hist-day{font-weight:700;font-size:14px;margin:16px 0 2px;color:#3d4a59}.hist-group:first-child .hist-day{margin-top:2px}\
-.sc-top{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}\
-.sc-search{flex:1;min-width:200px;border-radius:99px;padding:8px 14px;outline:none;background:#fff}.sc-search:focus{border-color:var(--color-primary);box-shadow:0 0 0 3px var(--color-hover)}\
-.sc-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start;margin-top:12px}\
-.sc-card{margin:0;padding:12px 14px;min-width:0}.sc-card.off .sc-name{color:#7a8794}\
-.sc-head{display:flex;align-items:center;gap:7px;min-width:0}\
-.sc-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}\
-.sc-ver{flex:none}.sc-actions{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-top:10px}\
-.sc-actions button{border-radius:99px;padding:4px 11px}.sc-actions .del{color:#c0392b}\
-.sc-state{flex:none;font-size:11px;border-radius:99px;padding:2px 8px;background:#eef2f7;color:#7a8794}\
-.sc-state.on{background:var(--color-primary);color:#fff}\
-.sc-sw{position:relative;display:inline-block;width:34px;height:19px;border-radius:99px;background:#c9d4e0;vertical-align:-4px;flex:none}\
-.sc-sw i{position:absolute;top:2.5px;left:3px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25)}\
-.sc-sw.on{background:var(--color-primary)}.sc-sw.on i{left:auto;right:3px}\
-.sc-card details{margin-top:8px}.sc-card summary{cursor:pointer;color:var(--color-primary);font-size:13px;padding:3px 0}\
-.sc-card summary:hover{text-decoration:underline}\
+.sc-top{display:flex;gap:8px;align-items:center;flex-wrap:nowrap;margin-top:12px}\
+.sc-search{flex:1;min-width:0;border-radius:99px;padding:7px 14px;outline:none;background:#fff}.sc-search:focus{border-color:var(--color-primary);box-shadow:0 0 0 3px var(--color-hover)}\
+.sc-count{flex:none;white-space:nowrap}.sc-check-all{flex:none;border-radius:99px;padding:6px 13px;white-space:nowrap}\
+.sc-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:start;margin-top:10px}\
+.sc-item{background:#fff;border:1px solid #dde5ee;border-radius:14px;box-shadow:0 2px 10px rgba(30,50,90,.05);min-width:0;overflow:hidden}\
+.sc-item.open{border-color:var(--color-primary);box-shadow:0 0 0 3px var(--color-hover)}\
+.sc-item.off .sc-name{color:#7a8794}\
+.sc-row{display:flex;align-items:center;gap:7px;min-width:0;padding:6px 8px 6px 12px;cursor:pointer;outline:none}\
+.sc-row:hover,.sc-row:focus{background:var(--color-hover)}\
+.sc-dot{flex:none;width:9px;height:9px;border-radius:50%;background:#c2ccd6}\
+.sc-dot.on{background:var(--color-primary);box-shadow:0 0 0 3px var(--color-hover)}\
+.sc-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}\
+.sc-ver{flex:none;white-space:nowrap}\
+.sc-acts{flex:none;display:flex;gap:2px;align-items:center}\
+.sc-icon{flex:none;width:26px;height:26px;padding:0;border:none;border-radius:8px;background:transparent;color:#5b6a7a;font-size:14px;line-height:1}\
+.sc-icon:hover{background:#fff;color:var(--color-primary)}\
+.sc-icon.del:hover{background:#fdecec;color:#c0392b}\
+.sc-chev{flex:none;color:#98a6b5;font-size:11px;transition:transform .15s}\
+.sc-item.open .sc-chev{transform:rotate(180deg)}\
+.sc-edit{border-top:1px solid #eef2f7;padding:4px 12px 12px}\
+.sc-edit label{margin:7px 0 3px}.sc-edit textarea{font-family:Consolas,'Microsoft YaHei',monospace;font-size:12px;border-radius:10px}\
+.sc-edit input{border-radius:10px}.sc-save{border-radius:99px;padding:5px 14px}\
+.sc-edit details{margin-top:9px}.sc-edit summary{cursor:pointer;color:var(--color-primary);font-size:13px;padding:3px 0}\
+.sc-edit summary:hover{text-decoration:underline}\
 .sc-matches{margin:6px 0 2px;padding:8px 12px;background:#f5f7fa;border:1px solid #eef2f7;border-radius:12px;word-break:break-all}\
-.sc-empty{grid-column:1/-1;margin:0}.sc-install{margin:12px 0 0}\
+.sc-empty{grid-column:1/-1;margin:0;padding:10px 14px}.sc-install{margin:10px 0 0}\
 @media (max-width:720px){.sc-grid{grid-template-columns:1fr}}";
 
+// data-confirm is NOT handled with JS confirm() (system dialog):
+// it rides along as o.confirm and the host asks with the unified
+// rounded theme dialog before running the action (item 10).
 const JS: &str = "\
 function post(a,o){o=o||{};o.action=a;window.chrome.webview.postMessage(JSON.stringify(o));}\
 document.addEventListener('click',function(e){var el=e.target.closest('[data-act]');if(!el)return;\
@@ -77,7 +89,7 @@ var o={};document.querySelectorAll('[data-field]').forEach(function(i){o[i.datas
 for(var k in el.dataset){if(k!=='act')o[k]=el.dataset[k];}\
 if(el.dataset.act==='shortcut_del'){e.preventDefault();e.stopPropagation();var card=el.closest('.site');if(card)card.remove();}\
 if(o.idx!==undefined&&el.dataset.act.indexOf('script')===0){['name','code','matches','url'].forEach(function(f){var x=document.getElementById(f+o.idx);if(x)o[f]=x.value;});}\
-if(el.dataset.confirm&&!confirm(el.dataset.confirm))return;post(el.dataset.act,o);});";
+post(el.dataset.act,o);});";
 
 fn shell(title: &str, body: &str, msg: &str, is_err: bool) -> String {
     let msg_html = if msg.is_empty() {
@@ -297,7 +309,18 @@ pub fn history(store: &Store, msg: &str) -> String {
          <div class=\"card\" id=\"hist-list\">{body}</div>{HISTORY_JS}"), msg, false)
 }
 
-pub fn downloads(store: &Store, msg: &str) -> String {
+/// One saved offline page shown in the download center (item 11):
+/// files in the download folder plus legacy AppData offline files.
+pub struct OfflineFile {
+    pub name: String,
+    pub path: String,
+    pub size: i64,
+    pub modified: u64,
+    pub legacy: bool,
+}
+
+pub fn downloads(store: &Store, offline: &[OfflineFile], offline_dir: &str,
+                 tz_offset: i32, msg: &str) -> String {
     let any_active = store.downloads.iter().any(|d| d.state == "进行中");
     let rows: String = if store.downloads.is_empty() {
         "<div class=\"mut\">暂无下载记录。网页里点下载链接会自动进入这里。</div>".into()
@@ -330,7 +353,31 @@ pub fn downloads(store: &Store, msg: &str) -> String {
     let refresh = if any_active {
         "<script>setTimeout(function(){post('refresh_panel',{});},1500);</script>"
     } else { "" };
-    shell("下载中心", &format!("<h2>下载中心</h2><div class=\"card\">{rows}</div>{refresh}"), msg, false)
+    // Offline pages (item 11): saved into the download folder;
+    // legacy AppData offline files are listed too, never deleted.
+    let offline_rows: String = if offline.is_empty() {
+        "<div class=\"mut\">暂无离线页面。网页里点主菜单「离线保存」，页面会存到下载目录并出现在这里。</div>".into()
+    } else {
+        offline.iter().map(|f| format!(
+            "<div class=\"row\"><span style=\"flex:1;min-width:200px\"><b>{}</b> \
+             <span class=\"mut\">{} · {} · {}</span><div class=\"mut\">{}</div></span>\
+             <span class=\"flex\">\
+             <button data-act=\"offline_open\" data-path=\"{path}\">打开</button>\
+             <button data-act=\"offline_folder\" data-path=\"{path}\">文件夹</button></span></div>",
+            esc(&f.name),
+            if f.legacy { "旧离线目录" } else { "下载目录" },
+            fmt_bytes(f.size),
+            if f.modified > 0 {
+                onetab_group_label(f.modified, now_secs(), tz_offset)
+            } else { String::new() },
+            esc(&f.path), path = esc(&f.path))).collect()
+    };
+    shell("下载中心", &format!(
+        "<h2>下载中心</h2><div class=\"card\">{rows}</div>\
+         <div class=\"card\"><b>离线页面（{}）</b>\
+         <div class=\"mut\" style=\"margin-top:4px\">离线保存存到下载目录：{}（跟随下载目录设置，默认 D:\\Downloads，无 D 盘回退系统下载目录）。旧版存在 AppData offline 里的离线页也会列在这里，不会删除。</div>\
+         {offline_rows}</div>{refresh}",
+        offline.len(), esc(offline_dir)), msg, false)
 }
 
 pub fn fmt_bytes(n: i64) -> String {
@@ -376,31 +423,47 @@ pub fn adblock(store: &Store, current_host: &str, builtin_count: usize, total_co
         esc(&store.custom_rules)), msg, is_err)
 }
 
-/// Userscripts page (v1.3.0 item 9, final layout): script cards in
-/// two columns (both columns are the script list; there is no
-/// separate detail column), one column on narrow windows. Each card
-/// carries name / version / enabled state, enable-disable, check
-/// update and delete buttons, a collapsed view/edit-code section
-/// (name / match rules / code / save) and collapsed match sites.
-/// The search box on top filters cards live by name / match site;
-/// "全部检查更新" sits beside it. The install area is collapsed at
-/// the page bottom. Original actions are unchanged (script_toggle /
-/// script_del / script_save / script_add / script_install_url) plus
-/// script_check_update / script_check_all for online update; GM
-/// values in the store are never touched by this page.
+/// Userscripts page (v1.3.0 item 9, compact layout): two columns
+/// of one-line script rows (one column on narrow windows). Each row
+/// shows the enabled dot, the name (ellipsis-truncated, full name
+/// on hover), the version, and small icon buttons with hover titles
+/// for check-update / disable-or-enable / delete. Clicking a row
+/// expands that script's edit area (name / match rules / code /
+/// save, plus author/description/update-source/GM notes and the
+/// collapsed match sites); clicking it again collapses it, keeping
+/// unsaved edits in the DOM. Icon buttons never toggle the row.
+/// The search box and "全部检查更新" share one line on top; search
+/// filters rows live by name / match site. The install area stays
+/// collapsed at the page bottom. Original actions are unchanged
+/// (script_toggle / script_del / script_save / script_add /
+/// script_install_url) plus script_check_update / script_check_all
+/// for online update; GM values in the store are never touched by
+/// this page.
 const SCRIPTS_JS: &str = r#"<script>(function(){
-var cards=[].slice.call(document.querySelectorAll('.sc-card'));
+var items=[].slice.call(document.querySelectorAll('.sc-item'));
 var none=document.getElementById('script-none');
 var cnt=document.getElementById('script-count');
 var q=document.getElementById('script-q');
 if(q)q.addEventListener('input',function(){
 var query=q.value.trim().toLowerCase(),n=0;
-cards.forEach(function(c){
+items.forEach(function(c){
 var hit=!query||c.dataset.search.indexOf(query)>=0;
 c.style.display=hit?'':'none';
 if(hit)n++;});
 if(none)none.style.display=n?'none':'';
-if(cnt)cnt.textContent=query?('找到 '+n+' 个脚本'):('共 '+cards.length+' 个脚本');});
+if(cnt)cnt.textContent=query?('找到 '+n+' 个脚本'):('共 '+items.length+' 个脚本');});
+function toggleRow(row){
+var item=row.parentNode,edit=item.querySelector('.sc-edit');
+var open=item.classList.toggle('open');
+edit.style.display=open?'':'none';
+row.setAttribute('aria-expanded',open?'true':'false');}
+document.querySelectorAll('.sc-row').forEach(function(row){
+row.addEventListener('click',function(e){
+if(e.target.closest('[data-act]'))return;
+toggleRow(row);});
+row.addEventListener('keydown',function(e){
+if(e.target!==row)return;
+if(e.key==='Enter'||e.key===' '){e.preventDefault();toggleRow(row);}});});
 var head=document.getElementById('sc-install-head'),body=document.getElementById('sc-install-body'),
 arrow=document.getElementById('sc-install-arrow');
 if(head&&body)head.addEventListener('click',function(){
@@ -411,7 +474,7 @@ arrow.textContent=open?'展开 ▾':'收缩 ▴';});
 
 pub fn scripts(store: &Store, msg: &str, is_err: bool) -> String {
     let total = store.scripts.len();
-    let cards: String = store.scripts.iter().enumerate().map(|(i, s)| {
+    let rows: String = store.scripts.iter().enumerate().map(|(i, s)| {
         let meta = crate::logic::parse_userscript_meta(&s.code).ok();
         let author = meta.as_ref().map(|m| m.author.trim()).filter(|a| !a.is_empty())
             .unwrap_or("未标注");
@@ -440,30 +503,33 @@ pub fn scripts(store: &Store, msg: &str, is_err: bool) -> String {
         let search = format!("{} {} {} {}", s.name, s.version, author, s.matches.join(" "))
             .to_lowercase();
         format!(
-            "<div class=\"card sc-card{off}\" data-idx=\"{i}\" data-search=\"{search}\">\
-             <div class=\"sc-head\"><b class=\"sc-name\" title=\"{name}\">{name}</b>\
-             <span class=\"mut sc-ver\">{ver}</span>\
-             <span class=\"sc-state{on}\">{state}</span></div>\
-             <div class=\"mut\" style=\"margin-top:4px\">作者：{author}</div>{desc}{update_note}{gm_note}\
-             <div class=\"sc-actions\">\
-             <button type=\"button\" data-act=\"script_toggle\" data-idx=\"{i}\"><span class=\"sc-sw{on}\"><i></i></span> {toggle}</button>\
-             <button type=\"button\" data-act=\"script_check_update\" data-idx=\"{i}\" title=\"按脚本头 @updateURL/@downloadURL 检查新版\">检查更新</button>\
-             <button type=\"button\" class=\"del\" data-act=\"script_del\" data-idx=\"{i}\" data-confirm=\"删除这个脚本？\">删除</button></div>\
-             <details><summary>查看/编辑代码</summary>\
+            "<div class=\"sc-item{off}\" data-idx=\"{i}\" data-search=\"{search}\">\
+             <div class=\"sc-row\" tabindex=\"0\" role=\"button\" aria-expanded=\"false\" title=\"点击展开/收缩编辑\">\
+             <span class=\"sc-dot{on}\" title=\"{state}\"></span>\
+             <b class=\"sc-name\" title=\"{name}\">{name}</b>\
+             <span class=\"mut sc-ver\" title=\"版本\">{ver}</span>\
+             <span class=\"sc-acts\">\
+             <button type=\"button\" class=\"sc-icon\" data-act=\"script_check_update\" data-idx=\"{i}\" title=\"检查更新（按脚本头 @updateURL/@downloadURL 拉新版）\" aria-label=\"检查更新\">↻</button>\
+             <button type=\"button\" class=\"sc-icon\" data-act=\"script_toggle\" data-idx=\"{i}\" title=\"{toggle}脚本\" aria-label=\"{toggle}脚本\">{toggle_icon}</button>\
+             <button type=\"button\" class=\"sc-icon del\" data-act=\"script_del\" data-idx=\"{i}\" data-confirm=\"删除这个脚本？\" title=\"删除脚本\" aria-label=\"删除脚本\">✕</button></span>\
+             <span class=\"sc-chev\">▾</span></div>\
+             <div class=\"sc-edit\" style=\"display:none\">\
+             <div class=\"mut\" style=\"margin-top:6px\">作者：{author} · {state}</div>{desc}{update_note}{gm_note}\
              <label>名称</label><input id=\"name{i}\" value=\"{name}\" style=\"width:100%\">\
              <label>匹配规则（一行一条）</label><textarea id=\"matches{i}\" rows=\"2\">{matches}</textarea>\
-             <label>代码</label><textarea id=\"code{i}\" rows=\"10\">{code}</textarea>\
-             <div style=\"margin-top:8px\"><button type=\"button\" data-act=\"script_save\" data-idx=\"{i}\">保存修改</button></div></details>\
+             <label>代码</label><textarea id=\"code{i}\" rows=\"9\">{code}</textarea>\
+             <div style=\"margin-top:8px\"><button type=\"button\" class=\"primary sc-save\" data-act=\"script_save\" data-idx=\"{i}\">保存修改</button></div>\
              <details><summary>匹配站点（{nmatch} 个）— 点展开看匹配规则</summary>\
-             <div class=\"sc-matches\">{match_list}</div></details></div>",
+             <div class=\"sc-matches\">{match_list}</div></details></div></div>",
             off = if s.enabled { "" } else { " off" },
             search = esc(&search),
             name = esc(&s.name),
-            ver = if s.version.is_empty() { "版本未标注".to_string() } else { format!("v{}", esc(&s.version)) },
+            ver = if s.version.is_empty() { "—".to_string() } else { format!("v{}", esc(&s.version)) },
             on = if s.enabled { " on" } else { "" },
             state = if s.enabled { "启用中" } else { "已停用" },
             author = esc(author),
             toggle = if s.enabled { "停用" } else { "启用" },
+            toggle_icon = if s.enabled { "⏸" } else { "▶" },
             nmatch = s.matches.len(),
             matches = esc(&s.matches.join("\n")),
             code = esc(&s.code),
@@ -472,13 +538,13 @@ pub fn scripts(store: &Store, msg: &str, is_err: bool) -> String {
     let grid_body = if total == 0 {
         "<div class=\"card mut sc-empty\">还没有用户脚本。点页面底部「安装脚本」展开粘贴代码安装，或填脚本网址安装；网页里点 .user.js 安装链接也会自动弹出安装确认。</div>".to_string()
     } else {
-        format!("{cards}<div id=\"script-none\" class=\"card mut sc-empty\" style=\"display:none\">没有找到匹配的脚本，换个关键词试试，清空搜索框恢复全部。</div>")
+        format!("{rows}<div id=\"script-none\" class=\"card mut sc-empty\" style=\"display:none\">没有找到匹配的脚本，换个关键词试试，清空搜索框恢复全部。</div>")
     };
     shell("用户脚本", &format!(
-        "<h2>用户脚本（{total}）</h2><div class=\"mut\">支持常用 GM API：GM_getValue / GM_setValue / GM_deleteValue / GM_xmlhttpRequest / GM_registerMenuCommand / GM_addStyle / GM_log。脚本在页面打开时按 @match 注入；新增或修改后，新开标签页生效。网页里点 .user.js 安装链接（如 ScriptCat 的安装按钮）会自动弹出安装确认，不用粘贴地址。每张卡可「检查更新」：按脚本头 @updateURL/@downloadURL 拉新版比对版本，确认后覆盖安装并保留启用状态与 GM 数据；没有更新地址的脚本不支持在线更新。只安装可信来源的脚本。</div>\
+        "<h2>用户脚本（{total}）</h2><div class=\"mut\">支持常用 GM API（GM_getValue / GM_setValue / GM_deleteValue / GM_xmlhttpRequest / GM_registerMenuCommand / GM_addStyle / GM_log），按 @match 注入，新增或修改后新开标签页生效。网页里点 .user.js 安装链接会自动弹出安装确认。点任意一行展开编辑，再点收缩；行尾图标依次是检查更新、停用/启用、删除（悬停看说明）。检查更新按脚本头 @updateURL/@downloadURL 拉新版比对版本，确认后覆盖安装并保留启用状态与 GM 数据，没有更新地址的脚本不支持在线更新。只安装可信来源的脚本。</div>\
          <div class=\"sc-top\"><input id=\"script-q\" class=\"sc-search\" placeholder=\"搜索脚本（名字/匹配站点）…\">\
-         <span id=\"script-count\" class=\"mut\">共 {total} 个脚本</span>\
-         <button type=\"button\" data-act=\"script_check_all\" title=\"逐个检查全部脚本的在线更新并汇总\">全部检查更新</button></div>\
+         <span id=\"script-count\" class=\"mut sc-count\">共 {total} 个脚本</span>\
+         <button type=\"button\" class=\"sc-check-all\" data-act=\"script_check_all\" title=\"逐个检查全部脚本的在线更新并汇总\">全部检查更新</button></div>\
          <div class=\"sc-grid\">{grid_body}</div>\
          <div class=\"card sc-install\"><div class=\"row\" id=\"sc-install-head\" style=\"cursor:pointer;border:none\" title=\"点击展开/收缩\">\
          <span><b>安装脚本（粘贴代码 / 网址）</b> <span class=\"mut\">点开才展开</span></span>\
@@ -716,7 +782,7 @@ pub fn settings(store: &Store, data_path: &str, mem_text: &str, cloud: &CloudBac
         "<h2>设置</h2><div class=\"card\">\
          <label>默认搜索引擎</label><select data-field=\"engine\">{}</select>\
          <label>下载保存文件夹</label><input name=\"download_dir\" data-field=\"download_dir\" value=\"{}\" placeholder=\"D:\\Downloads\" style=\"width:100%\">\
-         <div class=\"mut\">留空时默认 D:\\Downloads，无 D 盘回退系统下载目录。</div>\
+         <div class=\"mut\">留空时默认 D:\\Downloads，无 D 盘回退系统下载目录。离线保存也存到这个目录，下载中心「离线页面」可列出打开。</div>\
          <label>每次下载询问保存位置</label><select name=\"download_ask\" data-field=\"download_ask\">\
          <option value=\"1\"{dl_ask_on}>开</option><option value=\"0\"{dl_ask_off}>关</option></select>\
          <label>多线程加速下载（大文件分段并行，服务器不支持时自动单线程）</label><select name=\"download_multithread\" data-field=\"download_multithread\">\
