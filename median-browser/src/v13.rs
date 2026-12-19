@@ -2868,3 +2868,502 @@ pub fn on_script_update_fetched(phase: &str, ok: bool, msg: &str, body: &str) {
     }
     advance_script_update(job);
 }
+
+// ---------- 12. self-drawn caption overlay (title left, version right) ----------
+// Final item-12 format: left "▷ 网页标题" (incognito
+// "▷ 🕶 无痕模式 | 网页标题"), right "Median Browser-v1.3.0" in a
+// pill immediately left of the — □ × buttons (normal: light theme
+// tint; incognito: dark). The window text itself stays the full
+// "网页标题 - Median Browser v1.3.0（无痕）" so the taskbar keeps
+// the app name + version; only the visual caption is self-drawn.
+//
+// Why an overlay instead of WM_NCPAINT / a fully custom caption:
+// on Windows 10/11 the caption is drawn by DWM, which overwrites
+// WM_NCPAINT painting, and replacing the caption wholesale would
+// lose snap/shadow/system buttons. This is a click-through owned
+// popup strip over the caption (left of the buttons): WM_NCHITTEST
+// returns HTTRANSPARENT, so dragging the title bar, double-click
+// maximize, the right-click system menu and the caption buttons
+// all keep working exactly as the system provides them. It follows
+// the main window on move/resize/maximize/restore (main wnd_proc
+// calls sync_caption_overlay), hides when minimized or too narrow
+// (system caption then shows the full title as fallback), and
+// needs no theme service: dwmapi is loaded dynamically for the
+// exact caption-button bounds, with system-metrics / GetSysColor
+// fallbacks for classic themes and stripped Windows.
+thread_local! {
+    static CAPTION_WIN: Cell<isize> = const { Cell::new(0) };
+    static CAPTION_MAIN: Cell<isize> = const { Cell::new(0) };
+    static CAPTION_ACTIVE: Cell<bool> = const { Cell::new(true) };
+    static CAPTION_PAGE_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Last strip rect (screen coords) to avoid redundant moves.
+    static CAPTION_STRIP: Cell<(i32, i32, i32, i32)> = const { Cell::new((0, 0, 0, 0)) };
+    /// Pill rect relative to the strip, for painting.
+    static CAPTION_PILL: Cell<(i32, i32, i32, i32)> = const { Cell::new((0, 0, 0, 0)) };
+    static CAPTION_PILL_W: Cell<i32> = const { Cell::new(0) };
+    /// Cached (bg, text, active) caption colors; cleared on
+    /// theme/setting changes via refresh_caption_overlay.
+    static CAPTION_COLORS: RefCell<Option<((u32, u32, u32), (u32, u32, u32), bool)>> =
+        const { RefCell::new(None) };
+    static DWM_TRIED: Cell<bool> = const { Cell::new(false) };
+    /// (DwmGetWindowAttribute, DwmIsCompositionEnabled,
+    /// DwmGetColorizationColor) proc addresses, 0 when unavailable.
+    static DWM_PROCS: Cell<(isize, isize, isize)> = const { Cell::new((0, 0, 0)) };
+}
+
+fn dwm_procs() -> (isize, isize, isize) {
+    if !DWM_TRIED.with(|c| c.get()) {
+        DWM_TRIED.with(|c| c.set(true));
+        unsafe {
+            let dll = wide("dwmapi.dll");
+            if let Ok(module) = LoadLibraryW(PCWSTR(dll.as_ptr())) {
+                let get = |name: &[u8]| {
+                    GetProcAddress(module, PCSTR(name.as_ptr()))
+                        .map(|p| p as isize).unwrap_or(0)
+                };
+                DWM_PROCS.with(|c| c.set((
+                    get(b"DwmGetWindowAttribute\0"),
+                    get(b"DwmIsCompositionEnabled\0"),
+                    get(b"DwmGetColorizationColor\0"),
+                )));
+            }
+        }
+    }
+    DWM_PROCS.with(|c| c.get())
+}
+
+fn dwm_composition() -> bool {
+    let proc_ = dwm_procs().1;
+    if proc_ == 0 {
+        return false;
+    }
+    unsafe {
+        let func: unsafe extern "system" fn(*mut i32) -> HRESULT =
+            std::mem::transmute(proc_);
+        let mut enabled = 0i32;
+        func(&mut enabled).is_ok() && enabled != 0
+    }
+}
+
+/// Exact caption-button bounds from DWM (screen coords), when the
+/// answer is plausible for this window. The sanity check also
+/// rejects physical-pixel answers on scaled displays (this app is
+/// DPI-unaware, so its coordinates are virtualized); the metrics
+/// fallback below is then used instead.
+fn dwm_caption_buttons(main: HWND, win: &RECT) -> Option<RECT> {
+    let proc_ = dwm_procs().0;
+    if proc_ == 0 {
+        return None;
+    }
+    unsafe {
+        let func: unsafe extern "system" fn(HWND, u32, *mut core::ffi::c_void, u32)
+            -> HRESULT = std::mem::transmute(proc_);
+        let mut rc = RECT::default();
+        // DWMWA_CAPTION_BUTTON_BOUNDS = 5
+        let hr = func(main, 5, &mut rc as *mut RECT as *mut core::ffi::c_void,
+                      std::mem::size_of::<RECT>() as u32);
+        if hr.is_err() {
+            return None;
+        }
+        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+        let plausible = (60..=320).contains(&w) && (18..=80).contains(&h)
+            && rc.left > win.left && rc.right <= win.right + 4
+            && rc.right >= win.right - 40
+            && rc.top >= win.top - 4 && rc.top <= win.top + 40;
+        if plausible { Some(rc) } else { None }
+    }
+}
+
+fn dwm_colorization() -> Option<(u32, u32, u32)> {
+    let proc_ = dwm_procs().2;
+    if proc_ == 0 {
+        return None;
+    }
+    unsafe {
+        let func: unsafe extern "system" fn(*mut u32, *mut i32) -> HRESULT =
+            std::mem::transmute(proc_);
+        let (mut color, mut opaque) = (0u32, 0i32);
+        if func(&mut color, &mut opaque).is_err() {
+            return None;
+        }
+        Some(((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF))
+    }
+}
+
+fn reg_dword(path: &str, name: &str) -> Option<u32> {
+    unsafe {
+        let path_w = wide(path);
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(path_w.as_ptr()), None,
+                         KEY_READ, &mut key).is_err() {
+            return None;
+        }
+        let name_w = wide(name);
+        let mut buf = [0u8; 4];
+        let mut len = 4u32;
+        let err = RegQueryValueExW(key, PCWSTR(name_w.as_ptr()), None, None,
+                                   Some(buf.as_mut_ptr()), Some(&mut len));
+        let _ = RegCloseKey(key);
+        if err.is_err() || len < 4 {
+            None
+        } else {
+            Some(u32::from_le_bytes(buf))
+        }
+    }
+}
+
+/// Caption background + text colors matching the system caption
+/// as closely as plain Win32 allows: accent-colored title bars
+/// (ColorPrevalence), dark/light system theme, inactive dimming,
+/// and exact GetSysColor values on classic themes / no DWM.
+fn caption_colors(active: bool) -> ((u32, u32, u32), (u32, u32, u32)) {
+    if let Some((bg, text, cached_active)) =
+        CAPTION_COLORS.with(|c| c.try_borrow().ok().and_then(|c| *c))
+    {
+        if cached_active == active {
+            return (bg, text);
+        }
+    }
+    let colors = if dwm_composition() {
+        let accent_on = reg_dword("Software\\Microsoft\\Windows\\DWM",
+                                  "ColorPrevalence") == Some(1);
+        let dark = reg_dword(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            "SystemUsesLightTheme") == Some(0);
+        if accent_on && active {
+            match dwm_colorization() {
+                Some(bg) => {
+                    let lum = (0.299 * bg.0 as f64 + 0.587 * bg.1 as f64
+                        + 0.114 * bg.2 as f64) / 255.0;
+                    (bg, if lum > 0.6 { (0, 0, 0) } else { (0xFF, 0xFF, 0xFF) })
+                }
+                None => ((0xFF, 0xFF, 0xFF), (0, 0, 0)),
+            }
+        } else if dark {
+            ((0x20, 0x20, 0x20),
+             if active { (0xFF, 0xFF, 0xFF) } else { (0xA0, 0xA0, 0xA0) })
+        } else if active {
+            ((0xFF, 0xFF, 0xFF), (0, 0, 0))
+        } else {
+            ((0xF3, 0xF3, 0xF3), (0x99, 0x99, 0x99))
+        }
+    } else {
+        // Classic theme / stripped Windows without composition:
+        // the system colors are exact here.
+        let get = |index: Gdi::SYS_COLOR_INDEX| {
+            let c = unsafe { Gdi::GetSysColor(index) };
+            (c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF)
+        };
+        if active {
+            (get(Gdi::COLOR_ACTIVECAPTION), get(Gdi::COLOR_CAPTIONTEXT))
+        } else {
+            (get(Gdi::COLOR_INACTIVECAPTION), get(Gdi::COLOR_INACTIVECAPTIONTEXT))
+        }
+    };
+    CAPTION_COLORS.with(|c| {
+        if let Ok(mut c) = c.try_borrow_mut() {
+            *c = Some((colors.0, colors.1, active));
+        }
+    });
+    colors
+}
+
+/// System caption font (lfCaptionFont), falling back to the UI font.
+fn caption_font() -> Gdi::HFONT {
+    unsafe {
+        let mut ncm = NONCLIENTMETRICSW::default();
+        ncm.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+        let ok = SystemParametersInfoW(
+            SPI_GETNONCLIENTMETRICS, ncm.cbSize,
+            Some(&mut ncm as *mut NONCLIENTMETRICSW as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        ).is_ok();
+        if ok {
+            let font = Gdi::CreateFontIndirectW(&ncm.lfCaptionFont);
+            if !font.0.is_null() {
+                return font;
+            }
+        }
+    }
+    ui_font(12, false)
+}
+
+fn caption_pill_width(overlay: HWND) -> i32 {
+    let cached = CAPTION_PILL_W.with(|c| c.get());
+    if cached > 0 {
+        return cached;
+    }
+    let text = logic::caption_right_text(VERSION);
+    let mut w = logic::text_width_est(&text, 11) + 26;
+    unsafe {
+        let hdc = Gdi::GetDC(Some(overlay));
+        if !hdc.0.is_null() {
+            let font = ui_font(11, true);
+            let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
+            let buf: Vec<u16> = text.encode_utf16().collect();
+            let mut size = SIZE::default();
+            if Gdi::GetTextExtentPoint32W(hdc, &buf, &mut size).as_bool()
+                && size.cx > 0
+            {
+                w = size.cx + 22;
+            }
+            let _ = Gdi::SelectObject(hdc, old_f);
+            let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
+            let _ = Gdi::ReleaseDC(Some(overlay), hdc);
+        }
+    }
+    CAPTION_PILL_W.with(|c| c.set(w));
+    w
+}
+
+pub fn create_caption_overlay(main: HWND) {
+    if main.0.is_null() || CAPTION_WIN.with(|c| c.get()) != 0 {
+        return;
+    }
+    unsafe {
+        let class_name = wide("MedianCaptionWnd");
+        let hinstance = GetModuleHandleW(None)
+            .map(|h| HINSTANCE(h.0)).unwrap_or_default();
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(caption_wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: Gdi::CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF)),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc); // already-registered is fine
+        // Owned popup (stays above the main window, hidden with it
+        // when minimized), never activates, click-through.
+        let win = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR::null(),
+            WS_POPUP,
+            0, 0, 10, 10,
+            Some(main),
+            None,
+            Some(hinstance),
+            None,
+        );
+        match win {
+            Ok(win) if !win.0.is_null() => {
+                CAPTION_WIN.with(|c| c.set(win.0 as isize));
+                CAPTION_MAIN.with(|c| c.set(main.0 as isize));
+                log("caption: self-drawn title overlay created");
+                sync_caption_overlay();
+            }
+            _ => log("caption: overlay creation failed, system caption only"),
+        }
+    }
+}
+
+/// Reposition/show/hide the overlay to match the main window.
+/// Called on move/resize/maximize/restore/minimize; cheap and
+/// idempotent, no STATE borrow held.
+pub fn sync_caption_overlay() {
+    let overlay = CAPTION_WIN.with(|c| c.get());
+    let main = CAPTION_MAIN.with(|c| c.get());
+    if overlay == 0 || main == 0 {
+        return;
+    }
+    let overlay = HWND(overlay as *mut _);
+    let main = HWND(main as *mut _);
+    unsafe {
+        let hide = |overlay: HWND| {
+            if IsWindowVisible(overlay).as_bool() {
+                let _ = ShowWindow(overlay, SW_HIDE);
+            }
+            CAPTION_STRIP.with(|c| c.set((0, 0, 0, 0)));
+        };
+        if IsIconic(main).as_bool() || !IsWindowVisible(main).as_bool() {
+            hide(overlay);
+            return;
+        }
+        let mut win = RECT::default();
+        if GetWindowRect(main, &mut win).is_err() {
+            return;
+        }
+        let zoomed = IsZoomed(main).as_bool();
+        let (caption_top, caption_bottom, buttons_left) =
+            match dwm_caption_buttons(main, &win) {
+                Some(buttons) => (buttons.top, buttons.bottom, buttons.left),
+                None if dwm_composition() => {
+                    // DWM caption but bounds unavailable/implausible:
+                    // Windows 10/11 caption is 32px, buttons 3x46.
+                    let frame = if zoomed { 0 } else { 1 };
+                    (win.top + frame, win.top + frame + 32,
+                     win.right - frame - 138)
+                }
+                None => {
+                    // Classic caption: system metrics are exact.
+                    let (frame_x, frame_y) = if zoomed {
+                        (0, 0)
+                    } else {
+                        (GetSystemMetrics(SM_CXSIZEFRAME)
+                             + GetSystemMetrics(SM_CXPADDEDBORDER),
+                         GetSystemMetrics(SM_CYSIZEFRAME)
+                             + GetSystemMetrics(SM_CXPADDEDBORDER))
+                    };
+                    let top = win.top + frame_y;
+                    (top, top + GetSystemMetrics(SM_CYCAPTION),
+                     win.right - frame_x - 3 * GetSystemMetrics(SM_CXSIZE) - 2)
+                }
+            };
+        let pill_w = caption_pill_width(overlay);
+        let Some((strip, pill)) = logic::caption_overlay_geometry(
+            (win.left, win.top, win.right, win.bottom),
+            caption_top, caption_bottom, buttons_left, pill_w,
+        ) else {
+            hide(overlay);
+            return;
+        };
+        CAPTION_PILL.with(|c| c.set((
+            pill.0 - strip.0, pill.1 - strip.1,
+            pill.2 - strip.0, pill.3 - strip.1,
+        )));
+        let last = CAPTION_STRIP.with(|c| c.get());
+        if last != strip || !IsWindowVisible(overlay).as_bool() {
+            CAPTION_STRIP.with(|c| c.set(strip));
+            let _ = SetWindowPos(
+                overlay, None,
+                strip.0, strip.1, strip.2 - strip.0, strip.3 - strip.1,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            let _ = Gdi::InvalidateRect(Some(overlay), None, false);
+        }
+    }
+}
+
+/// Current page title for the caption left side (item 12); the
+/// full window text is set separately by update_window_title.
+pub fn set_caption_page_title(page_title: &str) {
+    let changed = CAPTION_PAGE_TITLE.with(|c| {
+        c.try_borrow_mut().map(|mut t| {
+            if *t == page_title { false } else { *t = page_title.to_string(); true }
+        }).unwrap_or(false)
+    });
+    if changed {
+        refresh_caption_overlay();
+    }
+}
+
+pub fn set_caption_active(active: bool) {
+    if CAPTION_ACTIVE.with(|c| c.get()) != active {
+        CAPTION_ACTIVE.with(|c| c.set(active));
+        refresh_caption_overlay();
+    }
+}
+
+/// Repaint after theme color / system theme / accent changes.
+pub fn refresh_caption_overlay() {
+    CAPTION_COLORS.with(|c| {
+        if let Ok(mut c) = c.try_borrow_mut() {
+            *c = None;
+        }
+    });
+    let overlay = CAPTION_WIN.with(|c| c.get());
+    if overlay != 0 {
+        unsafe {
+            let _ = Gdi::InvalidateRect(Some(HWND(overlay as *mut _)), None, false);
+        }
+    }
+}
+
+extern "system" fn caption_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            // Click-through: the main window's caption below gets
+            // every mouse event (drag, double-click, system menu).
+            WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+            WM_MOUSEACTIVATE => LRESULT(3), // MA_NOACTIVATE
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                let mut ps = Gdi::PAINTSTRUCT::default();
+                let hdc = Gdi::BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let private = PRIVATE_MODE.with(|c| c.get());
+                let active = CAPTION_ACTIVE.with(|c| c.get());
+                let (bg, text_col) = caption_colors(active);
+                let page = CAPTION_PAGE_TITLE.with(|c| {
+                    c.try_borrow().map(|t| t.clone()).unwrap_or_default()
+                });
+                // Pill rect (relative), with a computed fallback.
+                let mut pill = CAPTION_PILL.with(|c| c.get());
+                if pill.2 <= pill.0 || pill.3 <= pill.1 {
+                    let pill_w = caption_pill_width(hwnd);
+                    let pill_h = (rc.bottom - 10).clamp(14, 22);
+                    pill = (rc.right - 8 - pill_w, (rc.bottom - pill_h) / 2,
+                            rc.right - 8, (rc.bottom + pill_h) / 2);
+                }
+                let pill_rc = RECT { left: pill.0, top: pill.1, right: pill.2, bottom: pill.3 };
+                let (pill_bg, pill_border, pill_text) =
+                    logic::caption_pill_colors(theme_primary(), private);
+                // Inactive window: mute the pill toward the caption.
+                let dim = |c: (u32, u32, u32)| {
+                    if active { c } else { logic::blend(c, bg, 0.45) }
+                };
+                let cy = rc.bottom / 2;
+                let text_x = if private { 58 } else { 30 };
+                with_supersample(hdc, &rc, |mem| {
+                    fill(mem, &rc, bg);
+                    // ▷ mark (vector, no symbol font needed)
+                    let mark = dim(theme_primary());
+                    polyline(mem, &[(12, cy - 6), (12, cy + 6), (21, cy), (12, cy - 6)],
+                             mark, 2);
+                    if private {
+                        // 🕶 mark next to the ▷
+                        draw_sunglasses(mem, 40, cy, mark);
+                    }
+                    // Right-aligned version pill, 8px from the buttons
+                    rounded_rect_fill(mem, &pill_rc, (pill.3 - pill.1) / 2,
+                                      dim(pill_bg), Some(dim(pill_border)));
+                });
+                // Left title text at native resolution; the ▷/🕶
+                // prefix of caption_left_text is the vector marks above.
+                let left_full = logic::caption_left_text(&page, private);
+                let left_text = left_full
+                    .strip_prefix(if private { "▷ 🕶 " } else { "▷ " })
+                    .unwrap_or(&left_full)
+                    .to_string();
+                let font = caption_font();
+                let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
+                let _ = Gdi::SetBkMode(hdc, Gdi::TRANSPARENT);
+                let _ = Gdi::SetTextColor(hdc, rgb(text_col.0, text_col.1, text_col.2));
+                let mut buf: Vec<u16> = left_text.encode_utf16().collect();
+                let mut trc = RECT {
+                    left: text_x, top: 0,
+                    right: (pill.0 - 12).max(text_x), bottom: rc.bottom,
+                };
+                let _ = Gdi::DrawTextW(hdc, &mut buf, &mut trc,
+                    Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE
+                        | Gdi::DT_END_ELLIPSIS);
+                let _ = Gdi::SelectObject(hdc, old_f);
+                let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
+                // Version text centered in the pill
+                let right_text = logic::caption_right_text(VERSION);
+                let font = ui_font(11, true);
+                let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
+                let pt = dim(pill_text);
+                let _ = Gdi::SetTextColor(hdc, rgb(pt.0, pt.1, pt.2));
+                let mut buf: Vec<u16> = right_text.encode_utf16().collect();
+                let mut trc = pill_rc;
+                let _ = Gdi::DrawTextW(hdc, &mut buf, &mut trc,
+                    Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                let _ = Gdi::SelectObject(hdc, old_f);
+                let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
+                let _ = Gdi::EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                if CAPTION_WIN.with(|c| c.get()) == hwnd.0 as isize {
+                    CAPTION_WIN.with(|c| c.set(0));
+                    CAPTION_STRIP.with(|c| c.set((0, 0, 0, 0)));
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}

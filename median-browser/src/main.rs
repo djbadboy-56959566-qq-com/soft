@@ -548,6 +548,8 @@ fn apply_theme(color: &str) {
         unsafe { let _ = Gdi::InvalidateRect(Some(hwnd), None, true); }
     }
     v13::refresh_bookmark_bar();
+    // caption version pill follows the theme color (item 12)
+    v13::refresh_caption_overlay();
 }
 
 thread_local! {
@@ -1536,17 +1538,23 @@ thread_local! {
     static LAST_WINDOW_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// Window title (item 12): current (focused) tab title + app name +
-/// version, incognito marked. Called on tab switch (activate ->
-/// refresh_tab_buttons / sync_address_bar) and on DocumentTitleChanged
+/// Window title (item 12): the window text stays the full
+/// "网页标题 - Median Browser v1.3.0（无痕）" so the taskbar keeps
+/// the app name + version, while the visual caption is self-drawn
+/// by v13's overlay (left "▷ 网页标题" / "▷ 🕶 无痕模式 | 网页
+/// 标题", right "Median Browser-v1.3.0" pill by the buttons).
+/// Called on tab switch (activate -> refresh_tab_buttons /
+/// sync_address_bar) and on DocumentTitleChanged
 /// (refresh_tab_buttons), so it always follows the visible page.
 fn update_window_title() {
     let fid = focused_tab_id();
-    let Some((hwnd, title)) = with_state(|s| {
+    let Some((hwnd, page, title)) = with_state(|s| {
         let page = fid.and_then(|id| s.tabs.iter().find(|t| t.id == id))
             .map(|t| t.title.clone()).unwrap_or_default();
-        (s.hwnd, logic::window_title(&page, VERSION, s.private))
+        let title = logic::window_title(&page, VERSION, s.private);
+        (s.hwnd, page, title)
     }) else { return };
+    v13::set_caption_page_title(&page);
     let changed = LAST_WINDOW_TITLE.with(|c| {
         let mut last = c.borrow_mut();
         if *last == title { false } else { *last = title.clone(); true }
@@ -7486,7 +7494,26 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         match msg {
             WM_SIZE => {
                 layout();
+                // caption overlay follows resize/maximize/restore
+                // and hides on minimize (item 12)
+                v13::sync_caption_overlay();
                 LRESULT(0)
+            }
+            WM_WINDOWPOSCHANGED => {
+                let result = DefWindowProcW(hwnd, msg, wparam, lparam);
+                // caption overlay follows move/snap/maximize
+                v13::sync_caption_overlay();
+                result
+            }
+            WM_NCACTIVATE => {
+                v13::set_caption_active(wparam.0 != 0);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED | WM_SETTINGCHANGE => {
+                let result = DefWindowProcW(hwnd, msg, wparam, lparam);
+                v13::refresh_caption_overlay();
+                v13::sync_caption_overlay();
+                result
             }
             WM_ERASEBKGND => {
                 paint_chrome(hwnd, Gdi::HDC(wparam.0 as *mut _));
@@ -7931,6 +7958,9 @@ fn main() {
         let _ = Gdi::UpdateWindow(hwnd);
     }
     log("window: shown");
+    // self-drawn caption: left title + right version pill (item 12);
+    // created after the window is shown so caption geometry is real
+    v13::create_caption_overlay(hwnd);
     if !private {
         // make Median Browser selectable in system default-apps
         v13::register_browser_candidate();

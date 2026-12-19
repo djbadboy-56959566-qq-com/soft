@@ -1809,6 +1809,93 @@ pub fn window_title(page_title: &str, version: &str, private: bool) -> String {
     }
 }
 
+/// Visual caption left text (item 12, final format): normal windows
+/// "▷ 网页标题", incognito "▷ 🕶 无痕模式 | 网页标题". The ▷/🕶
+/// marks are drawn as vectors by the caption overlay (no symbol-font
+/// dependency on stripped Windows); this string is the layout/test
+/// form. Empty page title falls back to the app name.
+pub fn caption_left_text(page_title: &str, private: bool) -> String {
+    let mut title: String = page_title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.chars().count() > 120 {
+        title = title.chars().take(119).collect::<String>() + "…";
+    }
+    if title.is_empty() {
+        title = "Median Browser".to_string();
+    }
+    if private {
+        format!("▷ 🕶 无痕模式 | {title}")
+    } else {
+        format!("▷ {title}")
+    }
+}
+
+/// Visual caption right text (item 12): right-aligned in a pill
+/// immediately left of the minimize/maximize/close buttons.
+pub fn caption_right_text(version: &str) -> String {
+    format!("Median Browser-v{version}")
+}
+
+/// Blend color `a` toward `b` by `t` (0 = a, 1 = b).
+pub fn blend(a: (u32, u32, u32), b: (u32, u32, u32), t: f64) -> (u32, u32, u32) {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: u32, y: u32| ((x as f64) + (y as f64 - x as f64) * t).round() as u32;
+    (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+}
+
+/// Caption version-pill colors (bg, border, text) from the theme
+/// primary: normal = light theme tint + theme-dark text, incognito
+/// = dark theme-tinted bg + white text. Very light custom themes
+/// are darkened harder so the text stays readable.
+pub fn caption_pill_colors(primary: (u32, u32, u32), private: bool)
+    -> ((u32, u32, u32), (u32, u32, u32), (u32, u32, u32))
+{
+    let lum = (0.299 * primary.0 as f64 + 0.587 * primary.1 as f64
+        + 0.114 * primary.2 as f64) / 255.0;
+    if private {
+        let bg = darken(primary, if lum > 0.6 { 0.82 } else { 0.68 });
+        (bg, darken(primary, 0.45), (0xFF, 0xFF, 0xFF))
+    } else {
+        (mix_white(primary, 0.88), mix_white(primary, 0.55),
+         darken(primary, if lum > 0.6 { 0.65 } else { 0.35 }))
+    }
+}
+
+/// Self-drawn caption overlay geometry (item 12), screen coords:
+/// the strip covers the caption from the left frame edge up to the
+/// caption buttons; the version pill sits right-aligned inside it,
+/// 8px left of the buttons, vertically centered in the caption.
+/// Returns (strip, pill) as (left, top, right, bottom), or None
+/// when the window is too narrow/short to show it without covering
+/// the buttons or squeezing out the left title (the system caption
+/// then shows the full window title as the graceful fallback).
+pub fn caption_overlay_geometry(
+    win: (i32, i32, i32, i32),
+    caption_top: i32,
+    caption_bottom: i32,
+    buttons_left: i32,
+    pill_w: i32,
+) -> Option<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
+    let caption_h = caption_bottom - caption_top;
+    if caption_h < 18 || pill_w <= 0 {
+        return None;
+    }
+    // Left frame thickness ≈ how far the caption sits below the
+    // window top (also lands on the screen edge when maximized,
+    // where the window rect extends past it by the frame width).
+    let frame = (caption_top - win.1).clamp(0, 16);
+    let strip = (win.0 + frame, caption_top, buttons_left, caption_bottom);
+    let strip_w = strip.2 - strip.0;
+    // Keep at least ~110px for the left title next to the pill.
+    if strip_w < pill_w + 118 {
+        return None;
+    }
+    let pill_h = if caption_h >= 28 { 22 } else { caption_h - 6 };
+    let pill_right = strip.2 - 8;
+    let pill_top = caption_top + (caption_h - pill_h) / 2;
+    let pill = (pill_right - pill_w, pill_top, pill_right, pill_top + pill_h);
+    Some((strip, pill))
+}
+
 /// Is this UserChoice ProgId ours? We register "MedianBrowserHTML".
 pub fn is_our_prog_id(prog_id: &str) -> bool {
     prog_id.trim().eq_ignore_ascii_case("MedianBrowserHTML")
@@ -2536,5 +2623,43 @@ mod tests {
         assert!(userscript_has_code(good));
         assert!(!userscript_has_code(
             "// ==UserScript==\n// @name X\n// @match *://*/*\n// ==/UserScript==\n"));
+    }
+
+    #[test]
+    fn caption_overlay_format_and_geometry() {
+        // final item-12 format, both window kinds
+        assert_eq!(caption_left_text("示例网页", false), "▷ 示例网页");
+        assert_eq!(caption_left_text("示例网页", true),
+                   "▷ 🕶 无痕模式 | 示例网页");
+        assert_eq!(caption_left_text("  ", false), "▷ Median Browser");
+        assert_eq!(caption_left_text("", true),
+                   "▷ 🕶 无痕模式 | Median Browser");
+        assert_eq!(caption_right_text("1.3.0"), "Median Browser-v1.3.0");
+        // normal window: strip up to the buttons, pill 8px left of
+        // them and vertically centered in the 32px caption
+        let (strip, pill) = caption_overlay_geometry(
+            (100, 50, 1280, 850), 51, 83, 1142, 150).unwrap();
+        assert_eq!(strip, (101, 51, 1142, 83));
+        assert_eq!(pill, (984, 56, 1134, 78));
+        // maximized: window rect extends past the screen by the
+        // frame; the strip still starts at the screen edge
+        let (strip, pill) = caption_overlay_geometry(
+            (-8, -8, 1928, 1048), 0, 32, 1790, 150).unwrap();
+        assert_eq!(strip.0, 0);
+        assert_eq!(pill.2, 1782);
+        // too narrow / too short: hide, system caption is the fallback
+        assert!(caption_overlay_geometry((0, 0, 360, 600), 1, 33, 222, 150).is_none());
+        assert!(caption_overlay_geometry((0, 0, 1180, 800), 1, 15, 1042, 150).is_none());
+        // pill styles: normal light tint + dark text, incognito
+        // dark bg + white text, both following the theme color
+        let (bg, _, text) = caption_pill_colors((0x2f, 0x7d, 0xe1), false);
+        assert!(bg.0 > 200 && text.2 < 0xe1 && text.2 > text.0);
+        let (bg, _, text) = caption_pill_colors((0x2f, 0x7d, 0xe1), true);
+        assert!(bg.0 < 40 && bg.2 > bg.0 && text == (0xFF, 0xFF, 0xFF));
+        // very light custom theme still gets readable text / dark bg
+        let (_, _, text) = caption_pill_colors((0xF5, 0xE6, 0x6B), false);
+        assert!(text.0 < 120);
+        let (bg, _, _) = caption_pill_colors((0xF5, 0xE6, 0x6B), true);
+        assert!(bg.0 < 80);
     }
 }
