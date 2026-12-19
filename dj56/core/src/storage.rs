@@ -9,6 +9,7 @@ use crate::models::*;
 use crate::timeutil::*;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -18,6 +19,9 @@ struct Credentials {
     webdav_password: String,
     #[serde(default)]
     device_id: String,
+    /// 各 WebDAV 服务器独立密码（不进 local-config.json / 备份）。
+    #[serde(default)]
+    webdav_passwords: BTreeMap<String, String>,
 }
 
 pub struct Storage {
@@ -122,15 +126,28 @@ impl Storage {
         if data.webdav_password.is_empty() {
             data.webdav_password = creds.webdav_password.clone();
         }
+        for (key, profile) in data.webdav_profiles.iter_mut() {
+            if profile.webdav_password.is_empty() {
+                if let Some(pw) = creds.webdav_passwords.get(key) {
+                    profile.webdav_password = pw.clone();
+                }
+            }
+        }
+        data.ensure_webdav_profiles();
         if data.device_id.is_empty() {
             data.device_id = creds.device_id.clone();
         }
         if data.device_id.is_empty() {
             data.device_id = generate_device_id();
         }
-        if creds.device_id != data.device_id || creds.webdav_password != data.webdav_password {
+        let profile_passwords: BTreeMap<String, String> = data.webdav_profiles.iter()
+            .filter(|(_, p)| !p.webdav_password.is_empty())
+            .map(|(k, p)| (k.clone(), p.webdav_password.clone())).collect();
+        if creds.device_id != data.device_id || creds.webdav_password != data.webdav_password
+            || creds.webdav_passwords != profile_passwords {
             creds.device_id = data.device_id.clone();
             creds.webdav_password = data.webdav_password.clone();
+            creds.webdav_passwords = profile_passwords;
             self.write_credentials(&creds)?;
         }
         let created = data
@@ -156,13 +173,21 @@ impl Storage {
     }
 
     pub fn write_local_config(&self, data: &LocalConfig) -> Result<(), String> {
+        let mut full = data.clone();
+        full.ensure_webdav_profiles();
         let creds = Credentials {
-            webdav_password: data.webdav_password.clone(),
-            device_id: data.device_id.clone(),
+            webdav_password: full.webdav_password.clone(),
+            device_id: full.device_id.clone(),
+            webdav_passwords: full.webdav_profiles.iter()
+                .filter(|(_, p)| !p.webdav_password.is_empty())
+                .map(|(k, p)| (k.clone(), p.webdav_password.clone())).collect(),
         };
         self.write_credentials(&creds)?;
-        let mut sanitized = data.clone();
+        let mut sanitized = full;
         sanitized.webdav_password = String::new();
+        for profile in sanitized.webdav_profiles.values_mut() {
+            profile.webdav_password = String::new();
+        }
         self.write_json("local-config.json", &sanitized)
     }
 
@@ -249,9 +274,11 @@ impl Storage {
             fs::remove_dir_all(&self.dir).map_err(|e| format!("清空本地数据失败：{e}"))?;
         }
         self.ensure_dir()?;
+        // 换服务器清本地数据时，各服务器账号密码档案保留（第19条不串、不丢）。
         self.write_credentials(&Credentials {
             webdav_password: String::new(),
             device_id: creds.device_id,
+            webdav_passwords: creds.webdav_passwords,
         })
     }
 }
@@ -310,6 +337,29 @@ mod tests {
         let raw = fs::read_to_string(st.path("local-config.json")).unwrap();
         assert!(!raw.contains("secret-pw"));
         assert_eq!(st.read_local_config().unwrap().webdav_password, "secret-pw");
+    }
+
+    #[test]
+    fn webdav_profiles_independent_and_passwords_not_in_config_file() {
+        let st = temp_storage("profiles");
+        let mut config = st.read_local_config().unwrap();
+        config.webdav_user = "nut@example.com".into();
+        config.webdav_password = "nut-pw".into();
+        config.webdav_profiles.insert("infinicloud".into(), WebdavProfile {
+            webdav_url: WEBDAV_INFINICLOUD_URL.into(),
+            webdav_user: "infini-user".into(),
+            webdav_password: "infini-pw".into(),
+            webdav_dir: Some("56".into()),
+        });
+        st.write_local_config(&config).unwrap();
+        let raw = fs::read_to_string(st.path("local-config.json")).unwrap();
+        assert!(!raw.contains("nut-pw") && !raw.contains("infini-pw"), "{raw}");
+        let back = st.read_local_config().unwrap();
+        assert_eq!(back.webdav_profiles["jianguoyun"].webdav_user, "nut@example.com");
+        assert_eq!(back.webdav_profiles["jianguoyun"].webdav_password, "nut-pw");
+        assert_eq!(back.webdav_profiles["infinicloud"].webdav_user, "infini-user");
+        assert_eq!(back.webdav_profiles["infinicloud"].webdav_password, "infini-pw");
+        assert!(!back.webdav_profiles.contains_key("custom"));
     }
 
     #[test]

@@ -92,6 +92,21 @@ pub struct FixedRoute {
     pub extra: Extra,
 }
 
+/// 每个 WebDAV 服务器独立保存的账号（2026-12-18 用户定第19条）：
+/// 切换服务器显示各自账号密码，没填过为空，不串。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WebdavProfile {
+    #[serde(default)]
+    pub webdav_url: String,
+    #[serde(default)]
+    pub webdav_user: String,
+    #[serde(default)]
+    pub webdav_password: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webdav_dir: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalConfig {
@@ -103,6 +118,9 @@ pub struct LocalConfig {
     pub webdav_password: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webdav_dir: Option<String>,
+    /// 各服务器独立账号：jianguoyun / infinicloud / custom。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub webdav_profiles: BTreeMap<String, WebdavProfile>,
     #[serde(default = "default_true")]
     pub auto_sync: bool,
     #[serde(default = "default_theme")]
@@ -165,6 +183,7 @@ impl Default for LocalConfig {
             webdav_user: String::new(),
             webdav_password: String::new(),
             webdav_dir: Some(DEFAULT_WEBDAV_DIR.to_string()),
+            webdav_profiles: BTreeMap::new(),
             auto_sync: true,
             theme: default_theme(),
             device_id: String::new(),
@@ -187,7 +206,29 @@ impl Default for LocalConfig {
     }
 }
 
+pub const WEBDAV_JIANGUOYUN_URL: &str = "https://dav.jianguoyun.com/dav/";
+pub const WEBDAV_INFINICLOUD_URL: &str = "https://dav.infini-cloud.net/dav/";
+pub fn webdav_server_key(url: &str) -> &'static str {
+    match url.trim() {
+        WEBDAV_JIANGUOYUN_URL => "jianguoyun",
+        WEBDAV_INFINICLOUD_URL => "infinicloud",
+        _ => "custom",
+    }
+}
+
 impl LocalConfig {
+    /// 把当前顶层 WebDAV 字段存进对应服务器档案，并保证档案存在（旧数据迁移）。
+    pub fn ensure_webdav_profiles(&mut self) {
+        let key = webdav_server_key(&self.webdav_url).to_string();
+        let cur = WebdavProfile {
+            webdav_url: self.webdav_url.clone(),
+            webdav_user: self.webdav_user.clone(),
+            webdav_password: self.webdav_password.clone(),
+            webdav_dir: self.webdav_dir.clone(),
+        };
+        // 顶层字段是当前生效服务器的配置，始终同步进它的档案（旧数据迁移）。
+        self.webdav_profiles.insert(key, cur);
+    }
     pub fn configured(&self) -> bool {
         !self.webdav_user.trim().is_empty() && !self.webdav_password.is_empty()
     }

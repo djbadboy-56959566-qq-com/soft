@@ -1,6 +1,6 @@
 [package]
 name = "logistics-ledger"
-version = "0.1.5"
+version = "0.1.6"
 description = "物流站点账本（Rust/Tauri 移动端）"
 edition = "2021"
 

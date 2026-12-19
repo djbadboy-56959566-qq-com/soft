@@ -166,7 +166,7 @@ let mock = mockDb || (() => {
     fixedRoutes:[{id:"r1",departureStation:"昆明",arrivalStation:"广东"}],defaultRouteId:"r1",
     lastSyncTime:""};
   const config = {webdavUrl:"https://dav.jianguoyun.com/dav/",webdavUser:"",webdavPassword:"",
-    webdavDir:"56",autoSync:true,theme:"light",deviceId:"dev_mock1234",hasSeenOnboarding:false,
+    webdavDir:"56",webdavProfiles:{},autoSync:true,theme:"light",deviceId:"dev_mock1234",hasSeenOnboarding:false,
     themeColor:null,terminalId:"dj56v01",deviceModel:"模拟设备",androidVersion:"14",updateSources:null};
   const trips = [];
   const now = new Date(), y = now.getFullYear(), m = now.getMonth()+1;
@@ -186,7 +186,7 @@ async function mockInvoke(cmd, args) {
   switch (cmd) {
     case "get_bootstrap": return {config:mock.config, settings:mock.settings, recentPlates:mock.recentPlates,
       today:`${now.getFullYear()}-${pad2(now.getMonth()+1)}-${pad2(now.getDate())}`,
-      currentYear:now.getFullYear(), currentMonth:now.getMonth()+1, appVersion:"0.1.05",
+      currentYear:now.getFullYear(), currentMonth:now.getMonth()+1, appVersion:"0.1.06",
       years:[now.getFullYear()], terminalDisplay:"终端：模拟设备（Android 14）· ID dj56v01",
       updateSources:["https://gh-proxy.com/","https://ghfast.top/",""]};
     case "get_month_trips": return mock.trips.filter(t=>t.date.startsWith(`${args.year}-${pad2(args.month)}`));
@@ -225,13 +225,13 @@ async function mockInvoke(cmd, args) {
 /* ---------- 全局状态 ---------- */
 const S = {
   config:null, settings:null, recentPlates:[], today:"", curY:0, curM:0,
-  appVersion:"0.1.05", years:[], terminalDisplay:"", updateSources:[],
+  appVersion:"0.1.06", years:[], terminalDisplay:"", updateSources:[],
   page:"home", syncMessage:"", lastSyncAt:0,
   homeYear:0, homeDay:null,
   dash:{routeId:"", dep:"", arr:"", year:0, month:0, plate:"", vehicle:"", sort:"date", onlyLoss:false, expandId:"", page:1},
   report:{mode:"month", year:0, month:0, page:1},
   entry:{editingId:"", form:null, errors:{}, saving:false},
-  settingsTab:"basic", lineOpen:{routes:true,stations:false,vehicles:false,tonnages:false}, aboutFuncOpen:false, syncForm:null, syncResult:null, backups:null, davOpen:false,
+  settingsTab:"basic", lineOpen:{routes:true,stations:false,vehicles:false,tonnages:false}, aboutFuncOpen:false, syncForm:null, syncResult:null, backups:null, davOpen:false, davServer:null,
   updateInfo:null, updatePoll:null,
 };
 
@@ -952,6 +952,53 @@ function reportHtml() {
     </table></div>`;
 }
 
+
+/* ---------- WebDAV 各服务器独立账号（2026-12-18 用户定第19条） ----------
+   坚果云-国内 / InfiniCLOUD-国外开代理 / 自定义，各存各的账号密码，
+   切换显示各自的，没填过为空，切回再显示原来的，不串。 */
+const DAV_URLS = {jianguoyun:"https://dav.jianguoyun.com/dav/",
+  infinicloud:"https://dav.infini-cloud.net/dav/", custom:""};
+function davKeyForUrl(url) {
+  if (url === DAV_URLS.jianguoyun) return "jianguoyun";
+  if (url === DAV_URLS.infinicloud) return "infinicloud";
+  return "custom";
+}
+function makeSyncForm(cfg) {
+  const form = {...cfg, webdavProfiles: JSON.parse(JSON.stringify(cfg.webdavProfiles || {}))};
+  const key = davKeyForUrl(form.webdavUrl);
+  if (!form.webdavProfiles[key]) {
+    form.webdavProfiles[key] = {webdavUrl:form.webdavUrl || "", webdavUser:form.webdavUser || "",
+      webdavPassword:form.webdavPassword || "", webdavDir:form.webdavDir || "56"};
+  }
+  S.davServer = key;
+  return form;
+}
+function stashDavProfile() {
+  const f = S.syncForm; if (!f) return;
+  f.webdavProfiles = f.webdavProfiles || {};
+  const key = S.davServer || davKeyForUrl(f.webdavUrl);
+  f.webdavProfiles[key] = {webdavUrl:f.webdavUrl || "", webdavUser:f.webdavUser || "",
+    webdavPassword:f.webdavPassword || "", webdavDir:f.webdavDir || "56"};
+}
+function switchDavServer(key) {
+  stashDavProfile();
+  const f = S.syncForm;
+  const p = (f.webdavProfiles || {})[key];
+  S.davServer = key;
+  if (p) {
+    f.webdavUrl = p.webdavUrl || DAV_URLS[key] || "";
+    f.webdavUser = p.webdavUser || "";
+    f.webdavPassword = p.webdavPassword || "";
+    f.webdavDir = p.webdavDir || "56";
+  } else {
+    f.webdavUrl = DAV_URLS[key] || "";
+    f.webdavUser = "";
+    f.webdavPassword = "";
+    f.webdavDir = "56";
+  }
+  S.syncResult = null;
+}
+
 /* ---------- 设置 ---------- */
 const SETTINGS_TABS = [["basic","基础"],["lineStation","线路站点"],["about","关于"]];
 function settingsTabs() {
@@ -960,7 +1007,7 @@ function settingsTabs() {
 }
 function basicSection() {
   const st = S.settings, cfg = S.config;
-  if (!S.syncForm) S.syncForm = {...cfg};
+  if (!S.syncForm) S.syncForm = makeSyncForm(cfg);
   const f = S.syncForm;
   /* 比例未配置时输入框空（默认值空），不预填；配过才显示数值 */
   const rateCfg = normalizeRate(st.fazhanRate) ?? normalizeRate(st.fazhanRevenueRate);
@@ -972,8 +1019,7 @@ function basicSection() {
     Object.keys(rates[year]).sort().forEach(route =>
       rateRows.push({year, route, rate:rates[year][route]})));
   const last = st.lastSyncTime ? st.lastSyncTime.replace("T"," ").slice(0,19) : "尚未同步";
-  const serverSel = f.webdavUrl === "https://dav.jianguoyun.com/dav/" ? "jianguoyun"
-    : f.webdavUrl === "https://dav.infini-cloud.net/dav/" ? "infinicloud" : "custom";
+  const serverSel = S.davServer || davKeyForUrl(f.webdavUrl);
   const backups = S.backups;
   return `
   <section class="card">
@@ -1239,10 +1285,23 @@ function buildPages() {
     `<button class="tab" data-action="nav" data-page="${k}">
       <span class="ico">${ico}</span><span>${label}</span></button>`).join("");
 }
-let rendering = false, renderQueued = false;
+let rendering = false, renderQueued = false, lastRenderKey = "";
 async function render() {
   if (rendering) { renderQueued = true; return; }
   rendering = true;
+  /* 第18条：同页重绘保持滚动位置和输入焦点，填 WebDAV 不跳顶。 */
+  const renderKey = S.page + "|" + (S.page === "settings" ? S.settingsTab : "");
+  const sameView = renderKey === lastRenderKey;
+  let savedScroll = null, savedFocus = null;
+  if (sameView) {
+    const sc = $("#page-" + S.page + " .page-scroll");
+    if (sc) savedScroll = sc.scrollTop;
+    const ae = document.activeElement;
+    if (ae && (ae.dataset?.sync || ae.id)) {
+      savedFocus = {sync: ae.dataset?.sync || "", id: ae.id || "",
+        start: ae.selectionStart, end: ae.selectionEnd};
+    }
+  }
   $$("#tabbar .tab").forEach(b => b.classList.toggle("active", b.dataset.page === S.page));
   $$(".page").forEach(p => p.classList.toggle("active", p.id === "page-" + S.page));
   const el = $("#page-" + S.page);
@@ -1255,6 +1314,21 @@ async function render() {
   } catch (e) {
     el.innerHTML = emptyState("加载失败", String(e && e.message ? e.message : e));
   } finally {
+    lastRenderKey = renderKey;
+    if (sameView && savedScroll != null) {
+      const sc = $("#page-" + S.page + " .page-scroll");
+      if (sc) sc.scrollTop = savedScroll;
+    }
+    if (sameView && savedFocus) {
+      const fe = savedFocus.sync ? $(`[data-sync="${savedFocus.sync}"]`)
+        : savedFocus.id ? document.getElementById(savedFocus.id) : null;
+      if (fe && document.activeElement !== fe) {
+        fe.focus({preventScroll:true});
+        try { fe.setSelectionRange(savedFocus.start, savedFocus.end); } catch {}
+        const sc = $("#page-" + S.page + " .page-scroll");
+        if (sc && savedScroll != null) sc.scrollTop = savedScroll;
+      }
+    }
     rendering = false;
     if (renderQueued) { renderQueued = false; render(); }
   }
@@ -1267,7 +1341,7 @@ async function refreshBootstrap() {
   S.years = b.years || [S.curY];
   S.terminalDisplay = b.terminalDisplay || "";
   S.updateSources = (b.updateSources || []).filter(p => !/mirror\.ghproxy\.com|gh\.llkk\.cc/.test(p));
-  if (!S.syncForm) S.syncForm = {...S.config};
+  if (!S.syncForm) S.syncForm = makeSyncForm(S.config);
 }
 let syncing = false;
 async function doSync(silent, manual) {
@@ -1589,11 +1663,13 @@ document.addEventListener("click", async e => {
         render(); break;
       }
       case "sync-test": {
+        stashDavProfile();
         btn.disabled = true; btn.textContent = "测试中...";
         const r = await invoke("test_webdav", {config: S.syncForm});
         S.syncResult = r; render(); break;
       }
       case "sync-save": {
+        stashDavProfile();
         let r = await invoke("save_webdav_config", {config: S.syncForm, confirmed:false});
         if (r.status === "need_confirm") {
           const ok = await confirmBox("确认更换 WebDAV", r.message, "确定更换");
@@ -1614,7 +1690,7 @@ document.addEventListener("click", async e => {
           S.syncResult = {ok:true, message:r.message};
           if (r.syncMessage) S.syncMessage = r.syncMessage;
           await refreshBootstrap();
-          S.syncForm = {...S.config};
+          S.syncForm = makeSyncForm(S.config);
           toast(r.message, "success");
         } else {
           S.syncResult = {ok:false, message:r.message};
@@ -1793,16 +1869,15 @@ document.addEventListener("change", e => {
     return;
   }
   const syncEl = e.target.closest("[data-sync]");
-  if (syncEl) { S.syncForm[syncEl.dataset.sync] = syncEl.value; return; }
+  if (syncEl) { S.syncForm[syncEl.dataset.sync] = syncEl.value; stashDavProfile(); return; }
   if (e.target.id === "dav-server") {
-    const v = e.target.value;
-    if (v === "jianguoyun") S.syncForm.webdavUrl = "https://dav.jianguoyun.com/dav/";
-    else if (v === "infinicloud") S.syncForm.webdavUrl = "https://dav.infini-cloud.net/dav/";
-    else { S.syncForm.webdavUrl = ""; }
+    switchDavServer(e.target.value);
     render();
   }
 });
 document.addEventListener("input", e => {
+  const syncInput = e.target.closest("[data-sync]");
+  if (syncInput && S.syncForm) { S.syncForm[syncInput.dataset.sync] = syncInput.value; stashDavProfile(); }
   const seg1El = e.target.closest("[data-entry='plateSeg1']");
   const seg2El = e.target.closest("[data-entry='plateSeg2']");
   if (seg1El || seg2El) {

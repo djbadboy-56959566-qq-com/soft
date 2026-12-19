@@ -45,6 +45,14 @@ impl Default for UpdateState {
     }
 }
 
+/// 合并各服务器账号档案：已存的打底，提交的覆盖（第19条，切换不串不丢）。
+fn merge_webdav_profiles(config: &mut LocalConfig, current: &LocalConfig) {
+    let mut merged = current.webdav_profiles.clone();
+    for (k, v) in std::mem::take(&mut config.webdav_profiles) { merged.insert(k, v); }
+    config.webdav_profiles = merged;
+    config.ensure_webdav_profiles();
+}
+
 fn opts_from(config: &LocalConfig) -> WebdavOpts {
     WebdavOpts {
         url: config.webdav_url.clone(),
@@ -377,6 +385,7 @@ async fn update_local_config(
     let storage = state.storage.lock().unwrap();
     let current = storage.read_local_config()?;
     config.device_id = current.device_id.clone();
+    merge_webdav_profiles(&mut config, &current);
     stamp_file_meta(
         &mut config.created_at,
         &mut config.updated_at,
@@ -448,6 +457,7 @@ async fn save_webdav_config(
     }
 
     let current = storage.read_local_config()?;
+    merge_webdav_profiles(&mut config, &current);
     let changed = !current.webdav_user.is_empty()
         && (current.webdav_url != config.webdav_url
             || current.webdav_user != config.webdav_user

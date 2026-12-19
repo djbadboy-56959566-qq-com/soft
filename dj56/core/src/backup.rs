@@ -109,6 +109,11 @@ pub fn build_backup_data(
     let mut safe = serde_json::to_value(local_config).unwrap_or(Value::Null);
     if let Value::Object(map) = &mut safe {
         map.remove("webdavPassword");
+        if let Some(Value::Object(profiles)) = map.get_mut("webdavProfiles") {
+            for profile in profiles.values_mut() {
+                if let Value::Object(p) = profile { p.remove("webdavPassword"); }
+            }
+        }
     }
     BackupData {
         version: "2.0".to_string(),
@@ -202,6 +207,16 @@ pub fn apply_backup_data(
             .map_err(|e| format!("备份 localConfig 字段损坏：{e}"))?;
         merged.device_id = current.device_id.clone();
         merged.webdav_password = current.webdav_password.clone();
+        for (key, profile) in merged.webdav_profiles.iter_mut() {
+            if profile.webdav_password.is_empty() {
+                if let Some(old) = current.webdav_profiles.get(key) {
+                    profile.webdav_password = old.webdav_password.clone();
+                }
+            }
+        }
+        for (key, old) in &current.webdav_profiles {
+            merged.webdav_profiles.entry(key.clone()).or_insert_with(|| old.clone());
+        }
         stamp_file_meta(&mut merged.created_at, &mut merged.updated_at,
                         &mut merged.created_by_device_id, &mut merged.updated_by_device_id, &who);
         storage.write_local_config(&merged)?;

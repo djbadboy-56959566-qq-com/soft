@@ -20,7 +20,7 @@
     "active": true,
     "android": {
       "minSdkVersion": 24,
-      "versionCode": 2000105
+      "versionCode": 2000106
     },
     "icon": [
       "icons/icon.png"
@@ -29,5 +29,5 @@
   },
   "identifier": "com.logistics.ledger.mobile",
   "productName": "物流站点账本",
-  "version": "0.1.5"
+  "version": "0.1.6"
 }

@@ -1,12 +1,12 @@
 {
   "name": "dj56v",
-  "version": "0.1.05",
+  "version": "0.1.06",
   "assets": [
-    "dj56v-v0.1.05-x86_64.apk",
-    "dj56v-v0.1.05-arm64.apk",
-    "dj56v-v0.1.05-arm32v7.apk"
+    "dj56v-v0.1.06-arm64.apk",
+    "dj56v-v0.1.06-arm32v7.apk",
+    "dj56v-v0.1.06-x86_64.apk"
   ],
   "build": "bash build.sh",
   "title": "dj56v 物流站点账本 V{version}",
-  "notes": "物流站点账本 dj56v（Rust/Tauri 2）Android APK V{version}\n\n\n- dj56v-v{version}-arm64.apk：安卓手机用（绝大多数新手机选这个），最低安卓 7.0\n- dj56v-v{version}-arm32v7.apk：32 位老手机（armeabi-v7a）用，新手机不要装这个\n- dj56v-v{version}-x86_64.apk：电脑 ApkStart / x86_64 模拟器用，手机不要装这个\n- 覆盖安装保留数据；在线更新会自动按架构选对应包\n\n\n- 在线更新：更新包下载到手机 Download 目录，下载完成直接打开系统安装界面覆盖安装（首次需允许本应用安装未知应用，授权后自动继续）\n- 云端快照：长文件名自动换行，恢复/删除按钮完整在屏幕内\n- WebDAV 服务器下拉标注「坚果云-国内」「InfiniCLOUD-国外开代理」\n- 含 v0.1.04 的 14 条修复：录入新增/清空、车牌面板、最近录入满屏、设置满屏展开收缩、默认值全空、吨位自动加 T、关于页整理等\n\n\n源码与文档在仓库 dj56/ 目录，只保留最新一版 Release。\n联系方式：微信 adjleivs（暗号 dj56）· Telegram @djkyc · Email aff@v.cd\n"
+  "notes": "\n- dj56v-v{version}-arm64.apk：安卓手机用（绝大多数新手机选这个），最低安卓 7.0\n- dj56v-v{version}-arm32v7.apk：32 位老手机（armeabi-v7a）用，新手机不要装这个\n- dj56v-v{version}-x86_64.apk：电脑 ApkStart / x86_64 模拟器用，手机不要装这个\n- 覆盖安装保留数据；在线更新会自动按架构选对应包\n\n\n- 设置基础页填 WebDAV 信息页面不再跳到上面，保持滚动位置和输入焦点\n- WebDAV 每个服务器账号密码独立保存：坚果云-国内、InfiniCLOUD-国外开代理、自定义各存各的，切换显示各自的，没填过为空，切回坚果云再显示坚果云的，不串\n- 其他功能和 logo 不变\n\n源码与文档在仓库 dj56/ 目录，只保留最新一版 Release。\n联系方式：微信 adjleivs（暗号 dj56）· Telegram @djkyc · Email aff@v.cd"
 }
