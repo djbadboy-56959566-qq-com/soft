@@ -1,4 +1,4 @@
-// Dj记事本 V1.5.17 - native Win32, single exe
+// Dj记事本 V1.5.18 - native Win32, single exe
 // Features: tabs, categories, encoding switch, cross-tab search,
 // tab & global password protection, code highlighting, line numbers.
 #define WIN32_LEAN_AND_MEAN
@@ -633,7 +633,7 @@ static bool SaveDataInner() {
 static bool SaveData() { return SaveDataInner(); }
 static std::wstring WelcomeText() {
     return
-        L"Dj记事本 V1.5.17\r\n"
+        L"Dj记事本 V1.5.18\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -662,7 +662,7 @@ static void DefaultTabs() {
     g_tabs.clear(); g_categories = {L"工作", L"代码", L"生活"};
     Tab t; t.title = L"欢迎"; t.category = L"";
     t.content = WelcomeText(); if (false) t.content =
-        L"Dj记事本 V1.5.17\r\n"
+        L"Dj记事本 V1.5.18\r\n"
         L"========================================\r\n"
         L"支持代码编辑高亮、编码切换、跨标签搜索，以及标签与全局密码保护。\r\n"
         L"\r\n"
@@ -902,8 +902,8 @@ static int EditorLineCount() {
 }
 static void UpdateTitleStatus() {
     Tab* t = Cur();
-    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.17" APP_SUFFIX)
-                           : L"Dj记事本 V1.5.17" APP_SUFFIX;
+    std::wstring title = t ? (t->title + (t->unlocked ? L"" : L" [已锁定]") + L" - Dj记事本 V1.5.18" APP_SUFFIX)
+                           : L"Dj记事本 V1.5.18" APP_SUFFIX;
     SetWindowTextW(g_hwnd, title.c_str());
     InvalidateRect(g_hwnd, &g_statusRect, FALSE);
 }
@@ -2787,7 +2787,7 @@ static bool VerifyPasswordDialog(const std::wstring& title, const std::wstring& 
 }
 
 // ---- online update ----
-#define APP_VERSION_A "1.5.17"
+#define APP_VERSION_A "1.5.18"
 static bool g_updating = false;
 static void SpawnCleanup();
 static void ShowAbout();
@@ -2812,7 +2812,21 @@ static bool HttpGet(const std::wstring& url, std::string& out, size_t maxSize) {
         if (out.size() > maxSize) { ok = false; break; }
     }
     InternetCloseHandle(req); InternetCloseHandle(net);
-    return ok;
+    return ok && !out.empty();
+}
+// GitHub direct is often unreachable; rotate the same three accelerator
+// lines as dj56/Dj驱动备份, direct last. Only for GitHub URLs.
+static bool HttpGetMirror(const std::wstring& url, std::string& out, size_t maxSize) {
+    if (url.find(L"github.com/") == std::wstring::npos &&
+        url.find(L"raw.githubusercontent.com/") == std::wstring::npos)
+        return HttpGet(url, out, maxSize);
+    static const wchar_t* kMirrors[] = {
+        L"https://gh-proxy.com/", L"https://ghfast.top/",
+        L"https://ghproxy.net/", L""};
+    for (auto* m : kMirrors) {
+        if (HttpGet(std::wstring(m) + url, out, maxSize)) return true;
+    }
+    return false;
 }
 static int CompareVersion(const std::string& a, const std::string& b) {
     auto parts = [](const std::string& v) {
@@ -2860,7 +2874,7 @@ static void CheckUpdate() {
         base = (slash == std::wstring::npos) ? L"" : base.substr(0, slash + 1);
     }
     std::string verText;
-    if (!HttpGet(verUrl, verText, 65536)) {
+    if (!HttpGetMirror(verUrl, verText, 65536)) {
         MessageBoxW(g_hwnd, L"无法连接更新服务器，请检查更新地址和网络。",
                     L"在线更新", MB_OK | MB_ICONWARNING);
         return;
@@ -2888,7 +2902,7 @@ static void CheckUpdate() {
     std::wstring dlUrl = U8ToW(lines[1]);
     if (dlUrl.find(L"://") == std::wstring::npos) dlUrl = base + dlUrl;
     std::string exeBytes;
-    if (!HttpGet(dlUrl, exeBytes, 64 * 1024 * 1024) ||
+    if (!HttpGetMirror(dlUrl, exeBytes, 64 * 1024 * 1024) ||
         exeBytes.size() < 1024 || exeBytes[0] != 'M' || exeBytes[1] != 'Z') {
         MessageBoxW(g_hwnd, L"下载新版本失败。", L"在线更新", MB_OK | MB_ICONERROR);
         return;
@@ -2979,7 +2993,7 @@ static LRESULT CALLBACK AboutProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static void ShowAbout() {
     int w = S(460), h = S(320);
     RECT pr; GetWindowRect(g_hwnd, &pr);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.17",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WknAbout", L"Dj记事本 V1.5.18",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         pr.left + ((pr.right-pr.left)-w)/2, pr.top + ((pr.bottom-pr.top)-h)/2, w, h,
         g_hwnd, nullptr, g_inst, nullptr);
@@ -2990,7 +3004,7 @@ static void ShowAbout() {
         SendMessageW(c, WM_SETFONT, (WPARAM)g_fontUI, TRUE);
         return c;
     };
-    mkCtl(L"STATIC", L"Dj记事本 V1.5.17", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
+    mkCtl(L"STATIC", L"Dj记事本 V1.5.18", SS_LEFT, S(28), S(22), w - S(56), S(30), -1);
     mkCtl(L"STATIC",
           L"支持代码编辑高亮、编码切换、跨标签搜索，\r\n"
           L"以及标签与全局密码保护。\r\n\r\n"
@@ -3644,7 +3658,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
         bool unlocked = false;
         while (!unlocked) {
             std::wstring pw;
-            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.17",
+            if (!ShowInputDialog(nullptr, L"Dj记事本 V1.5.18",
                     L"记事本已设置全局密码，请输入密码：", L"", true, false, pw)) {
                 return 0;
             }
@@ -3682,7 +3696,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdLine, int showCmd) {
     int w = S(1100), h = S(760);
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.17",
+    g_hwnd = CreateWindowExW(0, L"WukongNotepadMain", L"Dj记事本 V1.5.18",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, w, h, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, showCmd);
