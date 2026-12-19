@@ -1,4 +1,4 @@
-version=1.0.0
-url=https://github.com/djbadboy-56959566-qq-com/soft/releases/download/median-browser-v1.0.0/dj.MedianBrowser-v1.0.0.exe
-sha256=618e7dcad2e5e4d5e900c998b54450152d2045e8171ab039e0e31ec98f6a5997
-size=941056
+version=1.2.0
+url=https://github.com/djbadboy-56959566-qq-com/soft/releases/download/median-browser-v1.2.0/dj.MedianBrowser-v1.2.0.exe
+sha256=9c5f7f7a58b001e3dbdf69d099d04822c57b32494dbfa03d3d6a46ae03d5f0b4
+size=447488
