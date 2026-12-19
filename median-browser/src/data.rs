@@ -92,6 +92,27 @@ pub struct Settings {
     /// (default on; takes effect on next launch).
     #[serde(default = "default_true")]
     pub limit_renderer: bool,
+    /// Theme color / primary color, "#rrggbb" (v1.1.0 换肤).
+    #[serde(default = "default_theme_color")]
+    pub theme_color: String,
+    /// Webpage translation engine: "bing" (default, domestic-verified),
+    /// "edge" (backup), "google" (proxy only).
+    #[serde(default = "default_translate_engine")]
+    pub translate_engine: String,
+    /// Translation target language code, e.g. "zh-Hans".
+    #[serde(default = "default_translate_target")]
+    pub translate_target: String,
+    /// Performance: warm up WebView2 environment right after the window
+    /// shows (default on).
+    #[serde(default = "default_true")]
+    pub perf_preheat: bool,
+    /// Performance: lazy-load images on web pages (default on).
+    #[serde(default = "default_true")]
+    pub perf_lazy_images: bool,
+    /// Performance: clear WebView2 cache folders on exit, data kept
+    /// (default on).
+    #[serde(default = "default_true")]
+    pub perf_clear_cache_on_exit: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -105,12 +126,30 @@ impl Default for Settings {
             suspend_enabled: true,
             suspend_minutes: 5,
             limit_renderer: true,
+            theme_color: default_theme_color(),
+            translate_engine: default_translate_engine(),
+            translate_target: default_translate_target(),
+            perf_preheat: true,
+            perf_lazy_images: true,
+            perf_clear_cache_on_exit: true,
         }
     }
 }
 
 fn default_suspend_minutes() -> u32 {
     5
+}
+
+fn default_theme_color() -> String {
+    "#2f7de1".into()
+}
+
+fn default_translate_engine() -> String {
+    "bing".into()
+}
+
+fn default_translate_target() -> String {
+    "zh-Hans".into()
 }
 
 /// OneTab: a group of tabs collected at one moment.

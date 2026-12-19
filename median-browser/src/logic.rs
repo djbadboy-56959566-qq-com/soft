@@ -1199,6 +1199,236 @@ pub fn zip_read(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     Ok(out)
 }
 
+// ---------- theme color (v1.1.0) ----------
+/// Parse "#rrggbb" / "rrggbb" into (r,g,b). None on bad input.
+pub fn parse_hex_color(s: &str) -> Option<(u32, u32, u32)> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some(((v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff))
+}
+
+pub fn hex_color(c: (u32, u32, u32)) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.0.min(255), c.1.min(255), c.2.min(255))
+}
+
+/// Mix a color toward white by `t` (0 = color, 1 = white).
+pub fn mix_white(c: (u32, u32, u32), t: f64) -> (u32, u32, u32) {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: u32| ((x as f64) + (255.0 - x as f64) * t).round() as u32;
+    (m(c.0), m(c.1), m(c.2))
+}
+
+/// (primary, accent, hover, press, strip) derived from one primary color.
+pub fn theme_palette(primary: (u32, u32, u32))
+    -> ((u32, u32, u32), (u32, u32, u32), (u32, u32, u32), (u32, u32, u32), (u32, u32, u32)) {
+    (primary, primary, mix_white(primary, 0.90), mix_white(primary, 0.78), mix_white(primary, 0.93))
+}
+
+// ---------- webpage translation (v1.1.0) ----------
+// Engines (domestic-verified 2026-12-19, no proxy): Bing ttranslatev3
+// works, Edge translatetext works, Google gtx does not (proxy only).
+// Default order Bing -> Edge -> Google; the user's pick goes first.
+pub fn translate_engine_order(pref: &str) -> Vec<&'static str> {
+    match pref {
+        "edge" => vec!["edge", "bing", "google"],
+        "google" => vec!["google", "bing", "edge"],
+        _ => vec!["bing", "edge", "google"],
+    }
+}
+
+/// Target language code per engine (Google uses zh-CN, Bing/Edge zh-Hans).
+pub fn translate_target_code(engine: &str, target: &str) -> String {
+    match (engine, target) {
+        ("google", "zh-Hans") => "zh-CN".into(),
+        ("google", "zh-Hant") => "zh-TW".into(),
+        (_, t) => t.to_string(),
+    }
+}
+
+pub struct BingParams {
+    pub ig: String,
+    pub iid: String,
+    pub key: String,
+    pub token: String,
+    pub ttl_ms: u64,
+}
+
+fn scrape_between<'a>(html: &'a str, start: &str, end: char) -> Option<&'a str> {
+    let i = html.find(start)? + start.len();
+    let rest = &html[i..];
+    let j = rest.find(end)?;
+    Some(&rest[..j])
+}
+
+/// Scrape IG / IID / abuse-prevention key+token from the Bing translator
+/// page. Missing any piece means the ttranslatev3 POST would 205.
+pub fn parse_bing_params(html: &str) -> Option<BingParams> {
+    let ig = scrape_between(html, "IG:\"", '"')?.to_string();
+    let iid = scrape_between(html, "data-iid=\"", '"')?.to_string();
+    let marker = "params_AbusePreventionHelper = [";
+    let i = html.find(marker)? + marker.len();
+    let rest = &html[i..];
+    let end = rest.find(']')?;
+    let inner = &rest[..end];
+    // [key, "token", ttl]
+    let mut parts = inner.splitn(3, ',');
+    let key = parts.next()?.trim().trim_matches('"').to_string();
+    let token = parts.next()?.trim().trim_matches('"').to_string();
+    let ttl_ms: u64 = parts.next().and_then(|t| t.trim().parse().ok()).unwrap_or(3_600_000);
+    if ig.is_empty() || iid.is_empty() || key.is_empty() || token.is_empty() {
+        return None;
+    }
+    Some(BingParams { ig, iid, key, token, ttl_ms })
+}
+
+/// Bing ttranslatev3 response: [{"translations":[{"text":"..."}]}]
+/// or {"statusCode":205} on bad params.
+pub fn parse_bing_translation(body: &str) -> Option<String> {
+    if body.contains("\"statusCode\"") {
+        return None;
+    }
+    let marker = "\"text\":\"";
+    let i = body.find(marker)? + marker.len();
+    json_unescape_until(&body[i..])
+}
+
+/// Edge translatetext response: [{"translations":[{"text":"..."}]}, ...]
+/// one entry per submitted string, in order.
+pub fn parse_edge_translations(body: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut rest = body;
+    while let Some(i) = rest.find("\"text\":\"") {
+        let after = &rest[i + 8..];
+        let text = json_unescape_until(after)?;
+        // advance past this string literal
+        let mut idx = 0usize;
+        let bytes = after.as_bytes();
+        while idx < bytes.len() {
+            match bytes[idx] {
+                b'\\' => idx += 2,
+                b'"' => break,
+                _ => idx += 1,
+            }
+        }
+        out.push(text);
+        rest = &after[idx.min(after.len())..];
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// Google gtx response: [[["译文","原文",...],...],...] — join segment texts.
+pub fn parse_google_translation(body: &str) -> Option<String> {
+    let trimmed = body.trim_start();
+    if !trimmed.starts_with("[[[\"") {
+        return None;
+    }
+    let mut out = String::new();
+    let mut rest = trimmed;
+    // each segment: ["text","orig",...]
+    while let Some(i) = rest.find("[\"") {
+        let after = &rest[i + 2..];
+        let text = json_unescape_until(after)?;
+        out.push_str(&text);
+        // skip to end of this segment's second string to avoid picking
+        // the original text up as another segment
+        let mut idx = 0usize;
+        let bytes = after.as_bytes();
+        let mut strings_seen = 0;
+        while idx < bytes.len() && strings_seen < 3 {
+            match bytes[idx] {
+                b'\\' => idx += 2,
+                b'"' => { strings_seen += 1; idx += 1; }
+                _ => idx += 1,
+            }
+        }
+        rest = &after[idx.min(after.len())..];
+        if !rest.starts_with(',') && !rest.starts_with(']') {
+            break;
+        }
+        // stop when the outer segment list closes: "]]" right after
+        if rest.starts_with("]]") {
+            break;
+        }
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// Unescape a JSON string body starting right after the opening quote,
+/// stopping at the closing quote.
+fn json_unescape_until(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    loop {
+        match chars.next()? {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                'u' => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    let mut code = u32::from_str_radix(&hex, 16).ok()?;
+                    if (0xD800..0xDC00).contains(&code) {
+                        // surrogate pair
+                        let save: String = chars.by_ref().take(6).collect();
+                        if let Some(low_hex) = save.strip_prefix("\\u") {
+                            if let Ok(low) = u32::from_str_radix(low_hex, 16) {
+                                code = 0x10000 + ((code - 0xD800) << 10) + (low.wrapping_sub(0xDC00) & 0x3FF);
+                            }
+                        }
+                    }
+                    out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                }
+                c => out.push(c),
+            },
+            c => out.push(c),
+        }
+    }
+}
+
+/// Pack segment indices into request chunks whose joined text (segments
+/// separated by a blank line) stays within `max_chars`. A single segment
+/// longer than the limit forms its own chunk (caller truncates).
+pub fn pack_segments(texts: &[String], max_chars: usize) -> Vec<Vec<usize>> {
+    let mut chunks: Vec<Vec<usize>> = Vec::new();
+    let mut cur: Vec<usize> = Vec::new();
+    let mut cur_len = 0usize;
+    for (i, t) in texts.iter().enumerate() {
+        let n = t.chars().count();
+        if !cur.is_empty() && cur_len + 2 + n > max_chars {
+            chunks.push(std::mem::take(&mut cur));
+            cur_len = 0;
+        }
+        if !cur.is_empty() {
+            cur_len += 2;
+        }
+        cur.push(i);
+        cur_len += n;
+    }
+    if !cur.is_empty() {
+        chunks.push(cur);
+    }
+    chunks
+}
+
+/// Split a packed translation back into per-segment texts. Returns None
+/// when the piece count does not match (caller falls back per segment).
+pub fn split_packed(translated: &str, count: usize) -> Option<Vec<String>> {
+    if count == 1 {
+        return Some(vec![translated.trim().to_string()]);
+    }
+    let parts: Vec<String> = translated.split("\n\n").map(|p| p.trim().to_string()).collect();
+    if parts.len() == count && parts.iter().all(|p| !p.is_empty()) {
+        Some(parts)
+    } else {
+        None
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1470,5 +1700,69 @@ mod tests {
         assert_eq!(parse_propfind_backups(xml2),
             vec![("MedianBrowser-20261219-0900.zip".to_string(), 0)]);
         assert!(parse_propfind_backups("").is_empty());
+    }
+
+    #[test]
+    fn theme_color_parse_and_palette() {
+        assert_eq!(parse_hex_color("#2f7de1"), Some((0x2f, 0x7d, 0xe1)));
+        assert_eq!(parse_hex_color("22C55E"), Some((0x22, 0xc5, 0x5e)));
+        assert!(parse_hex_color("#12345").is_none());
+        assert!(parse_hex_color("red").is_none());
+        assert_eq!(hex_color((0x2f, 0x7d, 0xe1)), "#2f7de1");
+        let (primary, accent, hover, press, strip) = theme_palette((0x22, 0xc5, 0x5e));
+        assert_eq!(primary, accent);
+        // hover/press/strip are lighter than primary
+        assert!(hover.0 > primary.0 && press.0 > primary.0 && strip.0 > primary.0);
+        assert!(hover.0 > press.0);
+    }
+
+    #[test]
+    fn translate_engine_order_and_codes() {
+        assert_eq!(translate_engine_order("bing"), vec!["bing", "edge", "google"]);
+        assert_eq!(translate_engine_order("edge")[0], "edge");
+        assert_eq!(translate_engine_order("google")[0], "google");
+        assert_eq!(translate_engine_order(""), vec!["bing", "edge", "google"]);
+        assert_eq!(translate_target_code("google", "zh-Hans"), "zh-CN");
+        assert_eq!(translate_target_code("bing", "zh-Hans"), "zh-Hans");
+        assert_eq!(translate_target_code("edge", "en"), "en");
+    }
+
+    #[test]
+    fn bing_params_and_response_parse() {
+        let html = r#"<script>var IG:"ABC123DEF";</script><div data-iid="translator.5023"></div>
+        <script>var params_AbusePreventionHelper = [1700000000000, "tok-xyz", 3600000];</script>"#;
+        let p = parse_bing_params(html).unwrap();
+        assert_eq!(p.ig, "ABC123DEF");
+        assert_eq!(p.iid, "translator.5023");
+        assert_eq!(p.key, "1700000000000");
+        assert_eq!(p.token, "tok-xyz");
+        assert_eq!(p.ttl_ms, 3600000);
+        assert!(parse_bing_params("<html>no params</html>").is_none());
+        let body = r#"[{"detectedLanguage":{"language":"en"},"translations":[{"text":"你好，世界","to":"zh-Hans"}]}]"#;
+        assert_eq!(parse_bing_translation(body).unwrap(), "你好，世界");
+        assert!(parse_bing_translation(r#"{"statusCode":205}"#).is_none());
+        assert!(parse_bing_translation("").is_none());
+    }
+
+    #[test]
+    fn edge_and_google_response_parse() {
+        let edge = r#"[{"detectedLanguage":{"language":"en","score":1.0},"translations":[{"text":"世界好，这是免费测试。","to":"zh-Hans"}]},{"translations":[{"text":"第二段 \"引号\"","to":"zh-Hans"}]}]"#;
+        assert_eq!(parse_edge_translations(edge).unwrap(),
+            vec!["世界好，这是免费测试。".to_string(), "第二段 \"引号\"".to_string()]);
+        assert!(parse_edge_translations("{}").is_none());
+        let g = r#"[[["你好世界，","Hello world, ",null,null,3],["这是一个测试。","this is a test.",null,null,3]],null,"en"]"#;
+        assert_eq!(parse_google_translation(g).unwrap(), "你好世界，这是一个测试。");
+        assert!(parse_google_translation("<html>blocked</html>").is_none());
+    }
+
+    #[test]
+    fn pack_and_split_segments() {
+        let texts: Vec<String> = vec!["aaa".into(), "bbbb".into(), "cc".into(), "dddddddddd".into()];
+        let chunks = pack_segments(&texts, 10);
+        assert_eq!(chunks, vec![vec![0, 1], vec![2], vec![3]]);
+        assert_eq!(split_packed("甲\n\n乙", 2).unwrap(), vec!["甲".to_string(), "乙".to_string()]);
+        assert!(split_packed("甲乙合并了", 2).is_none());
+        assert_eq!(split_packed(" 只有一段 ", 1).unwrap(), vec!["只有一段".to_string()]);
+        assert!(pack_segments(&[], 100).is_empty());
     }
 }

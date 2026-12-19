@@ -2,26 +2,49 @@
 //! Buttons post JSON to the host via window.chrome.webview.postMessage;
 //! the host performs the action and re-renders the page with fresh data.
 use crate::data::{now_secs, Store, VaultEntry};
-use crate::logic::{html_escape as esc, host_of, onetab_group_label};
+use crate::logic::{hex_color, html_escape as esc, host_of, onetab_group_label, parse_hex_color, theme_palette};
+use std::cell::RefCell;
+
+thread_local! {
+    /// Current theme primary color "#rrggbb", set by the host before
+    /// rendering any internal page (v1.1.0 换肤, CSS variables).
+    static THEME: RefCell<String> = RefCell::new("#2f7de1".to_string());
+}
+
+pub fn set_theme(color: &str) {
+    if parse_hex_color(color).is_some() {
+        THEME.with(|t| *t.borrow_mut() = color.to_string());
+    }
+}
+
+fn theme_css_vars() -> String {
+    let cur = THEME.with(|t| t.borrow().clone());
+    let primary = parse_hex_color(&cur).unwrap_or((0x2f, 0x7d, 0xe1));
+    let (primary, accent, hover, press, strip) = theme_palette(primary);
+    format!(
+        ":root{{--color-primary:{};--color-accent:{};--color-hover:{};--color-press:{};--color-strip:{}}}",
+        hex_color(primary), hex_color(accent), hex_color(hover), hex_color(press), hex_color(strip)
+    )
+}
 
 const CSS: &str = "\
 *{box-sizing:border-box}body{font-family:'Microsoft YaHei',sans-serif;margin:0;color:#222;background:#f5f7fa}\
-a{color:#1677d2;text-decoration:none;cursor:pointer}button{cursor:pointer;border:1px solid #c9d4e0;background:#fff;border-radius:7px;padding:5px 12px;font-size:13px}\
-button:hover{background:#eaf2fb}button.primary{background:#1677d2;color:#fff;border-color:#1677d2}\
+a{color:var(--color-primary);text-decoration:none;cursor:pointer}button{cursor:pointer;border:1px solid #c9d4e0;background:#fff;border-radius:10px;padding:5px 12px;font-size:13px}\
+button:hover{background:var(--color-hover)}button.primary{background:var(--color-primary);color:#fff;border-color:var(--color-primary)}\
 input,select,textarea{border:1px solid #c9d4e0;border-radius:7px;padding:6px 9px;font-size:13px;font-family:inherit}\
 textarea{width:100%}h2{font-size:17px;margin:4px 0 12px}.wrap{max-width:860px;margin:0 auto;padding:18px 16px 40px}\
 .nav{display:flex;gap:14px;flex-wrap:wrap;padding:10px 16px;background:#fff;border-bottom:1px solid #dde5ee;font-size:13px}\
-.card{background:#fff;border:1px solid #dde5ee;border-radius:10px;padding:14px;margin:12px 0}\
+.card{background:#fff;border:1px solid #dde5ee;border-radius:18px;box-shadow:0 2px 10px rgba(30,50,90,.05);padding:14px;margin:12px 0}\
 .row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 2px;border-bottom:1px solid #eef2f7}\
 .row:last-child{border-bottom:none}.mut{color:#7a8794;font-size:12px}.msg{background:#e8f4e8;border:1px solid #b7dcb7;border-radius:8px;padding:9px 12px;margin:10px 0;font-size:13px}\
 .err{background:#fdecec;border-color:#f3b8b8}.bar{height:8px;background:#e6edf5;border-radius:99px;overflow:hidden;min-width:140px}\
-.bar i{display:block;height:100%;background:#1677d2}.logo{width:62px;height:62px;margin:26px auto 8px}.logo svg{display:block}\
+.bar i{display:block;height:100%;background:var(--color-primary)}.logo{width:62px;height:62px;margin:26px auto 8px}.logo svg{display:block}\
 .search{display:flex;align-items:center;max-width:560px;margin:18px auto;background:#fff;border:1px solid #d7dfe9;border-radius:99px;padding:4px 8px 4px 20px;box-shadow:0 2px 10px rgba(20,40,80,.06)}.search input{flex:1;border:none;outline:none;background:transparent;padding:9px 4px;font-size:15px;min-width:0}.search select{border:none;outline:none;background:transparent;color:#5b6a7a;font-size:13px;cursor:pointer;padding:6px 2px}\
 .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;max-width:560px;margin:18px auto}\
-.site{background:#fff;border:1px solid #dde5ee;border-radius:11px;padding:14px 4px;text-align:center;cursor:pointer;position:relative;font-size:13px}\
+.site{background:#fff;border:1px solid #dde5ee;border-radius:22px;box-shadow:0 2px 10px rgba(30,50,90,.05);padding:14px 4px;text-align:center;cursor:pointer;position:relative;font-size:13px}\
 .site b{display:block;font-size:19px;color:#1c2330;font-weight:700;margin-bottom:4px}.site.add{color:#5b6a7a}.site.add b{color:#5b6a7a;font-weight:400}.site .del{position:absolute;top:3px;right:3px;width:26px;height:26px;padding:0;border:none;border-radius:50%;background:transparent;color:#98a6b5;font-size:17px;line-height:1;z-index:2}.site .del:hover{background:#fdecec;color:#c0392b}\
 .chips{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;font-size:12px}.chip{background:#fff;border:1px solid #dde5ee;border-radius:99px;padding:4px 12px}\
-label{font-size:13px;display:block;margin:8px 0 3px}.flex{display:flex;gap:8px;flex-wrap:wrap;align-items:center}";
+label{font-size:13px;display:block;margin:8px 0 3px}.flex{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.dot{width:34px;height:34px;border-radius:50%;padding:0;border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.18)}.dot.sel{outline:3px solid var(--color-primary);outline-offset:2px}";
 
 const JS: &str = "\
 function post(a,o){o=o||{};o.action=a;window.chrome.webview.postMessage(JSON.stringify(o));}\
@@ -39,7 +62,7 @@ fn shell(title: &str, body: &str, msg: &str, is_err: bool) -> String {
         format!("<div class=\"msg{}\">{}</div>", if is_err { " err" } else { "" }, esc(msg))
     };
     format!(
-        "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{}</title><style>{CSS}</style></head><body>\
+        "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{}</title><style>{vars}{CSS}</style></head><body>\
          <div class=\"nav\"><b><svg viewBox=\"0 0 108 108\" width=\"18\" height=\"18\" style=\"vertical-align:-4px\"><rect width=\"108\" height=\"108\" rx=\"26\" fill=\"#181A1F\"/><path d=\"M31 28 84 43 41 81Z\" fill=\"none\" stroke=\"#E7E9ED\" stroke-width=\"6.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"m31 28 31.5 34\" fill=\"none\" stroke=\"#7D8590\" stroke-width=\"5.5\" stroke-linecap=\"round\"/></svg> Median Browser</b>\
          <a data-act=\"open_panel\" data-kind=\"home\">主页</a>\
          <a data-act=\"open_panel\" data-kind=\"bookmarks\">书签</a>\
@@ -52,7 +75,7 @@ fn shell(title: &str, body: &str, msg: &str, is_err: bool) -> String {
          <a data-act=\"open_panel\" data-kind=\"settings\">设置同步</a>\
          <a data-act=\"open_panel\" data-kind=\"about\">关于</a></div>\
          <div class=\"wrap\">{msg_html}{body}</div><script>{JS}</script></body></html>",
-        esc(title)
+        esc(title), vars = theme_css_vars()
     )
 }
 
@@ -343,6 +366,45 @@ fn cloud_backup_section(store: &Store, cloud: &CloudBackups) -> String {
     out
 }
 
+fn theme_card(store: &Store) -> String {
+    let cur = store.settings.theme_color.to_lowercase();
+    let presets: [(&str, &str); 8] = [
+        ("#2f7de1", "蓝"), ("#22c55e", "绿"), ("#0d9488", "青"), ("#f97316", "橙"),
+        ("#ef4444", "红"), ("#8b5cf6", "紫"), ("#ec4899", "粉"), ("#1c2330", "黑"),
+    ];
+    let dots: String = presets.iter().map(|(c, name)| format!(
+        "<button type=\"button\" class=\"dot{sel}\" data-act=\"theme_set\" data-color=\"{c}\"          title=\"{name}\" aria-label=\"主题色{name}\" style=\"background:{c}\"></button>",
+        sel = if cur == *c { " sel" } else { "" })).collect();
+    format!(
+        "<div class=\"card\"><b>🎨 主题色 Theme Color</b>         <div class=\"mut\">点哪个全软件主色跟着变（按钮、链接、选中、进度、工具栏和侧栏），强调色跟随，保存后重启保留。</div>         <div class=\"flex\" style=\"margin-top:12px\">{dots}</div>         <div class=\"flex\" style=\"margin-top:12px\"><span class=\"mut\">自定义</span>         <input type=\"color\" data-field=\"theme_custom\" value=\"{cur}\" style=\"width:52px;height:34px;padding:2px\">         <button data-act=\"theme_custom_apply\">应用自定义色</button>         <button data-act=\"theme_set\" data-color=\"#2f7de1\">恢复默认蓝色</button></div></div>")
+}
+
+fn translate_card(store: &Store) -> String {
+    let eng = &store.settings.translate_engine;
+    let tgt = &store.settings.translate_target;
+    let eng_opts: String = [("bing", "Bing 翻译（默认）"), ("edge", "Edge 翻译（备用）"),
+                            ("google", "Google 翻译（需代理）")]
+        .iter().map(|(v, n)| format!("<option value=\"{v}\"{}>{n}</option>",
+            if eng == v { " selected" } else { "" })).collect();
+    let tgt_opts: String = [("zh-Hans", "简体中文"), ("zh-Hant", "繁體中文"),
+                            ("en", "English"), ("ja", "日本語"), ("ko", "한국어")]
+        .iter().map(|(v, n)| format!("<option value=\"{v}\"{}>{n}</option>",
+            if tgt == v { " selected" } else { "" })).collect();
+    format!(
+        "<div class=\"card\"><b>🌐 网页翻译</b>         <div class=\"mut\">右键「翻译此页 / 翻译选中文字」，或按 Alt+T 翻译整页；逐段翻译，原文可一键恢复。         国内实测 Bing、Edge 直连可用，Google 需开代理；当前引擎失败会自动切换备用，全部失败会明确提示。</div>         <label>翻译引擎</label><select data-field=\"translate_engine\">{eng_opts}</select>         <label>目标语言</label><select data-field=\"translate_target\">{tgt_opts}</select>         <label>快捷键</label><div>Alt+T 翻译整页</div>         <div class=\"mut\" style=\"margin-top:8px\">改完点上面「保存设置」生效。</div></div>")
+}
+
+fn perf_card(store: &Store, mem_text: &str) -> String {
+    let st = &store.settings;
+    let yn = |on: bool| if on { (" selected", "") } else { ("", " selected") };
+    let (pre_y, pre_n) = yn(st.perf_preheat);
+    let (lazy_y, lazy_n) = yn(st.perf_lazy_images);
+    let (clr_y, clr_n) = yn(st.perf_clear_cache_on_exit);
+    format!(
+        "<div class=\"card\"><b>⚡ 性能优化</b>         <label>启动预热（窗口先出，WebView2 内核随即后台加载）</label>         <select data-field=\"perf_preheat\"><option value=\"yes\"{pre_y}>开</option><option value=\"no\"{pre_n}>关</option></select>         <label>图片懒加载（滚到才加载，新开标签生效）</label>         <select data-field=\"perf_lazy_images\"><option value=\"yes\"{lazy_y}>开</option><option value=\"no\"{lazy_n}>关</option></select>         <label>退出清理缓存（只清网页缓存，不动书签/密码等数据）</label>         <select data-field=\"perf_clear_cache\"><option value=\"yes\"{clr_y}>开</option><option value=\"no\"{clr_n}>关</option></select>         <div class=\"row\" style=\"margin-top:8px\"><span>当前占用</span><b>{}</b></div>         <div class=\"flex\" style=\"margin-top:8px\"><button data-act=\"clear_cache_now\">立即清理缓存</button></div>         <div class=\"mut\" style=\"margin-top:8px\">改完点上面「保存设置」生效。后台标签挂起在上面「内存优化」里。</div></div>",
+        esc(mem_text))
+}
+
 pub fn settings(store: &Store, data_path: &str, mem_text: &str, cloud: &CloudBackups,
                 msg: &str, is_err: bool) -> String {
     let wd = &store.webdav;
@@ -379,7 +441,7 @@ pub fn settings(store: &Store, data_path: &str, mem_text: &str, cloud: &CloudBac
          <label>启动时打开（home=主页，或填网址）</label><input data-field=\"homepage\" value=\"{}\" style=\"width:100%\">\
          <label>恢复上次标签</label><select data-field=\"restore_tabs\"><option value=\"no\"{}>否</option><option value=\"yes\"{}>是</option></select>\
          <div style=\"margin-top:12px\"><button class=\"primary\" data-act=\"settings_save\">保存设置</button></div>\
-         <div class=\"mut\" style=\"margin-top:8px\">数据文件夹（系统目录，exe 旁边不产生文件）：{}</div></div>{memory_card}\
+         <div class=\"mut\" style=\"margin-top:8px\">数据文件夹（系统目录，exe 旁边不产生文件）：{}</div></div>{theme_card}{translate_card}{memory_card}{perf_card}\
          <div class=\"card\"><b>坚果云 WebDAV 同步</b><div class=\"mut\">同步书签、用户脚本、常用网站和设置。账号密码只存本机（密码 DPAPI 加密）。坚果云请用应用密码（坚果云网页版→账户信息→安全选项→第三方应用管理）。上传前会先下载合并，不会覆盖丢数据。</div>\
          <label>服务器</label><input data-field=\"wd_server\" value=\"{}\" style=\"width:100%\">\
          <label>目录</label><input data-field=\"wd_dir\" value=\"{}\" style=\"width:100%\">\
@@ -412,7 +474,10 @@ pub fn settings(store: &Store, data_path: &str, mem_text: &str, cloud: &CloudBac
         cloud_section = cloud_backup_section(store, cloud),
         wd_auto_yes = if wd.auto_sync { " selected" } else { "" },
         wd_auto_no = if wd.auto_sync { "" } else { " selected" },
-        wd_status = esc(&webdav_status_text(store))), msg, is_err)
+        wd_status = esc(&webdav_status_text(store)),
+        theme_card = theme_card(store),
+        translate_card = translate_card(store),
+        perf_card = perf_card(store, mem_text)), msg, is_err)
 }
 
 pub fn onetab(store: &Store, tz_offset_minutes: i32, msg: &str, is_err: bool) -> String {

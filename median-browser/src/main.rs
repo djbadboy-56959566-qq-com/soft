@@ -78,7 +78,7 @@ const WM_APP_SPLIT_OPEN: u32 = WM_USER + 5;
 const BOOTSTRAPPER_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 const ASYNC_TIMEOUT: Duration = Duration::from_secs(30);
 const EM_SETSEL: u32 = 0x00B1;
-const VERSION: &str = "1.0.0";
+const VERSION: &str = "1.1.0";
 
 #[derive(Clone, PartialEq)]
 enum TabKind {
@@ -151,6 +151,7 @@ struct State {
     pending_pw_save: bool,
     pending_reading: bool,
     pending_offline: bool,
+    pending_translate: Option<u64>,
     last_dl_refresh: Instant,
     /// download id -> tab id that started it (suspend protection)
     download_tab: HashMap<u64, u64>,
@@ -457,6 +458,26 @@ const COL_ACCENT: (u32, u32, u32) = (0x2F, 0x7D, 0xE1);
 const COL_STAR: (u32, u32, u32) = (0xF0, 0xA0, 0x20);
 const COL_TEXT: (u32, u32, u32) = (0x1C, 0x23, 0x30);
 const COL_TAB_TEXT: (u32, u32, u32) = (0x4A, 0x54, 0x68);
+
+// Theme color (v1.1.0): primary color drives owner-drawn chrome;
+// internal pages get the same palette as CSS variables via pages::set_theme.
+thread_local! {
+    static THEME_PRIMARY: Cell<(u32, u32, u32)> = const { Cell::new(COL_ACCENT) };
+}
+fn theme_primary() -> (u32, u32, u32) { THEME_PRIMARY.with(|c| c.get()) }
+fn theme_hover() -> (u32, u32, u32) { logic::theme_palette(theme_primary()).2 }
+fn theme_press() -> (u32, u32, u32) { logic::theme_palette(theme_primary()).3 }
+fn theme_strip() -> (u32, u32, u32) { logic::theme_palette(theme_primary()).4 }
+fn apply_theme(color: &str) {
+    if let Some(c) = logic::parse_hex_color(color) {
+        THEME_PRIMARY.with(|t| t.set(c));
+    }
+    pages::set_theme(color);
+    // repaint chrome (toolbar/sidebar/capsule) with the new palette
+    if let Some(hwnd) = with_state(|s| s.hwnd) {
+        unsafe { let _ = Gdi::InvalidateRect(Some(hwnd), None, true); }
+    }
+}
 
 thread_local! {
     static HOVER_BTN: Cell<isize> = const { Cell::new(0) };
@@ -857,7 +878,7 @@ fn draw_item(dis: &DRAWITEMSTRUCT) {
         }
     }
     if id == ID_PLUS && !SIDEBAR_COLLAPSED.with(|b| b.get()) {
-        draw_btn_text(dis, "新标签页", rc.left + 34, COL_ACCENT, false);
+        draw_btn_text(dis, "新标签页", rc.left + 34, theme_primary(), false);
     }
     if dis.itemState.0 & ODS_FOCUS.0 != 0 {
         let frc = RECT { left: rc.left + 2, top: rc.top + 2, right: rc.right - 2, bottom: rc.bottom - 2 };
@@ -883,7 +904,7 @@ fn draw_item_shapes(dis: &DRAWITEMSTRUCT, hdc: Gdi::HDC) {
     {
         let idx = if id >= ID_CLOSE_BASE { id - ID_CLOSE_BASE } else { id - ID_TAB_BASE };
         let active = idx == ACTIVE_TAB.with(|c| c.get());
-        fill(hdc, &rc, COL_STRIP);
+        fill(hdc, &rc, theme_strip());
         let suspended = !active && SUSPENDED_TABS.with(|set| {
             set.try_borrow().map(|set| set.contains(&idx)).unwrap_or(false)
         });
@@ -920,12 +941,12 @@ fn draw_item_shapes(dis: &DRAWITEMSTRUCT, hdc: Gdi::HDC) {
             circle_fill(hdc, &RECT { left: dx - 5, top: cy - 5, right: dx + 5, bottom: cy + 5 }, (0x7D, 0x8C, 0xA8));
             circle_fill(hdc, &RECT { left: dx - 1, top: cy - 6, right: dx + 7, bottom: cy + 2 }, bg);
         } else {
-            let dot = if active { COL_ACCENT } else { COL_ICON_OFF };
+            let dot = if active { theme_primary() } else { COL_ICON_OFF };
             let dx = if SIDEBAR_COLLAPSED.with(|b| b.get()) { cx } else { rc.left + 12 };
             circle_fill(hdc, &RECT { left: dx - 3, top: cy - 3, right: dx + 3, bottom: cy + 3 }, dot);
         }
     } else if id == ID_PLUS || id == ID_COLLAPSE {
-        fill(hdc, &rc, COL_STRIP);
+        fill(hdc, &rc, theme_strip());
         if hover || pressed {
             unsafe {
                 let brush = Gdi::CreateSolidBrush(rgb(COL_TAB_HOVER.0, COL_TAB_HOVER.1, COL_TAB_HOVER.2));
@@ -939,7 +960,7 @@ fn draw_item_shapes(dis: &DRAWITEMSTRUCT, hdc: Gdi::HDC) {
             }
         }
         let ix = if SIDEBAR_COLLAPSED.with(|b| b.get()) { cx } else { rc.left + 17 };
-        draw_icon(hdc, id, ix, cy, if id == ID_PLUS { COL_ACCENT } else { COL_TAB_TEXT });
+        draw_icon(hdc, id, ix, cy, if id == ID_PLUS { theme_primary() } else { COL_TAB_TEXT });
     } else if id == ID_PANE_L || id == ID_PANE_R {
         fill(hdc, &rc, (0xFF, 0xFF, 0xFF));
         unsafe {
@@ -962,12 +983,12 @@ fn draw_item_shapes(dis: &DRAWITEMSTRUCT, hdc: Gdi::HDC) {
         fill(hdc, &rc, (0xFF, 0xFF, 0xFF));
         let split_active = id == ID_SPLIT && SPLIT_ON.with(|b| b.get());
         if split_active {
-            circle_fill(hdc, &rc, (0xE3, 0xEE, 0xFC));
+            circle_fill(hdc, &rc, theme_press());
         } else if (hover || pressed) && !disabled {
-            circle_fill(hdc, &rc, if pressed { COL_PRESS } else { COL_HOVER });
+            circle_fill(hdc, &rc, if pressed { theme_press() } else { theme_hover() });
         }
         let col = if split_active {
-            COL_ACCENT
+            theme_primary()
         } else if disabled {
             COL_ICON_OFF
         } else if id == ID_STAR && BOOKMARKED.with(|b| b.get()) {
@@ -1001,7 +1022,7 @@ fn paint_chrome(hwnd: HWND, hdc: Gdi::HDC) {
     unsafe { let _ = GetClientRect(hwnd, &mut rc); }
     let sw = sidebar_w();
     // left sidebar strip (full height), toolbar + content white
-    fill(hdc, &RECT { left: 0, top: 0, right: sw, bottom: rc.bottom }, COL_STRIP);
+    fill(hdc, &RECT { left: 0, top: 0, right: sw, bottom: rc.bottom }, theme_strip());
     fill(hdc, &RECT { left: sw, top: 0, right: rc.right, bottom: rc.bottom }, (0xFF, 0xFF, 0xFF));
     fill(hdc, &RECT { left: sw - 1, top: 0, right: sw, bottom: rc.bottom }, (0xD5, 0xDC, 0xE8));
     fill(hdc, &RECT { left: sw, top: TOOLBAR_H - 1, right: rc.right, bottom: TOOLBAR_H }, (0xE2, 0xE7, 0xF0));
@@ -1022,7 +1043,7 @@ fn paint_chrome(hwnd: HWND, hdc: Gdi::HDC) {
             let brush = Gdi::CreateSolidBrush(rgb(bg.0, bg.1, bg.2));
             let old_b = Gdi::SelectObject(mem, Gdi::HGDIOBJ(brush.0));
             // thin 1px border; accent blue only while focused
-            let pen_c = if focused { COL_ACCENT } else { (0xDB, 0xE1, 0xEC) };
+            let pen_c = if focused { theme_primary() } else { (0xDB, 0xE1, 0xEC) };
             let pen = Gdi::CreatePen(Gdi::PS_SOLID, tpen(1), rgb(pen_c.0, pen_c.1, pen_c.2));
             let old_p = Gdi::SelectObject(mem, Gdi::HGDIOBJ(pen.0));
             let r = trect(&cap);
@@ -1374,9 +1395,15 @@ fn gm_wrapper_script() -> String {
         }).collect();
         serde_json::to_string(&arr).unwrap_or_else(|_| "[]".into())
     }).unwrap_or_else(|| "[]".into());
+    let theme_color = logic::hex_color(theme_primary());
+    // image lazy-loading (performance card, new tabs): native loading=lazy
+    let lazy_js = if with_state(|s| s.store.settings.perf_lazy_images).unwrap_or(true) {
+        "function __mbLazy(){document.querySelectorAll('img:not([loading])').forEach(function(i){i.loading='lazy';i.decoding='async';});}         if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',__mbLazy);else __mbLazy();         try{new MutationObserver(__mbLazy).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}"
+    } else { "" };
     format!(
         r#"(function(){{
 if(window.__mbInjected)return;window.__mbInjected=true;
+{lazy_js}
 window.__mbXhr={{}};var __mbSeq=1;
 window.__mbXhrDone=function(id,status,text){{var cb=window.__mbXhr[id];delete window.__mbXhr[id];
 if(cb)cb({{status:status,responseText:text,response:text,readyState:4,finalUrl:''}});}};
@@ -1410,7 +1437,7 @@ post({{action:'gm_xhr',id:id,method:d.method||'GET',url:d.url,headers:d.headers|
 function GM_registerMenuCommand(name,fn){{__mbReady(function(){{
 var list=window.__mbMenuListEl;
 if(!list){{var box=document.createElement('div');
-box.style.cssText='position:fixed;right:10px;bottom:10px;z-index:2147483647;background:#1677d2;color:#fff;border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer';
+box.style.cssText='position:fixed;right:10px;bottom:10px;z-index:2147483647;background:{theme_color};color:#fff;border-radius:12px;padding:6px 10px;font-size:12px;cursor:pointer';
 box.textContent='脚本菜单';
 list=document.createElement('div');
 list.style.cssText='display:none;position:fixed;right:10px;bottom:44px;z-index:2147483647;background:#fff;color:#222;border:1px solid #ccc;border-radius:8px;padding:6px;font-size:13px';
@@ -1567,30 +1594,42 @@ fn register_tab_events(tab_id: u64, webview: &ICoreWebView2, controller: &ICoreW
             Ok(())
         }));
         let _ = webview.add_NewWindowRequested(&h, &mut token);
-        // context menu: add Edge-style "在另一侧打开" for links
+        // context menu: Edge-style "在另一侧打开" for links, plus
+        // 翻译此页 / 翻译选中文字 (v1.1.0)
         if let Ok(wv11) = webview.cast::<ICoreWebView2_11>() {
             let h = ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
-                    let link = args.ContextMenuTarget().ok().and_then(|t| {
+                    let target = args.ContextMenuTarget().ok();
+                    let link = target.as_ref().and_then(|t| {
                         let mut uri = PWSTR::null();
                         if t.LinkUri(&mut uri).is_ok() {
                             let u = pwstr_to_string(uri);
                             if u.starts_with("http") { Some(u) } else { None }
                         } else { None }
                     });
-                    if let Some(url) = link {
-                        let env = with_state(|s| s.env.clone()).flatten();
-                        if let Some(env) = env {
-                            if let Ok(env11) = env.cast::<ICoreWebView2Environment9>() {
-                                let label = wide("在另一侧打开");
+                    let selection = target.as_ref().and_then(|t| {
+                        let mut has = BOOL(0);
+                        let _ = t.HasSelection(&mut has);
+                        if !has.as_bool() { return None; }
+                        let mut text = PWSTR::null();
+                        if t.SelectionText(&mut text).is_ok() {
+                            let v = pwstr_to_string(text);
+                            if v.trim().is_empty() { None } else { Some(v) }
+                        } else { None }
+                    });
+                    let env = with_state(|s| s.env.clone()).flatten();
+                    if let Some(env) = env {
+                        if let Ok(env11) = env.cast::<ICoreWebView2Environment9>() {
+                            let mut insert_at = 0u32;
+                            let mut add_item = |label: &str, action: Box<dyn Fn() + Send>| {
+                                let label_w = wide(label);
                                 if let Ok(item) = env11.CreateContextMenuItem(
-                                    PCWSTR(label.as_ptr()),
+                                    PCWSTR(label_w.as_ptr()),
                                     None::<&windows::Win32::System::Com::IStream>,
                                     COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
                                 ) {
-                                    let url2 = url.clone();
                                     let sel = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
-                                        post_boxed(WM_APP_SPLIT_OPEN, Box::new((tab_id, url2.clone())));
+                                        action();
                                         Ok(())
                                     }));
                                     let mut t2 = 0i64;
@@ -1598,9 +1637,25 @@ fn register_tab_events(tab_id: u64, webview: &ICoreWebView2, controller: &ICoreW
                                     if let Ok(items) = args.MenuItems() {
                                         let mut count = 0u32;
                                         let _ = items.Count(&mut count);
-                                        let _ = items.InsertValueAtIndex(count.min(1), &item);
+                                        let _ = items.InsertValueAtIndex(insert_at.min(count), &item);
+                                        insert_at += 1;
                                     }
                                 }
+                            };
+                            if let Some(url) = link {
+                                add_item("在另一侧打开", Box::new(move || {
+                                    post_boxed(WM_APP_SPLIT_OPEN, Box::new((tab_id, url.clone())));
+                                }));
+                            }
+                            add_item("翻译此页", Box::new(move || {
+                                post_boxed(WM_APP_CMD, Box::new("translate_page".to_string()));
+                            }));
+                            if let Some(text) = selection {
+                                add_item("翻译选中文字", Box::new(move || {
+                                    let text = text.clone();
+                                    // run on UI thread via command queue
+                                    post_boxed(WM_APP_CMD, Box::new(format!("translate_selection:{text}")));
+                                }));
                             }
                         }
                     }
@@ -1704,7 +1759,11 @@ fn register_tab_events(tab_id: u64, webview: &ICoreWebView2, controller: &ICoreW
                 let mut vk = 0u32;
                 let _ = args.VirtualKey(&mut vk);
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-                if kind.0 == 0 && ctrl {
+                let alt = GetKeyState(0x12) < 0; // VK_MENU
+                if kind.0 == 0 && alt && !ctrl && vk == 0x54 {
+                    let _ = args.SetHandled(true);
+                    post_boxed(WM_APP_CMD, Box::new("translate_page".to_string()));
+                } else if kind.0 == 0 && ctrl {
                     let cmd = match vk {
                         0x54 => Some("new_tab"),       // T
                         0x57 => Some("close_tab"),     // W
@@ -1841,6 +1900,9 @@ fn panel_title(kind: &str) -> &'static str {
 }
 
 fn home_html() -> String {
+    if let Some(c) = with_state(|s| s.store.settings.theme_color.clone()) {
+        pages::set_theme(&c);
+    }
     with_state(|s| pages::home(&s.store, s.private, &s.last_msg)).unwrap_or_default()
 }
 
@@ -1857,6 +1919,9 @@ fn panel_html(kind: &str) -> String {
         String::new()
     };
     let tz_offset = net::local_tz_offset_minutes();
+    if let Some(c) = with_state(|s| s.store.settings.theme_color.clone()) {
+        pages::set_theme(&c);
+    }
     with_state(|s| match kind {
         "bookmarks" => pages::bookmarks(&s.store, &s.last_msg),
         "history" => pages::history(&s.store, &s.last_msg),
@@ -3159,6 +3224,40 @@ fn handle_net_done(done: NetDone) {
             }
             refresh_active_panel();
         }
+        "translate_page" => {
+            if let Some(wv) = tab_webview(done.tab_id) {
+                let js = if done.ok {
+                    let parsed: serde_json::Value =
+                        serde_json::from_str(&done.body).unwrap_or(serde_json::Value::Null);
+                    let engine = parsed.get("engine").and_then(|x| x.as_str()).unwrap_or("");
+                    let name = match engine { "bing" => "Bing", "edge" => "Edge", _ => "Google" };
+                    format!(
+                        "(function(){{var ids={ids};var res={res};                         ids.forEach(function(id,i){{var el=document.querySelector('[data-mb-tid=\"'+id+'\"]');                         if(el&&res[i])el.textContent=res[i];}});                         window.__mbTranslated=true;                         var bar=document.getElementById('__mbTrBar');                         if(bar){{bar.innerHTML='';var sp=document.createElement('span');                         sp.textContent='已翻译（{name}） ';bar.appendChild(sp);                         var btn=document.createElement('button');btn.textContent='恢复原文';                         btn.style.cssText='border:none;border-radius:8px;padding:3px 10px;cursor:pointer';                         btn.onclick=function(){{document.querySelectorAll('[data-mb-orig]').forEach(function(el){{el.innerHTML=el.dataset.mbOrig;}});                         window.__mbTranslated=false;bar.remove();}};bar.appendChild(btn);}}}})();",
+                        ids = done.extra,
+                        res = parsed.get("results").map(|r| r.to_string()).unwrap_or_else(|| "[]".into()),
+                    )
+                } else {
+                    format!(
+                        "(function(){{var bar=document.getElementById('__mbTrBar');if(bar)bar.remove();                         document.querySelectorAll('[data-mb-orig]').forEach(function(el){{delete el.dataset.mbOrig;delete el.dataset.mbTid;}});}})();"
+                    )
+                };
+                let w = wide(&js);
+                unsafe {
+                    let _ = wv.ExecuteScript(PCWSTR(w.as_ptr()), None::<&ICoreWebView2ExecuteScriptCompletedHandler>);
+                }
+            }
+            if !done.ok {
+                msg_box(&done.msg, MB_OK | MB_ICONERROR);
+            }
+        }
+        "translate_selection" => {
+            if done.ok {
+                let (engine, text) = done.body.split_once('\n').unwrap_or(("", &done.body));
+                msg_box(&format!("翻译（{engine}）：\n\n{text}"), MB_OK | MB_ICONINFORMATION);
+            } else {
+                msg_box(&done.msg, MB_OK | MB_ICONERROR);
+            }
+        }
         "gm_xhr" => {
             // extra = callback id; body = "status\ntext"
             if let Some(wv) = tab_webview(done.tab_id) {
@@ -3284,6 +3383,28 @@ fn execute_in_active(js: &str) {
     }
 }
 
+/// Delete WebView2 cache folders under profile/EBWebView (Cache,
+/// Code Cache, GPUCache...). Cookies/login data and Median data stay.
+fn clear_webview_cache() -> usize {
+    let Some(dir) = with_state(|s| s.data_dir.clone()) else { return 0 };
+    let mut removed = 0usize;
+    for rel in [
+        "profile/EBWebView/Default/Cache",
+        "profile/EBWebView/Default/Code Cache",
+        "profile/EBWebView/Default/GPUCache",
+        "profile/EBWebView/Default/Service Worker/CacheStorage",
+        "profile/EBWebView/GrShaderCache",
+        "profile/EBWebView/ShaderCache",
+    ] {
+        let path = dir.join(rel);
+        if path.is_dir() && std::fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    log(&format!("cache: cleared {removed} folders"));
+    removed
+}
+
 fn handle_action(tab_id: u64, source: String, text: String) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return };
     let action = js_str(&v, "action");
@@ -3294,7 +3415,9 @@ fn handle_action(tab_id: u64, source: String, text: String) {
         || action.starts_with("gm_")
         || (action == "pw_save_form" && with_state(|s| s.pending_pw_save).unwrap_or(false))
         || (action == "reading_content" && with_state(|s| s.pending_reading).unwrap_or(false))
-        || (action == "offline_content" && with_state(|s| s.pending_offline).unwrap_or(false));
+        || (action == "offline_content" && with_state(|s| s.pending_offline).unwrap_or(false))
+        || (action == "translate_segments"
+            && with_state(|s| s.pending_translate == Some(tab_id)).unwrap_or(false));
     if !allowed {
         log(&format!("action blocked: {action} from {source}"));
         return;
@@ -3807,6 +3930,52 @@ fn handle_action(tab_id: u64, source: String, text: String) {
                 Err(e) => { msg_box(&format!("离线保存失败：{e}"), MB_OK | MB_ICONERROR); }
             }
         }
+        "translate_segments" => {
+            with_state_mut(|s| s.pending_translate = None);
+            let items = v.get("items").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+            let mut ids: Vec<u64> = Vec::new();
+            let mut texts: Vec<String> = Vec::new();
+            for item in items.iter().take(200) {
+                if let (Some(id), Some(text)) = (
+                    item.get("id").and_then(|x| x.as_u64()),
+                    item.get("text").and_then(|x| x.as_str()),
+                ) {
+                    ids.push(id);
+                    texts.push(text.to_string());
+                }
+            }
+            if texts.is_empty() {
+                return;
+            }
+            let (pref, target) = translate_settings();
+            let ids_json = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into());
+            spawn_net("translate_page", tab_id, ids_json, move || {
+                let (engine, results) = translate_texts(&texts, &pref, &target)?;
+                Ok(serde_json::json!({"engine": engine, "results": results}).to_string())
+            });
+        }
+        "theme_set" | "theme_custom_apply" => {
+            let color = if action == "theme_set" {
+                js_str(&v, "color")
+            } else {
+                js_str(&v, "theme_custom")
+            };
+            if logic::parse_hex_color(&color).is_some() {
+                with_state_mut(|s| s.store.settings.theme_color = color.to_lowercase());
+                save_store();
+                apply_theme(&color);
+                set_msg("主题色已应用，全软件主色已更新。", false);
+                log(&format!("theme: {color}"));
+            } else {
+                set_msg("颜色格式不对，请重新选择。", true);
+            }
+            refresh_active_panel();
+        }
+        "clear_cache_now" => {
+            let n = clear_webview_cache();
+            set_msg(&format!("缓存已清理（删除 {n} 个缓存文件夹），书签/密码等数据未动。"), false);
+            refresh_active_panel();
+        }
         "settings_save" => {
             with_state_mut(|s| {
                 s.store.settings.engine = js_str(&v, "engine");
@@ -3828,6 +3997,27 @@ fn handle_action(tab_id: u64, source: String, text: String) {
                 let wd_auto = js_str(&v, "wd_auto");
                 if !wd_auto.is_empty() {
                     s.store.webdav.auto_sync = wd_auto == "yes";
+                }
+                let eng = js_str(&v, "translate_engine");
+                if ["bing", "edge", "google"].contains(&eng.as_str()) {
+                    s.store.settings.translate_engine = eng;
+                }
+                let tgt = js_str(&v, "translate_target");
+                if !tgt.is_empty() {
+                    s.store.settings.translate_target = tgt;
+                }
+                for (field, slot) in [
+                    ("perf_preheat", 0), ("perf_lazy_images", 1), ("perf_clear_cache", 2),
+                ] {
+                    let val = js_str(&v, field);
+                    if !val.is_empty() {
+                        let on = val == "yes";
+                        match slot {
+                            0 => s.store.settings.perf_preheat = on,
+                            1 => s.store.settings.perf_lazy_images = on,
+                            _ => s.store.settings.perf_clear_cache_on_exit = on,
+                        }
+                    }
                 }
             });
             save_store();
@@ -4455,6 +4645,240 @@ fn autofill(entry: &VaultEntry) {
     }
 }
 
+// ---------- webpage translation (v1.1.0) ----------
+// Domestic-verified 2026-12-19 (user, no proxy): Bing ttranslatev3 and
+// Edge translatetext connect directly; Google gtx does not (proxy only).
+// Order: user pick first, then the rest as automatic fallback. All
+// engines failing is reported explicitly, never faked as success.
+const TRANSLATE_UA: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+
+struct BingSession {
+    host: String,
+    ig: String,
+    iid: String,
+    key: String,
+    token: String,
+    expires: Instant,
+}
+static BING_SESSION: std::sync::Mutex<Option<BingSession>> = std::sync::Mutex::new(None);
+
+fn bing_session() -> std::result::Result<(String, String, String, String, String), String> {
+    if let Ok(guard) = BING_SESSION.lock() {
+        if let Some(sess) = guard.as_ref() {
+            if Instant::now() < sess.expires {
+                return Ok((sess.host.clone(), sess.ig.clone(), sess.iid.clone(),
+                           sess.key.clone(), sess.token.clone()));
+            }
+        }
+    }
+    // cn.bing.com first (domestic), www.bing.com fallback; the POST goes
+    // to whichever host served the translator page (final-domain rule).
+    let mut last_err = String::new();
+    for host in ["cn.bing.com", "www.bing.com"] {
+        let url = format!("https://{host}/translator");
+        let headers = vec![
+            ("User-Agent".to_string(), TRANSLATE_UA.to_string()),
+            ("Accept-Language".to_string(), "zh-CN,zh;q=0.9".to_string()),
+        ];
+        match net::http_request("GET", &url, &headers, &[]) {
+            Ok(r) if r.status == 200 => {
+                let html = String::from_utf8_lossy(&r.body);
+                if let Some(params) = logic::parse_bing_params(&html) {
+                    let ttl = Duration::from_millis(params.ttl_ms.min(3_600_000));
+                    let out = (host.to_string(), params.ig.clone(), params.iid.clone(),
+                               params.key.clone(), params.token.clone());
+                    if let Ok(mut guard) = BING_SESSION.lock() {
+                        *guard = Some(BingSession {
+                            host: host.to_string(),
+                            ig: params.ig, iid: params.iid,
+                            key: params.key, token: params.token,
+                            expires: Instant::now() + ttl,
+                        });
+                    }
+                    return Ok(out);
+                }
+                last_err = format!("{host} 翻译页没解析到参数");
+            }
+            Ok(r) => last_err = format!("{host} 返回 {}", r.status),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(format!("Bing 连接失败：{last_err}"))
+}
+
+fn form_encode(s: &str) -> String {
+    logic::url_encode(s).replace("%20", "+")
+}
+
+fn bing_translate_one(text: &str, target: &str) -> std::result::Result<String, String> {
+    let (host, ig, iid, key, token) = bing_session()?;
+    let url = format!(
+        "https://{host}/ttranslatev3?isVertical=1&IG={}&IID={}&ref=TThis",
+        form_encode(&ig), form_encode(&iid)
+    );
+    let body = format!(
+        "fromLang=auto-detect&to={}&text={}&token={}&key={}&tryFetchingGenderDebiasedTranslations=true",
+        form_encode(target), form_encode(text), form_encode(&token), form_encode(&key)
+    );
+    let headers = vec![
+        ("User-Agent".to_string(), TRANSLATE_UA.to_string()),
+        ("Referer".to_string(), format!("https://{host}/translator")),
+        ("Content-Type".to_string(), "application/x-www-form-urlencoded".to_string()),
+    ];
+    let r = net::http_request("POST", &url, &headers, body.as_bytes())?;
+    if r.status != 200 {
+        // stale token: drop the cached session so the next try refetches
+        if let Ok(mut guard) = BING_SESSION.lock() { *guard = None; }
+        return Err(format!("Bing 返回 {}", r.status));
+    }
+    let text_body = String::from_utf8_lossy(&r.body);
+    logic::parse_bing_translation(&text_body)
+        .ok_or_else(|| "Bing 返回内容无法解析（可能参数失效）".to_string())
+}
+
+fn translate_with_engine(engine: &str, texts: &[String], target: &str)
+    -> std::result::Result<Vec<String>, String> {
+    let code = logic::translate_target_code(engine, target);
+    match engine {
+        "bing" => {
+            let mut out: Vec<String> = vec![String::new(); texts.len()];
+            for chunk in logic::pack_segments(texts, 2500) {
+                let joined = chunk.iter().map(|&i| texts[i].as_str()).collect::<Vec<_>>().join("\n\n");
+                let joined: String = joined.chars().take(3000).collect();
+                let translated = bing_translate_one(&joined, &code)?;
+                match logic::split_packed(&translated, chunk.len()) {
+                    Some(parts) => {
+                        for (k, &i) in chunk.iter().enumerate() {
+                            out[i] = parts[k].clone();
+                        }
+                    }
+                    None => {
+                        // paragraph boundaries lost: redo this chunk singly
+                        for &i in &chunk {
+                            let one: String = texts[i].chars().take(3000).collect();
+                            out[i] = bing_translate_one(&one, &code)?;
+                        }
+                    }
+                }
+            }
+            Ok(out)
+        }
+        "edge" => {
+            let mut out: Vec<String> = Vec::new();
+            for chunk in texts.chunks(40) {
+                let url = format!("https://edge.microsoft.com/translate/translatetext?from=&to={code}");
+                let body = serde_json::to_string(&chunk).unwrap_or_else(|_| "[]".into());
+                let headers = vec![
+                    ("User-Agent".to_string(), TRANSLATE_UA.to_string()),
+                    ("Content-Type".to_string(), "application/json".to_string()),
+                ];
+                let r = net::http_request("POST", &url, &headers, body.as_bytes())?;
+                if r.status != 200 {
+                    return Err(format!("Edge 返回 {}", r.status));
+                }
+                let parts = logic::parse_edge_translations(&String::from_utf8_lossy(&r.body))
+                    .ok_or_else(|| "Edge 返回内容无法解析".to_string())?;
+                if parts.len() != chunk.len() {
+                    return Err("Edge 返回段数对不上".into());
+                }
+                out.extend(parts);
+            }
+            Ok(out)
+        }
+        _ => {
+            // google gtx: one request per segment (proxy-only domestically)
+            let mut out = Vec::new();
+            for text in texts {
+                let q: String = text.chars().take(1500).collect();
+                let url = format!(
+                    "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={code}&dt=t&q={}",
+                    logic::url_encode(&q)
+                );
+                let headers = vec![("User-Agent".to_string(), TRANSLATE_UA.to_string())];
+                let r = net::http_request("GET", &url, &headers, &[])?;
+                if r.status != 200 {
+                    return Err(format!("Google 返回 {}（国内需开代理）", r.status));
+                }
+                out.push(logic::parse_google_translation(&String::from_utf8_lossy(&r.body))
+                    .ok_or_else(|| "Google 返回内容无法解析".to_string())?);
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// Translate with fallback. Ok((engine_used, results)).
+fn translate_texts(texts: &[String], pref: &str, target: &str)
+    -> std::result::Result<(String, Vec<String>), String> {
+    let mut errors: Vec<String> = Vec::new();
+    for engine in logic::translate_engine_order(pref) {
+        match translate_with_engine(engine, texts, target) {
+            Ok(results) => return Ok((engine.to_string(), results)),
+            Err(e) => {
+                let name = match engine { "bing" => "Bing", "edge" => "Edge", _ => "Google" };
+                errors.push(format!("{name}：{e}"));
+            }
+        }
+    }
+    Err(format!("翻译失败，三个引擎都不可用。{}", errors.join("；")))
+}
+
+fn translate_settings() -> (String, String) {
+    with_state(|s| (s.store.settings.translate_engine.clone(),
+                    s.store.settings.translate_target.clone()))
+        .unwrap_or_else(|| ("bing".into(), "zh-Hans".into()))
+}
+
+/// Alt+T / menu / right-click: collect page segments, host translates,
+/// results replace text in place with a restore-original bar.
+fn translate_active_page() {
+    let Some((tab_id, _, _, url, kind)) = active_webview() else { return };
+    if kind != TabKind::Web || !url.starts_with("http") {
+        msg_box("先打开一个网页，再点网页翻译。", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    with_state_mut(|s| s.pending_translate = Some(tab_id));
+    let js = r#"(function(){
+if(window.__mbTranslated){return;}
+var sel='p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,figcaption,dt,dd,summary';
+var els=[].slice.call(document.querySelectorAll(sel));
+var items=[];var seen=new Set();
+els.forEach(function(el){
+  if(items.length>=200)return;
+  if(el.querySelector(sel))return;
+  var t=(el.innerText||'').trim();
+  if(t.length<2||t.length>1500)return;
+  if(!/[A-Za-z\u3040-\u30ff\uac00-\ud7af]/.test(t))return;
+  var id=items.length;
+  el.dataset.mbTid=id;el.dataset.mbOrig=el.innerHTML;
+  items.push({id:id,text:t});
+});
+if(!items.length){alert('这一页没有可翻译的段落。');return;}
+var bar=document.createElement('div');bar.id='__mbTrBar';
+bar.style.cssText='position:fixed;top:10px;right:10px;z-index:2147483647;background:#222;color:#fff;border-radius:12px;padding:8px 14px;font-size:13px;box-shadow:0 4px 16px rgba(0,0,0,.25)';
+bar.textContent='正在翻译 '+items.length+' 段…';
+document.body.appendChild(bar);
+window.chrome.webview.postMessage(JSON.stringify({action:'translate_segments',items:items}));
+})();"#;
+    execute_in_active(js);
+}
+
+fn translate_selection_text(text: &str) {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return;
+    }
+    let (pref, target) = translate_settings();
+    let tab_id = active_webview().map(|x| x.0).unwrap_or(0);
+    spawn_net("translate_selection", tab_id, String::new(), move || {
+        let (engine, results) = translate_texts(&[text], &pref, &target)?;
+        let name = match engine.as_str() { "bing" => "Bing", "edge" => "Edge", _ => "Google" };
+        Ok(format!("{name}\n{}", results.into_iter().next().unwrap_or_default()))
+    });
+}
+
+
 // ---------- menu / commands ----------
 const MENU_ITEMS: &[&str] = &[
     "书签", "历史", "下载中心", "广告过滤", "用户脚本", "密码库", "OneTab",
@@ -4463,22 +4887,245 @@ const MENU_ITEMS: &[&str] = &[
     "设置同步", "关于",
 ];
 
+// Self-drawn main menu (v1.1.0): big rounded corners + soft shadow +
+// rounded hover, matching the homepage cards. Native popup menus cannot
+// do rounded corners; no comctl32 dependency, supersampled antialiasing.
+const MENU_W: i32 = 224;
+const MENU_ITEM_H: i32 = 34;
+const MENU_SEP_H: i32 = 10;
+const MENU_PAD: i32 = 8;
+const MENU_SEPS: [usize; 3] = [6, 12, 16];
+
+thread_local! {
+    static MENU_WIN: Cell<isize> = const { Cell::new(0) };
+    static MENU_HOVER: Cell<i32> = const { Cell::new(-1) };
+}
+
+fn menu_height() -> i32 {
+    MENU_PAD * 2 + MENU_ITEMS.len() as i32 * MENU_ITEM_H + MENU_SEPS.len() as i32 * MENU_SEP_H
+}
+
+/// (top, height) of item i inside the menu window.
+fn menu_item_y(index: usize) -> i32 {
+    let mut y = MENU_PAD;
+    for i in 0..index {
+        y += MENU_ITEM_H;
+        if MENU_SEPS.contains(&i) {
+            y += MENU_SEP_H;
+        }
+    }
+    y
+}
+
+fn menu_item_at(y: i32) -> Option<usize> {
+    (0..MENU_ITEMS.len()).find(|&i| {
+        let top = menu_item_y(i);
+        y >= top && y < top + MENU_ITEM_H
+    })
+}
+
+fn close_main_menu() {
+    let win = MENU_WIN.with(|c| c.get());
+    MENU_WIN.with(|c| c.set(0));
+    MENU_HOVER.with(|c| c.set(-1));
+    if win != 0 {
+        unsafe { let _ = DestroyWindow(HWND(win as *mut _)); }
+    }
+}
+
+extern "system" fn menu_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let mut ps = Gdi::PAINTSTRUCT::default();
+                let hdc = Gdi::BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let hover = MENU_HOVER.with(|c| c.get());
+                with_supersample(hdc, &rc, |mem| {
+                    fill(mem, &rc, (0xFF, 0xFF, 0xFF));
+                    // border
+                    let brush = Gdi::CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF));
+                    let old_b = Gdi::SelectObject(mem, Gdi::HGDIOBJ(brush.0));
+                    let pen = Gdi::CreatePen(Gdi::PS_SOLID, tpen(1), rgb(0xE2, 0xE7, 0xF0));
+                    let old_p = Gdi::SelectObject(mem, Gdi::HGDIOBJ(pen.0));
+                    let r = trect(&rc);
+                    let _ = Gdi::RoundRect(mem, r.left, r.top, r.right, r.bottom, 36 * ss(), 36 * ss());
+                    let _ = Gdi::SelectObject(mem, old_b);
+                    let _ = Gdi::SelectObject(mem, old_p);
+                    let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(brush.0));
+                    let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(pen.0));
+                    // hover pill + separators
+                    for i in 0..MENU_ITEMS.len() {
+                        let y = menu_item_y(i);
+                        if hover == i as i32 {
+                            let pill = RECT {
+                                left: MENU_PAD, top: y + 2,
+                                right: rc.right - MENU_PAD, bottom: y + MENU_ITEM_H - 2,
+                            };
+                            let b = Gdi::CreateSolidBrush(rgb(theme_hover().0, theme_hover().1, theme_hover().2));
+                            let ob = Gdi::SelectObject(mem, Gdi::HGDIOBJ(b.0));
+                            let op = Gdi::SelectObject(mem, Gdi::GetStockObject(Gdi::NULL_PEN));
+                            let pr = trect(&pill);
+                            let _ = Gdi::RoundRect(mem, pr.left, pr.top, pr.right, pr.bottom, 24 * ss(), 24 * ss());
+                            let _ = Gdi::SelectObject(mem, ob);
+                            let _ = Gdi::SelectObject(mem, op);
+                            let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(b.0));
+                        }
+                        if MENU_SEPS.contains(&i) {
+                            let sy = y + MENU_ITEM_H + MENU_SEP_H / 2;
+                            fill(mem, &RECT { left: MENU_PAD + 6, top: sy, right: rc.right - MENU_PAD - 6, bottom: sy + 1 },
+                                 (0xE8, 0xED, 0xF5));
+                        }
+                    }
+                });
+                // item text at native resolution
+                let font = ui_font(13, false);
+                let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
+                let _ = Gdi::SetBkMode(hdc, Gdi::TRANSPARENT);
+                let _ = Gdi::SetTextColor(hdc, rgb(COL_TEXT.0, COL_TEXT.1, COL_TEXT.2));
+                for (i, name) in MENU_ITEMS.iter().enumerate() {
+                    let y = menu_item_y(i);
+                    let mut buf: Vec<u16> = name.encode_utf16().collect();
+                    let mut trc = RECT { left: MENU_PAD + 14, top: y, right: rc.right - MENU_PAD, bottom: y + MENU_ITEM_H };
+                    let _ = Gdi::DrawTextW(hdc, &mut buf, &mut trc,
+                        Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                }
+                let _ = Gdi::SelectObject(hdc, old_f);
+                let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
+                let _ = Gdi::EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let hover = menu_item_at(y).map(|i| i as i32).unwrap_or(-1);
+                if MENU_HOVER.with(|c| c.get()) != hover {
+                    MENU_HOVER.with(|c| c.set(hover));
+                    let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                if let Some(i) = menu_item_at(y) {
+                    close_main_menu();
+                    menu_command(i);
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                let cur = MENU_HOVER.with(|c| c.get());
+                match wparam.0 {
+                    0x1B => close_main_menu(), // Esc
+                    0x0D => { // Enter
+                        if cur >= 0 {
+                            close_main_menu();
+                            menu_command(cur as usize);
+                        }
+                    }
+                    0x26 => { // Up
+                        let next = if cur <= 0 { MENU_ITEMS.len() as i32 - 1 } else { cur - 1 };
+                        MENU_HOVER.with(|c| c.set(next));
+                        let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+                    }
+                    0x28 => { // Down
+                        let next = if cur < 0 || cur >= MENU_ITEMS.len() as i32 - 1 { 0 } else { cur + 1 };
+                        MENU_HOVER.with(|c| c.set(next));
+                        let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+                    }
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_ACTIVATE => {
+                // WA_INACTIVE: clicked elsewhere -> close
+                if (wparam.0 & 0xffff) == 0 {
+                    close_main_menu();
+                }
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                if MENU_WIN.with(|c| c.get()) == hwnd.0 as isize {
+                    MENU_WIN.with(|c| c.set(0));
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
 fn show_main_menu() {
+    // toggle: second click on the menu button closes it
+    if MENU_WIN.with(|c| c.get()) != 0 {
+        close_main_menu();
+        return;
+    }
     let Some((hwnd, menu_btn)) = with_state(|s| (s.hwnd, s.menu_btn)) else { return };
     unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        for (i, name) in MENU_ITEMS.iter().enumerate() {
-            let w = wide(name);
-            let _ = AppendMenuW(menu, MF_STRING, ID_MENU_BASE + i, PCWSTR(w.as_ptr()));
-            if [6usize, 12, 16].contains(&i) {
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            }
+        let class_name = wide("MedianMenuWnd");
+        let hinstance = GetModuleHandleW(None).map(|h| HINSTANCE(h.0)).unwrap_or_default();
+        let wc = WNDCLASSW {
+            style: WNDCLASS_STYLES(0x0002_0000), // CS_DROPSHADOW: soft shadow
+            lpfnWndProc: Some(menu_wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: Gdi::CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF)),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc); // already-registered is fine
+        let mut btn_rc = RECT::default();
+        let _ = GetWindowRect(menu_btn, &mut btn_rc);
+        let h = menu_height();
+        let screen_w = GetSystemMetrics(SM_CXSCREEN);
+        let screen_h = GetSystemMetrics(SM_CYSCREEN);
+        let x = (btn_rc.right - MENU_W).clamp(2, (screen_w - MENU_W - 2).max(2));
+        let mut y = btn_rc.bottom + 4;
+        if y + h > screen_h {
+            y = (btn_rc.top - h - 4).max(2);
         }
-        let mut rc = RECT::default();
-        let _ = GetWindowRect(menu_btn, &mut rc);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN, rc.left - 140, rc.bottom, Some(0), hwnd, None);
-        let _ = DestroyMenu(menu);
+        let win = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR::null(),
+            WS_POPUP,
+            x, y, MENU_W, h,
+            Some(hwnd),
+            None,
+            Some(hinstance),
+            None,
+        );
+        let win = match win {
+            Ok(w) if !w.0.is_null() => w,
+            _ => {
+                // fallback: native popup menu, same items/order
+                log("menu: self-drawn menu creation failed, native fallback");
+                if let Ok(menu) = CreatePopupMenu() {
+                    for (i, name) in MENU_ITEMS.iter().enumerate() {
+                        let w = wide(name);
+                        let _ = AppendMenuW(menu, MF_STRING, ID_MENU_BASE + i, PCWSTR(w.as_ptr()));
+                        if MENU_SEPS.contains(&i) {
+                            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                        }
+                    }
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN,
+                        btn_rc.left - 140, btn_rc.bottom, Some(0), hwnd, None);
+                    let _ = DestroyMenu(menu);
+                }
+                return;
+            }
+        };
+        // big rounded corners, same radius family as homepage cards
+        let rgn = Gdi::CreateRoundRectRgn(0, 0, MENU_W + 1, h + 1, 36, 36);
+        let _ = Gdi::SetWindowRgn(win, Some(rgn), true);
+        MENU_WIN.with(|c| c.set(win.0 as isize));
+        MENU_HOVER.with(|c| c.set(-1));
+        let _ = ShowWindow(win, SW_SHOW);
+        let _ = SetForegroundWindow(win);
+        let _ = SetFocus(Some(win));
+        log("menu: self-drawn rounded menu shown");
     }
 }
 
@@ -4524,19 +5171,7 @@ fn menu_command(index: usize) {
             );
         }
         10 => do_find(),
-        11 => {
-            if let Some((_, _, _, url, kind)) = active_webview() {
-                if kind == TabKind::Web && url.starts_with("http") {
-                    let translated = format!(
-                        "https://www.microsofttranslator.com/bv.aspx?from=auto&to=zh-CHS&a={}",
-                        logic::url_encode(&url)
-                    );
-                    let _ = create_tab(TabTarget::Url(translated), true);
-                } else {
-                    msg_box("先打开一个网页，再点网页翻译。", MB_OK | MB_ICONINFORMATION);
-                }
-            }
-        }
+        11 => translate_active_page(),
         12 => {
             with_state_mut(|s| s.pending_pw_save = true);
             execute_in_active(
@@ -4636,6 +5271,10 @@ fn navigate_from_edit() {
 }
 
 fn handle_cmd(cmd: &str) {
+    if let Some(text) = cmd.strip_prefix("translate_selection:") {
+        translate_selection_text(text);
+        return;
+    }
     match cmd {
         "new_tab" => { let _ = create_tab(TabTarget::Home, true); }
         "close_tab" => {
@@ -4659,6 +5298,7 @@ fn handle_cmd(cmd: &str) {
         "zoom_in" => set_zoom(1.25),
         "zoom_out" => set_zoom(0.8),
         "zoom_reset" => set_zoom(0.0),
+        "translate_page" => translate_active_page(),
         _ => {}
     }
 }
@@ -5107,6 +5747,11 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 for c in controllers {
                     let _ = c.Close();
                 }
+                if !private
+                    && with_state(|s| s.store.settings.perf_clear_cache_on_exit).unwrap_or(false)
+                {
+                    clear_webview_cache();
+                }
                 if private && !data_dir.as_os_str().is_empty() {
                     // best-effort cleanup of the private profile/data
                     let _ = std::fs::remove_dir_all(&data_dir);
@@ -5197,6 +5842,10 @@ fn main() {
     if let Some(note) = migrate_note { log(&note); }
     let store = if private { Store::default() } else { Store::load(&data_dir) };
     SIDEBAR_COLLAPSED.with(|b| b.set(store.settings.sidebar_collapsed));
+    if let Some(c) = logic::parse_hex_color(&store.settings.theme_color) {
+        THEME_PRIMARY.with(|t| t.set(c));
+    }
+    pages::set_theme(&store.settings.theme_color);
     log(&format!("data: dir={} bookmarks={} scripts={}", data_dir.display(), store.bookmarks.len(), store.scripts.len()));
     STATE.with(|s| {
         if let Ok(mut s) = s.try_borrow_mut() {
@@ -5223,6 +5872,7 @@ fn main() {
                 pending_pw_save: false,
                 pending_reading: false,
                 pending_offline: false,
+                pending_translate: None,
                 last_dl_refresh: Instant::now(),
                 download_tab: HashMap::new(),
                 update_info: None,
@@ -5265,6 +5915,16 @@ fn main() {
     };
     with_state_mut(|s| s.env = Some(env));
     log("webview: environment created");
+    // Performance preheat: warm DNS/TLS to the search + translation
+    // endpoints in the background so first use is not a cold connect.
+    if with_state(|s| s.store.settings.perf_preheat).unwrap_or(true) {
+        std::thread::spawn(|| {
+            for url in ["https://www.baidu.com/", "https://cn.bing.com/translator"] {
+                let _ = net::http_request("HEAD", url, &[], &[]);
+            }
+        });
+        log("perf: preheat thread started");
+    }
     // background-tab suspension check every 30 seconds
     unsafe { let _ = SetTimer(Some(hwnd), TIMER_SUSPEND, 30_000, None); }
 
@@ -5307,6 +5967,10 @@ fn main() {
         if r <= 0 {
             log(&format!("message loop: exit r={r}"));
             break;
+        }
+        if msg.message == WM_SYSKEYDOWN && msg.wParam.0 == 0x54 {
+            translate_active_page();
+            continue;
         }
         if msg.message == WM_KEYDOWN && msg.hwnd == edit && msg.wParam.0 == 0x0D {
             navigate_from_edit();

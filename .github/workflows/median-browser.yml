@@ -196,6 +196,18 @@ jobs:
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           Copy-Item "median-browser/target/x86_64-pc-windows-gnu/release/dj-browser-skeleton.exe" "median-browser/$env:ASSET"
           $exe = "median-browser/$env:ASSET"
+          # v1.1.0 体积压缩: UPX --best --lzma (约 0.94MB -> 约 0.4MB),
+          # 图标资源不压缩保留; version.txt 回填的是压缩后 sha/size
+          $before = (Get-Item $exe).Length
+          Invoke-WebRequest https://github.com/upx/upx/releases/download/v4.2.4/upx-4.2.4-win64.zip -OutFile upx.zip
+          Expand-Archive upx.zip -DestinationPath upx-dist -Force
+          $upx = (Get-ChildItem upx-dist -Recurse -Filter upx.exe).FullName
+          & $upx --best --lzma $exe
+          if ($LASTEXITCODE -ne 0) { throw "upx compress failed" }
+          & $upx -t $exe
+          if ($LASTEXITCODE -ne 0) { throw "upx test failed" }
+          Write-Host "upx: $before -> $((Get-Item $exe).Length) bytes"
+          "upx compressed: $before -> $((Get-Item $exe).Length) bytes" >> $env:GITHUB_STEP_SUMMARY
           $size = (Get-Item $exe).Length
           $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
           "SHA256=$sha" >> $env:GITHUB_ENV
@@ -234,14 +246,15 @@ jobs:
           - $env:UPDATE_LOG
 
           ## 功能
-          - 左侧竖排标签 / 多标签 / 分屏, 主页常用站, 书签 / 历史
+          - 左侧竖排标签 / 多标签 / 分屏, 主页常用站, 书签 / 历史, 主题色换肤
+          - 网页翻译: 右键翻译此页/选中文字, Alt+T 整页翻译 (Bing 默认, Edge 备用)
           - 下载中心, 广告过滤 (订阅 + 元素隐藏), 用户脚本 (GM API)
           - 本地密码库 (DPAPI), 隐私窗口, 阅读模式, 离线保存, 页内查找, 网页翻译
           - Via 书签导入, 坚果云 WebDAV 同步
 
           ## 说明
           - 系统要求: Windows 10 / 11 64 位, 需系统 WebView2 运行时 (Win11 / 新版 Win10 一般自带; 缺失时程序会中文弹窗询问, 同意后才下载微软官方安装器)
-          - 数据在 exe 同目录 MedianBrowser.data 文件夹, 拷贝 exe 时记得一起拷
+          - 数据在系统目录 %LOCALAPPDATA%\MedianBrowser, exe 旁边不产生文件, 单个 exe 随时可带走 (数据靠坚果云 WebDAV 同步/本地备份)
           - exe 未做数字签名, 首次运行 SmartScreen 提示时点「更多信息 → 仍要运行」
           - 名字与图标对齐开源项目 bi-box/Median (GPL-3.0), 本程序为 Windows 本地实现, 不是官方版
           - 资产: $asset ($env:SIZE 字节), SHA256 ``$sha``
