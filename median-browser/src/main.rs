@@ -92,7 +92,7 @@ const WM_APP_SPLIT_OPEN: u32 = WM_USER + 5;
 const BOOTSTRAPPER_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 const ASYNC_TIMEOUT: Duration = Duration::from_secs(30);
 const EM_SETSEL: u32 = 0x00B1;
-const VERSION: &str = "1.3.1";
+const VERSION: &str = "1.3.2";
 
 #[derive(Clone, PartialEq)]
 enum TabKind {
@@ -6783,15 +6783,11 @@ extern "system" fn menu_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                 let _ = Gdi::SetTextColor(hdc, rgb(mc.0, mc.1, mc.2));
                 for (i, name) in MENU_ITEMS.iter().enumerate() {
                     let y = menu_item_y(i);
-                    if i == 7 {
-                        // self-drawn sunglasses + label + shortcut,
-                        // no emoji font (v1.3.1 bugs 2/12)
-                        with_supersample(hdc, &RECT { left: MENU_PAD + 8, top: y, right: MENU_PAD + 36, bottom: y + MENU_ITEM_H }, |mem| {
-                            v13::draw_sunglasses(mem, MENU_PAD + 22, y + MENU_ITEM_H / 2, mc);
-                        });
-                    }
+                    // No icon before the incognito item (v1.3.2
+                    // bug 3): text only, aligned with every other
+                    // item; the shortcut stays on the right.
                     let mut buf: Vec<u16> = name.encode_utf16().collect();
-                    let left = if i == 7 { MENU_PAD + 40 } else { MENU_PAD + 14 };
+                    let left = MENU_PAD + 14;
                     let mut trc = RECT { left, top: y, right: rc.right - MENU_PAD - 76, bottom: y + MENU_ITEM_H };
                     let _ = Gdi::DrawTextW(hdc, &mut buf, &mut trc,
                         Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);

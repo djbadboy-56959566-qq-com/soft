@@ -343,7 +343,11 @@ fn prompt_size(spec: &PromptSpec) -> (i32, i32) {
         (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
     };
     let w = text_w.max(btn_w).clamp(420, 600).min((screen_w - 32).max(320));
-    let h = (52 + spec.lines.len() as i32 * 23 + 66)
+    // Body lines start at y=66, 23px each, clip bottom is h-58:
+    // height must cover 66 + lines*23 + 58 plus padding, or even a
+    // one-line dialog overflows by 6px and shows a scrollbar
+    // (v1.3.2 bug 5). +78 leaves the body fully visible.
+    let h = (52 + spec.lines.len() as i32 * 23 + 78)
         .min((screen_h - 80).max(260));
     (w, h)
 }
@@ -3426,6 +3430,36 @@ fn dwm_caption_buttons(main: HWND, win: &RECT) -> Option<RECT> {
     }
 }
 
+/// Visible frame bounds from DWM (screen coords): the window rect
+/// includes the invisible resize border on each side, and painting
+/// the caption overlay over that border made the blue title bar
+/// stick out a section beyond the client area on the left (and the
+/// icon look cut). The overlay must align to these visible bounds,
+/// the same left/right edges as the sidebar and client below.
+fn dwm_extended_frame_bounds(main: HWND, win: &RECT) -> Option<RECT> {
+    let proc_ = dwm_procs().0;
+    if proc_ == 0 {
+        return None;
+    }
+    unsafe {
+        let func: unsafe extern "system" fn(HWND, u32, *mut core::ffi::c_void, u32)
+            -> HRESULT = std::mem::transmute(proc_);
+        let mut rc = RECT::default();
+        // DWMWA_EXTENDED_FRAME_BOUNDS = 9
+        let hr = func(main, 9, &mut rc as *mut RECT as *mut core::ffi::c_void,
+                      std::mem::size_of::<RECT>() as u32);
+        if hr.is_err() {
+            return None;
+        }
+        let plausible = rc.left >= win.left - 2 && rc.left <= win.left + 24
+            && rc.right <= win.right + 2 && rc.right >= win.right - 24
+            && rc.top >= win.top - 2 && rc.top <= win.top + 24
+            && rc.bottom <= win.bottom + 2 && rc.bottom >= win.bottom - 24
+            && rc.right - rc.left > 200 && rc.bottom - rc.top > 200;
+        if plausible { Some(rc) } else { None }
+    }
+}
+
 fn dwm_colorization() -> Option<(u32, u32, u32)> {
     let proc_ = dwm_procs().2;
     if proc_ == 0 {
@@ -3642,34 +3676,50 @@ pub fn sync_caption_overlay() {
             return;
         }
         let zoomed = IsZoomed(main).as_bool();
+        // Align to the VISIBLE frame, not the window rect: the
+        // window rect includes the invisible resize border, and
+        // painting over it made the title bar stick out a blue
+        // section beyond the client on both sides (v1.3.2 bugs
+        // 1/2). Extended frame bounds are the visible edges the
+        // sidebar/client align to; maximized they are the screen
+        // edges. Fallback insets by the frame metrics.
+        let visible = dwm_extended_frame_bounds(main, &win).unwrap_or_else(|| {
+            if zoomed {
+                win
+            } else {
+                let fx = GetSystemMetrics(SM_CXSIZEFRAME)
+                    + GetSystemMetrics(SM_CXPADDEDBORDER);
+                let fy = GetSystemMetrics(SM_CYSIZEFRAME)
+                    + GetSystemMetrics(SM_CXPADDEDBORDER);
+                RECT {
+                    left: win.left + fx, top: win.top + fy,
+                    right: win.right - fx, bottom: win.bottom - fy,
+                }
+            }
+        });
         let (caption_top, caption_bottom, buttons_left) =
             match dwm_caption_buttons(main, &win) {
-                Some(buttons) => (buttons.top, buttons.bottom, buttons.left),
+                Some(buttons) => (
+                    buttons.top.max(visible.top),
+                    buttons.bottom,
+                    buttons.left.min(visible.right),
+                ),
                 None if dwm_composition() => {
                     // DWM caption but bounds unavailable/implausible:
-                    // Windows 10/11 caption is 32px, buttons 3x46.
-                    let frame = if zoomed { 0 } else { 1 };
-                    (win.top + frame, win.top + frame + 32,
-                     win.right - frame - 138)
+                    // Windows 10/11 caption is 32px, buttons 3x46,
+                    // inside the visible frame.
+                    (visible.top, visible.top + 32, visible.right - 138)
                 }
                 None => {
                     // Classic caption: system metrics are exact.
-                    let (frame_x, frame_y) = if zoomed {
-                        (0, 0)
-                    } else {
-                        (GetSystemMetrics(SM_CXSIZEFRAME)
-                             + GetSystemMetrics(SM_CXPADDEDBORDER),
-                         GetSystemMetrics(SM_CYSIZEFRAME)
-                             + GetSystemMetrics(SM_CXPADDEDBORDER))
-                    };
-                    let top = win.top + frame_y;
+                    let top = visible.top;
                     (top, top + GetSystemMetrics(SM_CYCAPTION),
-                     win.right - frame_x - 3 * GetSystemMetrics(SM_CXSIZE) - 2)
+                     visible.right - 3 * GetSystemMetrics(SM_CXSIZE) - 2)
                 }
             };
         let pill_w = caption_pill_width(overlay);
         let Some((strip, pill)) = logic::caption_overlay_geometry(
-            (win.left, win.top, win.right, win.bottom),
+            (visible.left, visible.top, visible.right, visible.bottom),
             caption_top, caption_bottom, buttons_left, pill_w,
         ) else {
             hide(overlay);
