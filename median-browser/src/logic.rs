@@ -574,6 +574,116 @@ pub fn basic_auth_header(user: &str, pass: &str) -> String {
     format!("Basic {}", b64_encode(format!("{user}:{pass}").as_bytes()))
 }
 
+// ---------- cloud backup versions (WebDAV) ----------
+/// Cloud backup file name: MedianBrowser-YYYYMMDD-HHMMSS.zip
+/// (HHMM without seconds and an optional "-pre" suffix are also
+/// accepted when listing, so older/manual names still show).
+/// Returns (year, month, day, hour, minute) when the name matches.
+pub fn parse_cloud_backup_name(name: &str) -> Option<(i64, u32, u32, u32, u32)> {
+    let stem = name.strip_prefix("MedianBrowser-")?.strip_suffix(".zip")?;
+    let stem = stem.strip_suffix("-pre").unwrap_or(stem);
+    let (date, time) = stem.split_once('-')?;
+    if date.len() != 8 || !(time.len() == 4 || time.len() == 6) {
+        return None;
+    }
+    if !date.bytes().all(|b| b.is_ascii_digit()) || !time.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let y: i64 = date[0..4].parse().ok()?;
+    let m: u32 = date[4..6].parse().ok()?;
+    let d: u32 = date[6..8].parse().ok()?;
+    let hh: u32 = time[0..2].parse().ok()?;
+    let mm: u32 = time[2..4].parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 {
+        return None;
+    }
+    if time.len() == 6 && time[4..6].parse::<u32>().ok()? > 59 {
+        return None;
+    }
+    Some((y, m, d, hh, mm))
+}
+
+/// Display label for a cloud backup name: "2026-12-19 12:40".
+pub fn cloud_backup_label(name: &str) -> String {
+    match parse_cloud_backup_name(name) {
+        Some((y, m, d, hh, mm)) => format!("{y}-{m:02}-{d:02} {hh:02}:{mm:02}"),
+        None => name.to_string(),
+    }
+}
+
+/// Parse a WebDAV PROPFIND (Depth: 1) multistatus body into cloud
+/// backup versions: (file name, size bytes), newest first. Only
+/// MedianBrowser-日期时间.zip entries are kept; the directory itself
+/// and the sync file are ignored. Namespace prefixes vary by server
+/// (d:, D:, none), so tags are matched by local name.
+pub fn parse_propfind_backups(xml: &str) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = Vec::new();
+    for chunk in xml.split("response>").skip(1) {
+        // href: text between the first href tag pair in this response
+        let Some(href) = xml_tag_text(chunk, "href") else { continue };
+        let href = href.trim().trim_end_matches('/');
+        let base = href.rsplit('/').next().unwrap_or("");
+        let name = percent_decode(base);
+        if parse_cloud_backup_name(&name).is_none() {
+            continue;
+        }
+        let size = xml_tag_text(chunk, "getcontentlength")
+            .and_then(|t| t.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        if !out.iter().any(|(n, _)| *n == name) {
+            out.push((name, size));
+        }
+    }
+    // Names embed the datetime, so lexical sort is chronological;
+    // newest first. "-pre" sorts after the plain same-second name.
+    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out
+}
+
+/// Text of the first `<prefix:local>text</prefix:local>` in `xml`.
+fn xml_tag_text(xml: &str, local: &str) -> Option<String> {
+    let mut rest = xml;
+    loop {
+        let lt = rest.find('<')?;
+        let gt = rest[lt..].find('>')? + lt;
+        let tag = &rest[lt + 1..gt];
+        let tag_name = tag.trim_start_matches('/').split_whitespace().next().unwrap_or("");
+        let tag_local = tag_name.rsplit(':').next().unwrap_or("");
+        if tag_local == local && !tag.starts_with('/') && !tag.ends_with('/') {
+            let end = rest[gt + 1..].find('<')? + gt + 1;
+            return Some(xml_unescape(&rest[gt + 1..end]));
+        }
+        rest = &rest[gt + 1..];
+    }
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(v) = u8::from_str_radix(hex, 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
 pub fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -1321,5 +1431,44 @@ mod tests {
             webdav_url("https://dav.jianguoyun.com/dav/", "/median sync/", "median-sync.json"),
             "https://dav.jianguoyun.com/dav/median%20sync/median-sync.json");
         assert_eq!(basic_auth_header("u", "p"), "Basic dTpw");
+    }
+
+    #[test]
+    fn cloud_backup_names() {
+        assert_eq!(parse_cloud_backup_name("MedianBrowser-20261219-124005.zip"),
+            Some((2026, 12, 19, 12, 40)));
+        assert_eq!(parse_cloud_backup_name("MedianBrowser-20261219-1240.zip"),
+            Some((2026, 12, 19, 12, 40)));
+        assert_eq!(parse_cloud_backup_name("MedianBrowser-20261219-124005-pre.zip"),
+            Some((2026, 12, 19, 12, 40)));
+        assert_eq!(cloud_backup_label("MedianBrowser-20261219-124005.zip"), "2026-12-19 12:40");
+        for bad in ["median-sync.json", "MedianBrowser-backup-20261219-1240.zip",
+                    "MedianBrowser-20261319-1240.zip", "MedianBrowser-20261219-2460.zip",
+                    "MedianBrowser-20261219.zip", "other-20261219-1240.zip"] {
+            assert!(parse_cloud_backup_name(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn propfind_backup_list() {
+        // Jianguoyun-style multistatus: directory, sync file, backups
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:multistatus xmlns:d="DAV:">
+<d:response><d:href>/dav/MedianBrowser/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+<d:response><d:href>/dav/MedianBrowser/median-sync.json</d:href><d:propstat><d:prop><d:getcontentlength>4096</d:getcontentlength></d:prop></d:propstat></d:response>
+<d:response><d:href>/dav/MedianBrowser/MedianBrowser-20261218-220500.zip</d:href><d:propstat><d:prop><d:getcontentlength>163840</d:getcontentlength></d:prop></d:propstat></d:response>
+<d:response><d:href>/dav/MedianBrowser/MedianBrowser-20261219-124005.zip</d:href><d:propstat><d:prop><d:getcontentlength>186368</d:getcontentlength></d:prop></d:propstat></d:response>
+<d:response><d:href>/dav/MedianBrowser/MedianBrowser-20261219-112000.zip</d:href><d:propstat><d:prop><d:getcontentlength>180224</d:getcontentlength></d:prop></d:propstat></d:response>
+</d:multistatus>"#;
+        let got = parse_propfind_backups(xml);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0], ("MedianBrowser-20261219-124005.zip".to_string(), 186368));
+        assert_eq!(got[1].0, "MedianBrowser-20261219-112000.zip");
+        assert_eq!(got[2].0, "MedianBrowser-20261218-220500.zip");
+        // no-prefix variant + missing size
+        let xml2 = "<multistatus><response><href>/MedianBrowser-20261219-0900.zip</href></response></multistatus>";
+        assert_eq!(parse_propfind_backups(xml2),
+            vec![("MedianBrowser-20261219-0900.zip".to_string(), 0)]);
+        assert!(parse_propfind_backups("").is_empty());
     }
 }

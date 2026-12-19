@@ -278,7 +278,73 @@ fn webdav_status_text(store: &Store) -> String {
     format!("上次同步：{}", onetab_group_label(wd.last_sync, now_secs(), offset))
 }
 
-pub fn settings(store: &Store, data_path: &str, mem_text: &str, msg: &str, is_err: bool) -> String {
+/// Cloud backup versions as shown in settings: (file name, size bytes).
+pub struct CloudBackups<'a> {
+    pub expanded: bool,
+    pub loaded: bool,
+    pub busy: bool,
+    pub items: &'a [(String, u64)],
+}
+
+fn cloud_size_text(size: u64) -> String {
+    if size == 0 {
+        String::new()
+    } else if size < 1024 {
+        format!("{size} B")
+    } else if size < 1024 * 1024 {
+        format!("{:.0} KB", size as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", size as f64 / 1048576.0)
+    }
+}
+
+fn cloud_backup_section(store: &Store, cloud: &CloudBackups) -> String {
+    let wd = &store.webdav;
+    let configured = !wd.server.trim().is_empty() && !wd.user.trim().is_empty();
+    let head_note = if !configured {
+        "填好账号后可查看".to_string()
+    } else if cloud.busy {
+        "正在读取云端…".to_string()
+    } else if cloud.loaded {
+        match cloud.items.first() {
+            Some((name, _)) => format!("共 {} 个版本 · 最新 {}", cloud.items.len(),
+                crate::logic::cloud_backup_label(name)),
+            None => "共 0 个版本".to_string(),
+        }
+    } else {
+        "点展开查看云端版本".to_string()
+    };
+    let toggle = if cloud.expanded { "收缩 ▴" } else { "展开 ▾" };
+    let mut out = format!(
+        "<div class=\"row\" data-act=\"wd_backup_toggle\" style=\"cursor:pointer;margin-top:10px;border-top:1px solid #eef2f7\">\
+         <span><b>云备份恢复</b> <span class=\"mut\">{}</span></span><span>{toggle}</span></div>",
+        esc(&head_note));
+    if cloud.expanded {
+        if !configured {
+            out.push_str("<div class=\"mut\" style=\"padding:8px 0\">先填好上面的服务器、账号和应用密码，再展开查看云备份。</div>");
+        } else if cloud.busy {
+            out.push_str("<div class=\"mut\" style=\"padding:8px 0\">正在读取云备份列表…</div>");
+        } else if cloud.items.is_empty() {
+            out.push_str("<div class=\"mut\" style=\"padding:8px 0\">云端还没有备份，点上面「上传云备份」留一份。</div>");
+        } else {
+            for (name, size) in cloud.items {
+                let label = crate::logic::cloud_backup_label(name);
+                out.push_str(&format!(
+                    "<div class=\"row\"><span>{label}<br><span class=\"mut\">{} {}</span></span>\
+                     <span class=\"flex\"><button class=\"primary\" data-act=\"wd_backup_restore\" data-name=\"{}\" \
+                     data-confirm=\"恢复 {label} 这个版本？书签、历史、常用站、脚本、OneTab、设置合并恢复；当前数据会先自动上传一份云备份。\">恢复这个版本</button>\
+                     <button data-act=\"wd_backup_delete\" data-name=\"{}\" \
+                     data-confirm=\"删除云备份 {label}？删掉后不能恢复。\" style=\"color:#c0392b\">删除</button></span></div>",
+                    esc(name), cloud_size_text(*size), esc(name), esc(name)));
+            }
+            out.push_str("<div class=\"mut\" style=\"padding:8px 0\">恢复前先自动留一份当前云备份，合并恢复不删除现有数据。云备份只在坚果云里管理。</div>");
+        }
+    }
+    out
+}
+
+pub fn settings(store: &Store, data_path: &str, mem_text: &str, cloud: &CloudBackups,
+                msg: &str, is_err: bool) -> String {
     let wd = &store.webdav;
     let st = &store.settings;
     let minutes_options: String = [1u32, 5, 15, 30]
@@ -323,7 +389,8 @@ pub fn settings(store: &Store, data_path: &str, mem_text: &str, msg: &str, is_er
          <option value=\"yes\"{wd_auto_yes}>开</option><option value=\"no\"{wd_auto_no}>关</option></select>\
          <div class=\"mut\" style=\"margin-top:6px\">{wd_status}</div>\
          <div class=\"flex\" style=\"margin-top:12px\"><button data-act=\"wd_test\">测试连接</button>\
-         <button data-act=\"wd_upload\">上传同步</button><button data-act=\"wd_download\">下载合并</button></div></div>\
+         <button data-act=\"wd_upload\">上传同步</button><button data-act=\"wd_download\">下载合并</button>\
+         <button class=\"primary\" data-act=\"wd_backup_upload\">上传云备份</button></div>{cloud_section}</div>\
          <div class=\"card\"><b>导入书签</b><div class=\"mut\">选择其他浏览器导出的书签文件，合并导入（重复网址自动跳过，不会删现有书签）。</div>\
          <div class=\"flex\" style=\"margin-top:8px\"><button data-act=\"bookmark_import\">导入书签</button></div>\
          <label>或粘贴书签文件内容</label><textarea data-field=\"import_html\" rows=\"4\"></textarea>\
@@ -342,6 +409,7 @@ pub fn settings(store: &Store, data_path: &str, mem_text: &str, msg: &str, is_er
         if store.settings.restore_tabs { " selected" } else { "" },
         esc(data_path),
         esc(&wd.server), esc(&wd.dir), esc(&wd.user),
+        cloud_section = cloud_backup_section(store, cloud),
         wd_auto_yes = if wd.auto_sync { " selected" } else { "" },
         wd_auto_no = if wd.auto_sync { "" } else { " selected" },
         wd_status = esc(&webdav_status_text(store))), msg, is_err)

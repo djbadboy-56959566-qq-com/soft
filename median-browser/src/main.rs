@@ -163,6 +163,12 @@ struct State {
     sync_dirty_since: Option<Instant>,
     sync_busy: bool,
     sync_last_attempt: Option<Instant>,
+    /// Cloud backup versions (WebDAV): expand/collapse, loaded list
+    /// (name, size) newest first, and a busy guard for cloud ops.
+    cloud_expanded: bool,
+    cloud_loaded: bool,
+    cloud_busy: bool,
+    cloud_backups: Vec<(String, u64)>,
 }
 
 thread_local! {
@@ -1862,7 +1868,14 @@ fn panel_html(kind: &str) -> String {
         }
         "scripts" => pages::scripts(&s.store, &s.last_msg, s.last_msg_err),
         "passwords" => pages::passwords(&s.vault, s.vault_locked, &s.last_msg, s.last_msg_err),
-        "settings" => pages::settings(&s.store, &s.data_dir.to_string_lossy(), &mem_text, &s.last_msg, s.last_msg_err),
+        "settings" => pages::settings(&s.store, &s.data_dir.to_string_lossy(), &mem_text,
+            &pages::CloudBackups {
+                expanded: s.cloud_expanded,
+                loaded: s.cloud_loaded,
+                busy: s.cloud_busy,
+                items: &s.cloud_backups,
+            },
+            &s.last_msg, s.last_msg_err),
         "onetab" => pages::onetab(&s.store, tz_offset, &s.last_msg, s.last_msg_err),
         "about" => pages::about(
             VERSION,
@@ -2807,6 +2820,138 @@ fn startup_auto_sync() {
     }
 }
 
+// ---------- cloud backup versions (WebDAV) ----------
+
+/// Save WebDAV fields typed on the settings page (password only when
+/// typed). Shared by sync test/upload/download and cloud backups.
+fn save_wd_fields(v: &serde_json::Value) {
+    let pass_typed = js_str(v, "wd_pass");
+    let wd_auto = js_str(v, "wd_auto");
+    with_state_mut(|s| {
+        s.store.webdav.server = js_str(v, "wd_server").trim().to_string();
+        s.store.webdav.dir = js_str(v, "wd_dir").trim().to_string();
+        s.store.webdav.user = js_str(v, "wd_user").trim().to_string();
+        if !wd_auto.is_empty() {
+            s.store.webdav.auto_sync = wd_auto == "yes";
+        }
+    });
+    if !pass_typed.is_empty() {
+        set_webdav_password(&pass_typed);
+    }
+    save_store();
+}
+
+fn wd_configured() -> bool {
+    let (server, _dir, user, pass) = webdav_cfg();
+    !server.trim().is_empty() && !user.trim().is_empty() && !pass.is_empty()
+}
+
+/// Refresh the cloud backup list (PROPFIND Depth: 1 on the sync dir).
+fn start_cloud_list(tab_id: u64) {
+    let (server, dir, user, pass) = webdav_cfg();
+    if server.trim().is_empty() || user.trim().is_empty() || pass.is_empty() {
+        return;
+    }
+    let auth = logic::basic_auth_header(&user, &pass);
+    let dir_url = logic::webdav_url(&server, &dir, "");
+    with_state_mut(|s| s.cloud_busy = true);
+    spawn_net("wd_backup_list", tab_id, String::new(), move || {
+        let headers = vec![
+            ("Authorization".to_string(), auth),
+            ("Depth".to_string(), "1".to_string()),
+        ];
+        let r = net::http_request("PROPFIND", &dir_url, &headers, &[])?;
+        match r.status {
+            200 | 207 => {
+                let items = logic::parse_propfind_backups(&String::from_utf8_lossy(&r.body));
+                Ok(items.iter().map(|(n, s)| format!("{n}\t{s}")).collect::<Vec<_>>().join("\n"))
+            }
+            404 => Ok(String::new()), // directory not created yet: no backups
+            401 | 403 => Err("账号或应用密码不对".into()),
+            s => Err(format!("服务器返回 {s}")),
+        }
+    });
+}
+
+/// Upload the current original-format backup zip as a new cloud version.
+fn start_cloud_upload(tab_id: u64) {
+    let (server, dir, user, pass) = webdav_cfg();
+    let Some((zip, _b, _s)) = build_backup_zip() else { return };
+    let name = cloud_backup_name();
+    let auth = logic::basic_auth_header(&user, &pass);
+    let dir_url = logic::webdav_url(&server, &dir, "");
+    let file_url = logic::webdav_url(&server, &dir, &name);
+    with_state_mut(|s| s.cloud_busy = true);
+    set_msg("正在上传云备份…", false);
+    refresh_active_panel();
+    spawn_net("wd_backup_upload", tab_id, name, move || {
+        let _ = net::http_request("MKCOL", &dir_url, &[("Authorization".into(), auth.clone())], &[]);
+        let headers = vec![
+            ("Authorization".to_string(), auth),
+            ("Content-Type".to_string(), "application/zip".to_string()),
+        ];
+        let r = net::http_request("PUT", &file_url, &headers, &zip)?;
+        match r.status {
+            200 | 201 | 204 => Ok(String::new()),
+            401 | 403 => Err("账号或应用密码不对".into()),
+            s => Err(format!("上传失败，服务器返回 {s}")),
+        }
+    });
+}
+
+fn start_cloud_delete(tab_id: u64, name: String) {
+    let (server, dir, user, pass) = webdav_cfg();
+    let auth = logic::basic_auth_header(&user, &pass);
+    let file_url = logic::webdav_url(&server, &dir, &name);
+    with_state_mut(|s| s.cloud_busy = true);
+    set_msg("正在删除云备份…", false);
+    refresh_active_panel();
+    spawn_net("wd_backup_delete", tab_id, name, move || {
+        let r = net::http_request("DELETE", &file_url, &[("Authorization".into(), auth)], &[])?;
+        match r.status {
+            200 | 202 | 204 | 404 => Ok(String::new()),
+            401 | 403 => Err("账号或应用密码不对".into()),
+            s => Err(format!("删除失败，服务器返回 {s}")),
+        }
+    });
+}
+
+/// Restore a cloud version: first upload the current data as a new
+/// cloud backup (abort if that fails), then download the chosen
+/// version and merge-restore it locally.
+fn start_cloud_restore(tab_id: u64, name: String) {
+    let (server, dir, user, pass) = webdav_cfg();
+    let Some((zip, _b, _s)) = build_backup_zip() else { return };
+    let pre_name = cloud_backup_name().replace(".zip", "-pre.zip");
+    let auth = logic::basic_auth_header(&user, &pass);
+    let dir_url = logic::webdav_url(&server, &dir, "");
+    let pre_url = logic::webdav_url(&server, &dir, &pre_name);
+    let file_url = logic::webdav_url(&server, &dir, &name);
+    with_state_mut(|s| s.cloud_busy = true);
+    set_msg(&format!("正在恢复 {}：先留一份当前云备份…", logic::cloud_backup_label(&name)), false);
+    refresh_active_panel();
+    spawn_net("wd_backup_restore", tab_id, name, move || {
+        let _ = net::http_request("MKCOL", &dir_url, &[("Authorization".into(), auth.clone())], &[]);
+        let headers = vec![
+            ("Authorization".to_string(), auth.clone()),
+            ("Content-Type".to_string(), "application/zip".to_string()),
+        ];
+        let r = net::http_request("PUT", &pre_url, &headers, &zip)?;
+        match r.status {
+            200 | 201 | 204 => {}
+            401 | 403 => return Err("账号或应用密码不对".into()),
+            s => return Err(format!("恢复前备份上传失败（服务器返回 {s}），已停止恢复，当前数据未动")),
+        }
+        let r = net::http_request("GET", &file_url, &[("Authorization".into(), auth)], &[])?;
+        match r.status {
+            200 => Ok(logic::b64_encode(&r.body)),
+            404 => Err("这个云备份已不存在，刷新列表再选".into()),
+            401 | 403 => Err("账号或应用密码不对".into()),
+            s => Err(format!("下载云备份失败，服务器返回 {s}")),
+        }
+    });
+}
+
 fn sync_payload() -> String {
     with_state(|s| {
         serde_json::json!({
@@ -2955,6 +3100,62 @@ fn handle_net_done(done: NetDone) {
                 set_msg("上传同步完成（已先与云端合并再上传，不会覆盖其他设备数据）。", false);
             } else {
                 set_msg(&format!("上传同步失败：{}", done.msg), true);
+            }
+            refresh_active_panel();
+        }
+        "wd_backup_list" => {
+            with_state_mut(|s| s.cloud_busy = false);
+            if done.ok {
+                let items: Vec<(String, u64)> = done.body.lines()
+                    .filter_map(|line| {
+                        let (name, size) = line.split_once('\t')?;
+                        Some((name.to_string(), size.parse().unwrap_or(0)))
+                    })
+                    .collect();
+                with_state_mut(|s| {
+                    s.cloud_backups = items;
+                    s.cloud_loaded = true;
+                });
+            } else {
+                set_msg(&format!("读取云备份列表失败：{}", done.msg), true);
+            }
+            refresh_active_panel();
+        }
+        "wd_backup_upload" => {
+            with_state_mut(|s| s.cloud_busy = false);
+            if done.ok {
+                set_msg(&format!("云备份已上传：{}。", logic::cloud_backup_label(&done.extra)), false);
+                with_state_mut(|s| s.cloud_expanded = true);
+                start_cloud_list(done.tab_id);
+            } else {
+                set_msg(&format!("云备份上传失败：{}", done.msg), true);
+            }
+            refresh_active_panel();
+        }
+        "wd_backup_delete" => {
+            with_state_mut(|s| s.cloud_busy = false);
+            if done.ok {
+                set_msg(&format!("云备份 {} 已删除。", logic::cloud_backup_label(&done.extra)), false);
+                start_cloud_list(done.tab_id);
+            } else {
+                set_msg(&format!("云备份删除失败：{}", done.msg), true);
+            }
+            refresh_active_panel();
+        }
+        "wd_backup_restore" => {
+            with_state_mut(|s| s.cloud_busy = false);
+            if done.ok {
+                let label = logic::cloud_backup_label(&done.extra);
+                match logic::b64_decode(&done.body) {
+                    Some(zip) => match import_backup_bytes(&zip) {
+                        Ok(msg) => set_msg(&format!("已恢复 {label} 这个版本。{msg}"), false),
+                        Err(e) => set_msg(&format!("恢复 {label} 失败：{e}"), true),
+                    },
+                    None => set_msg("云备份下载内容损坏，恢复未执行。", true),
+                }
+                start_cloud_list(done.tab_id);
+            } else {
+                set_msg(&format!("云备份恢复失败：{}", done.msg), true);
             }
             refresh_active_panel();
         }
@@ -3635,20 +3836,7 @@ fn handle_action(tab_id: u64, source: String, text: String) {
         }
         "wd_test" | "wd_upload" | "wd_download" => {
             // save config first (password only if typed)
-            let pass_typed = js_str(&v, "wd_pass");
-            let wd_auto = js_str(&v, "wd_auto");
-            with_state_mut(|s| {
-                s.store.webdav.server = js_str(&v, "wd_server").trim().to_string();
-                s.store.webdav.dir = js_str(&v, "wd_dir").trim().to_string();
-                s.store.webdav.user = js_str(&v, "wd_user").trim().to_string();
-                if !wd_auto.is_empty() {
-                    s.store.webdav.auto_sync = wd_auto == "yes";
-                }
-            });
-            if !pass_typed.is_empty() {
-                set_webdav_password(&pass_typed);
-            }
-            save_store();
+            save_wd_fields(&v);
             let (server, dir, user, pass) = webdav_cfg();
             if server.is_empty() || user.is_empty() || pass.is_empty() {
                 set_msg("服务器、账号、应用密码都要填（密码填过一次后可留空）。", true);
@@ -3697,6 +3885,45 @@ fn handle_action(tab_id: u64, source: String, text: String) {
                 }
                 _ => {
                     start_wd_upload("wd_upload", tab_id);
+                }
+            }
+        }
+        "wd_backup_toggle" => {
+            save_wd_fields(&v);
+            let expanded = with_state_mut(|s| {
+                s.cloud_expanded = !s.cloud_expanded;
+                s.cloud_expanded
+            }).unwrap_or(false);
+            let busy = with_state(|s| s.cloud_busy).unwrap_or(false);
+            if expanded && wd_configured() && !busy {
+                start_cloud_list(tab_id);
+            }
+            refresh_active_panel();
+        }
+        "wd_backup_upload" | "wd_backup_restore" | "wd_backup_delete" => {
+            save_wd_fields(&v);
+            if !wd_configured() {
+                set_msg("先填好服务器、账号和应用密码，再用云备份。", true);
+                refresh_active_panel();
+                return;
+            }
+            if with_state(|s| s.cloud_busy).unwrap_or(false) {
+                set_msg("正在处理云备份，稍等一下。", false);
+                refresh_active_panel();
+                return;
+            }
+            match action.as_str() {
+                "wd_backup_upload" => start_cloud_upload(tab_id),
+                _ => {
+                    let name = js_str(&v, "name");
+                    if logic::parse_cloud_backup_name(&name).is_none() {
+                        set_msg("云备份文件名不对，已取消。", true);
+                        refresh_active_panel();
+                    } else if action == "wd_backup_restore" {
+                        start_cloud_restore(tab_id, name);
+                    } else {
+                        start_cloud_delete(tab_id, name);
+                    }
                 }
             }
         }
@@ -3961,12 +4188,22 @@ fn backup_file_name() -> String {
     format!("MedianBrowser-backup-{y}{m:02}{d:02}-{hh:02}{mm:02}.zip")
 }
 
-/// Export local backup zip: bookmarks/history/shortcuts/scripts/OneTab/
-/// settings/subscriptions; vault stays DPAPI-encrypted; WebDAV password
-/// is never exported.
-fn export_backup() {
+/// Cloud backup name: MedianBrowser-YYYYMMDD-HHMMSS.zip (seconds keep
+/// same-minute uploads from overwriting each other).
+fn cloud_backup_name() -> String {
+    let now = now_secs();
+    let (y, m, d, hh, mm) = logic::civil_from_unix(now, net::local_tz_offset_minutes());
+    let ss = (now % 60) as u32;
+    format!("MedianBrowser-{y}{m:02}{d:02}-{hh:02}{mm:02}{ss:02}.zip")
+}
+
+/// Build the original-format backup zip (same bytes for local export
+/// and cloud backup): bookmarks/history/shortcuts/scripts/OneTab/
+/// settings/subscriptions; vault stays DPAPI-encrypted; WebDAV
+/// password is never included. Returns (zip, bookmarks, scripts).
+fn build_backup_zip() -> Option<(Vec<u8>, usize, usize)> {
     let snapshot = with_state(|s| (s.store.clone(), s.data_dir.clone()));
-    let Some((store, data_dir)) = snapshot else { return };
+    let (store, data_dir) = snapshot?;
     let subs_meta: Vec<serde_json::Value> = store.subscriptions.iter().map(|s| {
         serde_json::json!({"name": s.name, "url": s.url, "enabled": s.enabled,
                            "updated": s.updated, "rule_count": s.rule_count})
@@ -4007,12 +4244,16 @@ fn export_backup() {
             entries.push((format!("subscriptions/{safe}.txt"), sub.rules_text.clone().into_bytes()));
         }
     }
-    let zip = logic::zip_store(&entries);
+    Some((logic::zip_store(&entries), store.bookmarks.len(), store.scripts.len()))
+}
+
+/// Export local backup zip to a user-chosen file (original format).
+fn export_backup() {
+    let Some((zip, bookmarks, scripts)) = build_backup_zip() else { return };
     let hwnd = with_state(|s| s.hwnd).unwrap_or_default();
     match net::save_file_dialog_named(hwnd, "导出数据到本地", "Median 备份|*.zip|所有文件|*.*", "zip", &backup_file_name()) {
         Some(path) => match std::fs::write(&path, zip) {
-            Ok(()) => set_msg(&format!("备份已导出到 {path}（书签 {} 个、脚本 {} 个；密码库加密导出，WebDAV 密码未导出）",
-                store.bookmarks.len(), store.scripts.len()), false),
+            Ok(()) => set_msg(&format!("备份已导出到 {path}（书签 {bookmarks} 个、脚本 {scripts} 个；密码库加密导出，WebDAV 密码未导出）"), false),
             Err(e) => set_msg(&format!("导出失败：{e}"), true),
         },
         None => set_msg("已取消导出。", false),
@@ -4036,28 +4277,24 @@ fn import_backup() {
             return;
         }
     };
-    let entries = match logic::zip_read(&data) {
-        Ok(e) => e,
-        Err(e) => {
-            set_msg(&e, true);
-            refresh_active_panel();
-            return;
-        }
-    };
+    match import_backup_bytes(&data) {
+        Ok(msg) => set_msg(&msg, false),
+        Err(e) => set_msg(&e, true),
+    }
+    refresh_active_panel();
+}
+
+/// Merge-restore an original-format backup zip (local import and
+/// cloud restore share this): nothing local is deleted.
+/// Returns the result message.
+fn import_backup_bytes(data: &[u8]) -> std::result::Result<String, String> {
+    let entries = logic::zip_read(data)?;
     let get = |name: &str| entries.iter().find(|(n, _)| n == name).map(|(_, b)| b.clone());
     let Some(backup_bytes) = get("backup.json") else {
-        set_msg("备份里没有 backup.json，不是本程序导出的备份。", true);
-        refresh_active_panel();
-        return;
+        return Err("备份里没有 backup.json，不是本程序导出的备份。".into());
     };
-    let v: serde_json::Value = match serde_json::from_slice(&backup_bytes) {
-        Ok(v) => v,
-        Err(e) => {
-            set_msg(&format!("备份数据解析失败：{e}"), true);
-            refresh_active_panel();
-            return;
-        }
-    };
+    let v: serde_json::Value = serde_json::from_slice(&backup_bytes)
+        .map_err(|e| format!("备份数据解析失败：{e}"))?;
     let (mut added_b, mut added_h, mut added_s, mut added_g) = (0usize, 0usize, 0usize, 0usize);
     let mut vault_note = String::new();
     let data_dir = with_state(|s| s.data_dir.clone()).unwrap_or_default();
@@ -4189,10 +4426,9 @@ fn import_backup() {
     load_subscription_rules();
     rebuild_rules();
     vault_load();
-    set_msg(&format!(
+    Ok(format!(
         "导入恢复完成：新增书签 {added_b} 个、历史 {added_h} 条、脚本 {added_s} 个、OneTab {added_g} 组{vault_note}。本地原有数据未删除。"
-    ), false);
-    refresh_active_panel();
+    ))
 }
 
 fn autofill(entry: &VaultEntry) {
@@ -4996,6 +5232,10 @@ fn main() {
                 sync_dirty_since: None,
                 sync_busy: false,
                 sync_last_attempt: None,
+                cloud_expanded: false,
+                cloud_loaded: false,
+                cloud_busy: false,
+                cloud_backups: Vec::new(),
             });
         }
     });
