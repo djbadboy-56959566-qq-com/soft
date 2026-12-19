@@ -40,11 +40,7 @@ use windows::Win32::Graphics::Gdi;
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Diagnostics::Debug::{SetUnhandledExceptionFilter, EXCEPTION_POINTERS};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
-use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED, TOOLTIP_FLAGS, TOOLTIPS_CLASSW,
-    TTDT_INITIAL, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETDELAYTIME,
-    TTM_SETMAXTIPWIDTH, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
-};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
 };
@@ -70,6 +66,7 @@ const ID_PANE_CLOSE_L: usize = 114;
 const ID_PANE_CLOSE_R: usize = 115;
 const ID_ONETAB: usize = 116;
 const TIMER_SUSPEND: usize = 1;
+const TIMER_TOOLTIP: usize = 2;
 const ID_TAB_BASE: usize = 1000;
 const ID_CLOSE_BASE: usize = 2000;
 const ID_MENU_BASE: usize = 400;
@@ -3977,27 +3974,90 @@ fn handle_cmd(cmd: &str) {
 
 
 // ---------- hover tooltips (toolbar + sidebar collapse) ----------
+// Self-drawn tip window + cursor polling. The standard TOOLTIPS_CLASSW
+// control silently failed to appear on the user's stripped Windows
+// (InitCommonControlsEx was never called, creation failure was only
+// logged), so the tip no longer depends on comctl32 at all: a 100ms
+// timer checks which tracked button the cursor rests on and shows a
+// small white bordered window below it after ~0.5s. InitCommonControlsEx
+// is still called (dynamically, no static comctl32 import) and logged,
+// for any other common-control class the shell may expect.
+struct TipState {
+    win: isize,
+    main: isize,
+    targets: Vec<(isize, String)>, // "@star" / "@collapse" = dynamic text
+    hover: isize,
+    since: Option<Instant>,
+    shown_for: isize,
+    text: String,
+}
 thread_local! {
-    static TOOLTIP_HWND: Cell<isize> = const { Cell::new(0) };
+    static TIP: RefCell<TipState> = const { RefCell::new(TipState {
+        win: 0, main: 0, targets: Vec::new(), hover: 0, since: None,
+        shown_for: 0, text: String::new(),
+    }) };
     static COLLAPSE_BTN_HWND: Cell<isize> = const { Cell::new(0) };
 }
 
-fn tooltip_add(tip: HWND, btn: HWND, text: &str) {
-    // leaked: tooltip text must outlive the tool registration
-    let text_w: &'static [u16] = Box::leak(wide(text).into_boxed_slice());
-    let mut ti = TTTOOLINFOW {
-        cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
-        uFlags: TOOLTIP_FLAGS(TTF_IDISHWND.0 | TTF_SUBCLASS.0),
-        hwnd: btn,
-        uId: btn.0 as usize,
-        rect: RECT::default(),
-        hinst: HINSTANCE::default(),
-        lpszText: PWSTR(text_w.as_ptr() as *mut u16),
-        lParam: LPARAM(0),
-        lpReserved: std::ptr::null_mut(),
-    };
+fn init_common_controls() {
     unsafe {
-        let _ = SendMessageW(tip, TTM_ADDTOOLW, Some(WPARAM(0)), Some(LPARAM(&mut ti as *mut _ as isize)));
+        let dll = wide("comctl32.dll");
+        let Ok(h) = LoadLibraryW(PCWSTR(dll.as_ptr())) else {
+            log("tooltip: comctl32 load failed (self-drawn tip still active)");
+            return;
+        };
+        let name = std::ffi::CString::new("InitCommonControlsEx").unwrap();
+        let Some(proc_) = GetProcAddress(h, PCSTR(name.as_ptr() as *const u8)) else {
+            log("tooltip: InitCommonControlsEx not found (self-drawn tip still active)");
+            return;
+        };
+        #[repr(C)]
+        struct InitCommonControlsEx { dw_size: u32, dw_icc: u32 }
+        let init: unsafe extern "system" fn(*const InitCommonControlsEx) -> i32 =
+            std::mem::transmute(proc_);
+        // ICC_WIN95_CLASSES (0xFF) covers the tooltip class among others
+        let icc = InitCommonControlsEx { dw_size: 8, dw_icc: 0x0000_00FF };
+        let ok = init(&icc);
+        log(&format!("tooltip: InitCommonControlsEx ok={ok}"));
+    }
+}
+
+extern "system" fn tip_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_MOUSEACTIVATE => LRESULT(3), // MA_NOACTIVATE: never steal focus/clicks
+            WM_PAINT => {
+                let mut ps = Gdi::PAINTSTRUCT::default();
+                let hdc = Gdi::BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let brush = Gdi::CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF));
+                let _ = Gdi::FillRect(hdc, &rc, brush);
+                let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(brush.0));
+                let pen = Gdi::CreatePen(Gdi::PS_SOLID, 1, rgb(0xC9, 0xD3, 0xE2));
+                let old_p = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(pen.0));
+                let old_b = Gdi::SelectObject(hdc, Gdi::GetStockObject(Gdi::NULL_BRUSH));
+                let _ = Gdi::Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
+                let _ = Gdi::SelectObject(hdc, old_p);
+                let _ = Gdi::SelectObject(hdc, old_b);
+                let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(pen.0));
+                let text = TIP.with(|t| t.try_borrow().map(|t| t.text.clone()).unwrap_or_default());
+                let mut buf: Vec<u16> = text.encode_utf16().collect();
+                let font = ui_font(12, false);
+                let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
+                let _ = Gdi::SetBkMode(hdc, Gdi::TRANSPARENT);
+                let _ = Gdi::SetTextColor(hdc, rgb(0x1C, 0x23, 0x30));
+                let mut trc = rc;
+                let _ = Gdi::DrawTextW(hdc, &mut buf, &mut trc,
+                    Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                let _ = Gdi::SelectObject(hdc, old_f);
+                let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
+                let _ = Gdi::EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
     }
 }
 
@@ -4008,76 +4068,162 @@ fn create_tooltips() {
             s.star, s.dl_btn, s.menu_btn, s.collapse_btn,
         ))
     else { return };
-    let tip = unsafe {
+    init_common_controls();
+    let class_name = wide("MedianTipWnd");
+    let hinstance = unsafe { GetModuleHandleW(None) }.map(|h| HINSTANCE(h.0)).unwrap_or_default();
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(tip_wnd_proc),
+        hInstance: hinstance,
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        hbrBackground: unsafe { Gdi::CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF)) },
+        ..Default::default()
+    };
+    let atom = unsafe { RegisterClassW(&wc) };
+    let win = unsafe {
         CreateWindowExW(
-            WS_EX_TOPMOST,
-            TOOLTIPS_CLASSW,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            PCWSTR(class_name.as_ptr()),
             PCWSTR::null(),
-            WS_POPUP | WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX),
-            0, 0, 0, 0,
+            WS_POPUP,
+            0, 0, 10, 10,
             Some(hwnd),
             None,
-            None,
+            Some(hinstance),
             None,
         )
     };
-    let Ok(tip) = tip else {
-        log("tooltip: creation failed (non-fatal)");
-        return;
+    let win = match win {
+        Ok(h) if !h.0.is_null() => h,
+        _ => {
+            log(&format!("tooltip: tip window creation failed atom={atom} err={}",
+                unsafe { GetLastError().0 }));
+            return;
+        }
     };
-    if tip.0.is_null() {
-        log("tooltip: null handle (non-fatal)");
-        return;
-    }
-    unsafe {
-        // show after ~0.5s hover, cap width so long text wraps
-        let _ = SendMessageW(tip, TTM_SETDELAYTIME, Some(WPARAM(TTDT_INITIAL as usize)), Some(LPARAM(500)));
-        let _ = SendMessageW(tip, TTM_SETMAXTIPWIDTH, Some(WPARAM(0)), Some(LPARAM(320)));
-    }
-    TOOLTIP_HWND.with(|c| c.set(tip.0 as isize));
+    let targets: Vec<(isize, String)> = [
+        (back, "后退"), (forward, "前进"), (reload, "刷新"), (home_btn, "主页"),
+        (split_btn, "分屏"), (onetab_btn, "收起标签到 OneTab"), (star, "@star"),
+        (dl_btn, "下载中心"), (menu_btn, "主菜单"), (collapse_btn, "@collapse"),
+    ].iter().map(|(h, t)| (h.0 as isize, t.to_string())).collect();
     COLLAPSE_BTN_HWND.with(|c| c.set(collapse_btn.0 as isize));
-    tooltip_add(tip, back, "后退");
-    tooltip_add(tip, forward, "前进");
-    tooltip_add(tip, reload, "刷新");
-    tooltip_add(tip, home_btn, "主页");
-    tooltip_add(tip, split_btn, "分屏");
-    tooltip_add(tip, onetab_btn, "收起标签到 OneTab");
-    tooltip_add(tip, star, "收藏");
-    tooltip_add(tip, dl_btn, "下载");
-    tooltip_add(tip, menu_btn, "主菜单");
-    let collapsed = SIDEBAR_COLLAPSED.with(|b| b.get());
-    tooltip_add(tip, collapse_btn, if collapsed { "展开侧边栏" } else { "折叠侧边栏" });
-    log("tooltip: created");
+    TIP.with(|t| {
+        if let Ok(mut t) = t.try_borrow_mut() {
+            t.win = win.0 as isize;
+            t.main = hwnd.0 as isize;
+            t.targets = targets;
+        }
+    });
+    unsafe { let _ = SetTimer(Some(hwnd), TIMER_TOOLTIP, 100, None); }
+    log("tooltip: self-drawn tip ready");
 }
 
-fn update_collapse_tooltip(collapsed: bool) {
-    let tip = TOOLTIP_HWND.with(|c| c.get());
-    let btn = COLLAPSE_BTN_HWND.with(|c| c.get());
-    if tip == 0 || btn == 0 {
+fn tip_hide() {
+    let win = TIP.with(|t| t.try_borrow().map(|t| t.win).unwrap_or(0));
+    TIP.with(|t| {
+        if let Ok(mut t) = t.try_borrow_mut() {
+            t.shown_for = 0;
+        }
+    });
+    if win != 0 {
+        unsafe { let _ = ShowWindow(HWND(win as *mut _), SW_HIDE); }
+    }
+}
+
+fn tip_text_for(raw: &str) -> String {
+    match raw {
+        "@star" => if BOOKMARKED.with(|b| b.get()) { "取消收藏".into() } else { "收藏此页".into() },
+        "@collapse" => if SIDEBAR_COLLAPSED.with(|b| b.get()) { "展开侧栏".into() } else { "折叠侧栏".into() },
+        other => other.to_string(),
+    }
+}
+
+fn tip_tick() {
+    // snapshot state without holding the borrow across Win32 calls
+    let (win, main, targets, hover, since, shown_for) = TIP.with(|t| {
+        t.try_borrow().map(|t| (t.win, t.main, t.targets.clone(), t.hover, t.since, t.shown_for))
+            .unwrap_or((0, 0, Vec::new(), 0, None, 0))
+    });
+    if win == 0 || main == 0 {
         return;
     }
-    let text_w: &'static [u16] = Box::leak(
-        wide(if collapsed { "展开侧边栏" } else { "折叠侧边栏" }).into_boxed_slice(),
-    );
-    let mut ti = TTTOOLINFOW {
-        cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
-        uFlags: TOOLTIP_FLAGS(TTF_IDISHWND.0 | TTF_SUBCLASS.0),
-        hwnd: HWND(btn as *mut _),
-        uId: btn as usize,
-        rect: RECT::default(),
-        hinst: HINSTANCE::default(),
-        lpszText: PWSTR(text_w.as_ptr() as *mut u16),
-        lParam: LPARAM(0),
-        lpReserved: std::ptr::null_mut(),
-    };
     unsafe {
-        let _ = SendMessageW(
-            HWND(tip as *mut _),
-            TTM_UPDATETIPTEXTW,
-            Some(WPARAM(0)),
-            Some(LPARAM(&mut ti as *mut _ as isize)),
-        );
+        // only while our window is foreground and the cursor is on a button
+        let fg = GetForegroundWindow();
+        let mut pt = POINT::default();
+        if fg.0 as isize != main || GetCursorPos(&mut pt).is_err() {
+            if shown_for != 0 { tip_hide(); }
+            TIP.with(|t| { if let Ok(mut t) = t.try_borrow_mut() { t.hover = 0; t.since = None; } });
+            return;
+        }
+        let mut hit: isize = 0;
+        let mut hit_rc = RECT::default();
+        let mut hit_raw = String::new();
+        for (btn, raw) in &targets {
+            let bh = HWND(*btn as *mut _);
+            if !IsWindowVisible(bh).as_bool() {
+                continue;
+            }
+            let mut rc = RECT::default();
+            if GetWindowRect(bh, &mut rc).is_ok()
+                && pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom
+            {
+                hit = *btn;
+                hit_rc = rc;
+                hit_raw = raw.clone();
+                break;
+            }
+        }
+        if hit == 0 {
+            if shown_for != 0 { tip_hide(); }
+            TIP.with(|t| { if let Ok(mut t) = t.try_borrow_mut() { t.hover = 0; t.since = None; } });
+            return;
+        }
+        if hit != hover {
+            if shown_for != 0 { tip_hide(); }
+            TIP.with(|t| { if let Ok(mut t) = t.try_borrow_mut() {
+                t.hover = hit; t.since = Some(Instant::now());
+            } });
+            return;
+        }
+        let rested = since.map(|s| s.elapsed() >= Duration::from_millis(500)).unwrap_or(false);
+        if !rested || shown_for == hit {
+            return;
+        }
+        // show below the button (above it if that would leave the screen)
+        let text = tip_text_for(&hit_raw);
+        let buf: Vec<u16> = text.encode_utf16().collect();
+        let hdc = Gdi::GetDC(Some(HWND(win as *mut _)));
+        let font = ui_font(12, false);
+        let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
+        let mut size = SIZE::default();
+        let _ = Gdi::GetTextExtentPoint32W(hdc, &buf, &mut size);
+        let _ = Gdi::SelectObject(hdc, old_f);
+        let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
+        let _ = Gdi::ReleaseDC(Some(HWND(win as *mut _)), hdc);
+        let w = size.cx + 20;
+        let h = 26;
+        let screen_w = GetSystemMetrics(SM_CXSCREEN);
+        let screen_h = GetSystemMetrics(SM_CYSCREEN);
+        let mut x = (hit_rc.left + hit_rc.right) / 2 - w / 2;
+        x = x.clamp(2, (screen_w - w - 2).max(2));
+        let mut y = hit_rc.bottom + 6;
+        if y + h > screen_h {
+            y = hit_rc.top - h - 6;
+        }
+        TIP.with(|t| { if let Ok(mut t) = t.try_borrow_mut() {
+            t.text = text;
+            t.shown_for = hit;
+        } });
+        let _ = SetWindowPos(HWND(win as *mut _), Some(HWND_TOPMOST), x, y, w, h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = Gdi::InvalidateRect(Some(HWND(win as *mut _)), None, true);
+        let _ = buf;
     }
+}
+
+fn update_collapse_tooltip(_collapsed: bool) {
+    // text is resolved dynamically in tip_text_for; just drop a stale tip
+    tip_hide();
 }
 
 // ---------- window proc ----------
@@ -4250,6 +4396,8 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             WM_TIMER => {
                 if wparam.0 == TIMER_SUSPEND {
                     check_suspend();
+                } else if wparam.0 == TIMER_TOOLTIP {
+                    tip_tick();
                 }
                 LRESULT(0)
             }

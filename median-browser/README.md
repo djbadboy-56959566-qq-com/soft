@@ -4,6 +4,10 @@
 WebView2 渲染，功能对齐安卓版 Median。这是非官方 Windows 版，名字与功能
 对齐开源项目 [bi-box/Median](https://github.com/bi-box/Median)（GPL-3.0）。
 
+**V1.0.0 为 OEM 基线版**：后续版本都在它基础上保留全部功能，
+只增加功能或修正不足，不回滚/删减已有功能。下一版本规划
+（未执行）：主题色换肤、网页翻译（Bing/Edge/Google 免费接口）。
+
 当前版本 V1.0.0，下载见
 [Releases](https://github.com/djbadboy-56959566-qq-com/soft/releases)
 里的 `dj.MedianBrowser-v1.0.0.exe`，只保留最新一版。
