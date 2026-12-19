@@ -879,13 +879,9 @@ pub fn onetab_remove_one<T: Clone>(
     Some(item)
 }
 
-/// (year, month, day, hour, minute) for unix seconds at a fixed offset
-/// (minutes east of UTC). Howard Hinnant's civil-from-days algorithm.
-pub fn civil_from_unix(secs: u64, offset_minutes: i32) -> (i64, u32, u32, u32, u32) {
-    let local = secs as i64 + offset_minutes as i64 * 60;
-    let days = local.div_euclid(86400);
-    let tod = local.rem_euclid(86400);
-    let (hour, minute) = ((tod / 3600) as u32, ((tod % 3600) / 60) as u32);
+/// (year, month, day) for days since 1970-01-01 (may be negative).
+/// Howard Hinnant's civil-from-days algorithm.
+pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
     let doe = z - era * 146097;
@@ -895,7 +891,17 @@ pub fn civil_from_unix(secs: u64, offset_minutes: i32) -> (i64, u32, u32, u32, u
     let mp = (5 * doy + 2) / 153;
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d, hour, minute)
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// (year, month, day, hour, minute) for unix seconds at a fixed offset
+/// (minutes east of UTC).
+pub fn civil_from_unix(secs: u64, offset_minutes: i32) -> (i64, u32, u32, u32, u32) {
+    let local = secs as i64 + offset_minutes as i64 * 60;
+    let days = local.div_euclid(86400);
+    let tod = local.rem_euclid(86400);
+    let (y, m, d) = civil_from_days(days);
+    (y, m, d, (tod / 3600) as u32, ((tod % 3600) / 60) as u32)
 }
 
 /// OneTab group heading: "今天 14:32" or "2026-12-18 09:05".
@@ -1429,6 +1435,113 @@ pub fn split_packed(translated: &str, count: usize) -> Option<Vec<String>> {
 }
 
 
+// ---------- v1.2.0: sidebar drag / bookmark groups / history / downloads ----------
+
+/// Drag-adjustable sidebar width clamp: 52 (icon strip) .. 420.
+pub fn sidebar_width_clamp(w: i32) -> i32 { w.clamp(52, 420) }
+/// At or below this width the sidebar shows icons only.
+pub fn sidebar_is_icon(w: i32) -> bool { w <= 64 }
+
+/// One-click smart bookmark grouping into the user's four categories.
+/// Rule-based on host + title keywords; unmatched goes to 学习 (the
+/// catch-all the user picked) only when nothing else fits — callers
+/// preview counts before applying, and only ungrouped bookmarks move.
+pub fn classify_bookmark(title: &str, url: &str) -> &'static str {
+    let host = host_of(url).to_lowercase();
+    let text = format!("{} {}", title.to_lowercase(), host);
+    let has = |keys: &[&str]| keys.iter().any(|k| text.contains(k));
+    if has(&["openai", "chatgpt", "claude", "gemini", "deepseek", "kimi", "qwen",
+             "tongyi", "doubao", "ernie", "huggingface", "midjourney", "stable-diffusion",
+             "ai.", ".ai", "人工智能", "大模型", "gpt", "llm", "copilot", "perplexity",
+             "muse.ai", "poe.com", "grok", "智谱", "文心", "通义", "豆包"]) {
+        return "AI";
+    }
+    if has(&["github", "gitlab", "gitee", "stackoverflow", "stackexchange", "npmjs",
+             "crates.io", "docs.rs", "developer", "dev.", "code", "coding", "program",
+             "rust", "python", "javascript", "typescript", "golang", "docker",
+             "kubernetes", "linux", "vps", "server", "ssh", "api", "sdk", "git",
+             "代码", "编程", "开发", "服务器", "部署", "源码", "脚本", "nezha",
+             "panel", "cloudflare", "dpdns", "pp.ua", "nyc.mn", "小鸡", "探针"]) {
+        return "代码";
+    }
+    if has(&["taobao", "tmall", "jd.com", "jingdong", "pinduoduo", "amazon", "ebay",
+             "aliexpress", "shop", "store", "buy", "mall", "1688", "suning", "vip.com",
+             "购物", "淘宝", "京东", "拼多多", "商城", "优惠", "券", "闲鱼", "xianyu"]) {
+        return "购物";
+    }
+    // 学习: courses, docs, wiki, video learning, news reading, default.
+    "学习"
+}
+
+/// History day-group label for a visit time (local). time=0 (old
+/// records without a timestamp) groups under 更早.
+pub fn history_day_label(time: u64, now: u64, tz_offset_minutes: i32) -> String {
+    if time == 0 {
+        return "更早（旧记录）".into();
+    }
+    let day = |t: u64| (t as i64 + tz_offset_minutes as i64 * 60).div_euclid(86400);
+    let (d, today) = (day(time), day(now));
+    if d == today {
+        let (_, mo, da) = civil_from_days(d);
+        format!("今天 · {mo}月{da}日")
+    } else if d == today - 1 {
+        let (_, mo, da) = civil_from_days(d);
+        format!("昨天 · {mo}月{da}日")
+    } else {
+        let (y, mo, da) = civil_from_days(d);
+        let (ty, _, _) = civil_from_days(today);
+        if y == ty { format!("{mo}月{da}日") } else { format!("{y}年{mo}月{da}日") }
+    }
+}
+
+/// "HH:MM" local time for a history entry; empty for time=0.
+pub fn history_time_label(time: u64, tz_offset_minutes: i32) -> String {
+    if time == 0 {
+        return String::new();
+    }
+    let local = time as i64 + tz_offset_minutes as i64 * 60;
+    let secs = local.rem_euclid(86400);
+    format!("{:02}:{:02}", secs / 3600, (secs % 3600) / 60)
+}
+
+/// History search match: title or URL contains the query,
+/// case-insensitive; empty query matches everything.
+pub fn history_matches(title: &str, url: &str, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    q.is_empty() || title.to_lowercase().contains(&q) || url.to_lowercase().contains(&q)
+}
+
+/// Plan multi-thread download segments: (start, end_inclusive) ranges.
+/// Small files stay single-segment. At most 8 connections.
+pub fn download_segments(total: i64, max_conn: usize) -> Vec<(i64, i64)> {
+    if total <= 0 {
+        return Vec::new();
+    }
+    let conn = if total < 2 * 1024 * 1024 {
+        1
+    } else {
+        max_conn.clamp(1, 8).min((total / (512 * 1024)).max(1) as usize)
+    };
+    let chunk = (total + conn as i64 - 1) / conn as i64;
+    let mut out = Vec::new();
+    let mut start = 0i64;
+    while start < total {
+        let end = (start + chunk - 1).min(total - 1);
+        out.push((start, end));
+        start = end + 1;
+    }
+    out
+}
+
+/// Parse "bytes start-end/total" from a Content-Range header value.
+pub fn parse_content_range(v: &str) -> Option<(i64, i64, i64)> {
+    let rest = v.trim().strip_prefix("bytes ")?.trim();
+    let (range, total) = rest.split_once('/')?;
+    let (a, b) = range.split_once('-')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?, total.trim().parse().ok()?))
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1764,5 +1877,98 @@ mod tests {
         assert!(split_packed("甲乙合并了", 2).is_none());
         assert_eq!(split_packed(" 只有一段 ", 1).unwrap(), vec!["只有一段".to_string()]);
         assert!(pack_segments(&[], 100).is_empty());
+    }
+
+    #[test]
+    fn civil_from_days_dates() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
+        // 2024-02-29 00:00 UTC = 1709164800 = day 19782.
+        assert_eq!(civil_from_days(19782), (2024, 2, 29));
+        // Consistent with civil_from_unix at UTC midnight.
+        assert_eq!(civil_from_unix(19782 * 86400, 0), (2024, 2, 29, 0, 0));
+    }
+
+    #[test]
+    fn classify_bookmark_four_groups() {
+        assert_eq!(classify_bookmark("ChatGPT", "https://chatgpt.com/"), "AI");
+        assert_eq!(classify_bookmark("通义千问", "https://tongyi.aliyun.com/"), "AI");
+        assert_eq!(classify_bookmark("soft 仓库", "https://github.com/djkyc/soft"), "代码");
+        assert_eq!(classify_bookmark("Rust 编程", "https://www.rust-lang.org/"), "代码");
+        assert_eq!(classify_bookmark("淘宝网", "https://www.taobao.com/"), "购物");
+        assert_eq!(classify_bookmark("京东", "https://www.jd.com/"), "购物");
+        assert_eq!(classify_bookmark("维基百科", "https://zh.wikipedia.org/"), "学习");
+        assert_eq!(classify_bookmark("示例站", "https://example.com/"), "学习");
+    }
+
+    #[test]
+    fn history_labels_and_matches() {
+        // now = 2024-02-29 12:00 UTC (1709208000), tz = UTC.
+        let now = 1709208000u64;
+        assert_eq!(history_day_label(now, now, 0), "今天 · 2月29日");
+        assert_eq!(history_day_label(now - 86400, now, 0), "昨天 · 2月28日");
+        assert_eq!(history_day_label(now - 10 * 86400, now, 0), "2月19日");
+        // 2023-01-01 00:00 UTC = 1672531200 (previous year shows the year).
+        assert_eq!(history_day_label(1672531200, now, 0), "2023年1月1日");
+        assert_eq!(history_day_label(0, now, 0), "更早（旧记录）");
+        // Timezone shifts the day boundary: 20:00 UTC is next day at +8.
+        assert_eq!(history_day_label(now + 8 * 3600, now + 8 * 3600, 480), "今天 · 3月1日");
+        assert_eq!(history_time_label(now, 0), "12:00");
+        assert_eq!(history_time_label(now, 480), "20:00");
+        assert_eq!(history_time_label(0, 480), "");
+        assert!(history_matches("GitHub 仓库", "https://github.com/", "github"));
+        assert!(history_matches("标题", "https://Example.COM/Path", "example.com/path"));
+        assert!(history_matches("标题", "https://example.com/", "  "));
+        assert!(!history_matches("标题", "https://example.com/", "淘宝"));
+    }
+
+    #[test]
+    fn download_segments_plan() {
+        assert!(download_segments(0, 8).is_empty());
+        assert!(download_segments(-5, 8).is_empty());
+        // Small files stay single-segment.
+        assert_eq!(download_segments(1000, 8), vec![(0, 999)]);
+        assert_eq!(download_segments(1024 * 1024, 8), vec![(0, 1024 * 1024 - 1)]);
+        // Large file: contiguous, gapless, covers [0, total), at most 8.
+        let total = 64 * 1024 * 1024i64;
+        let segs = download_segments(total, 8);
+        assert_eq!(segs.len(), 8);
+        assert_eq!(segs[0].0, 0);
+        assert_eq!(segs.last().unwrap().1, total - 1);
+        for w in segs.windows(2) {
+            assert_eq!(w[1].0, w[0].1 + 1);
+        }
+        // max_conn is clamped to 8, and small-ish files use fewer.
+        assert_eq!(download_segments(total, 100).len(), 8);
+        assert_eq!(download_segments(total, 1), vec![(0, total - 1)]);
+        assert_eq!(download_segments(3 * 1024 * 1024, 8).len(), 6);
+        // Odd total still covers exactly.
+        let segs = download_segments(10 * 1024 * 1024 + 7, 4);
+        assert_eq!(segs.last().unwrap().1, 10 * 1024 * 1024 + 6);
+        for w in segs.windows(2) {
+            assert_eq!(w[1].0, w[0].1 + 1);
+        }
+    }
+
+    #[test]
+    fn parse_content_range_header() {
+        assert_eq!(parse_content_range("bytes 0-1023/2048"), Some((0, 1023, 2048)));
+        assert_eq!(parse_content_range("bytes 1024-2047/2048"), Some((1024, 2047, 2048)));
+        assert!(parse_content_range("bytes */2048").is_none());
+        assert!(parse_content_range("").is_none());
+        assert!(parse_content_range("0-1023/2048").is_none());
+    }
+
+    #[test]
+    fn sidebar_width_clamp_bounds() {
+        assert_eq!(sidebar_width_clamp(10), 52);
+        assert_eq!(sidebar_width_clamp(52), 52);
+        assert_eq!(sidebar_width_clamp(170), 170);
+        assert_eq!(sidebar_width_clamp(420), 420);
+        assert_eq!(sidebar_width_clamp(9999), 420);
+        assert!(sidebar_is_icon(52));
+        assert!(sidebar_is_icon(64));
+        assert!(!sidebar_is_icon(65));
+        assert!(!sidebar_is_icon(170));
     }
 }

@@ -604,3 +604,253 @@ pub fn save_file_dialog(owner: HWND, title: &str, filter: &str, def_ext: &str) -
 pub fn save_file_dialog_named(owner: HWND, title: &str, filter: &str, def_ext: &str, def_name: &str) -> Option<String> {
     file_dialog(owner, true, title, filter, def_ext, def_name)
 }
+
+// ---------- Range probe / segment download (v1.2.0 multi-thread) ----------
+// Low-level WinHTTP request that stops after headers (probe) or streams
+// one byte range to a callback (segment). Used by the multi-thread
+// downloader; any failure here makes the caller fall back to the
+// native WebView2 download path, so errors are plain messages.
+
+pub struct RangeProbe {
+    pub status: u32,
+    /// Total size from Content-Range (206) or Content-Length, if known.
+    pub total: Option<i64>,
+    pub accept_ranges: bool,
+    pub content_range: String,
+    pub content_type: String,
+}
+
+struct RawReq {
+    wh: WinHttp,
+    session: HInternet,
+    conn: HInternet,
+    req: HInternet,
+    status: u32,
+}
+
+impl RawReq {
+    fn close(self) {
+        unsafe {
+            if !self.req.is_null() {
+                (self.wh.close)(self.req);
+            }
+            if !self.conn.is_null() {
+                (self.wh.close)(self.conn);
+            }
+            if !self.session.is_null() {
+                (self.wh.close)(self.session);
+            }
+        }
+    }
+    /// Query a response header by name (WINHTTP_QUERY_CUSTOM = 65535).
+    fn header(&self, name: &str) -> Option<String> {
+        let name_w = wide(name);
+        let mut buf = vec![0u16; 1024];
+        let mut len: u32 = (buf.len() * 2) as u32;
+        let ok = unsafe {
+            (self.wh.query)(
+                self.req,
+                65535,
+                PCWSTR(name_w.as_ptr()),
+                buf.as_mut_ptr() as *mut c_void,
+                &mut len,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let chars = (len as usize / 2).min(buf.len());
+        let text = String::from_utf16_lossy(&buf[..chars]);
+        let text = text.trim_end_matches('\0').trim().to_string();
+        if text.is_empty() { None } else { Some(text) }
+    }
+}
+
+fn parse_url(url: &str) -> Result<(bool, String, u16, String), String> {
+    let url = url.split('#').next().unwrap_or(url);
+    let (scheme, rest) = url.split_once("://").ok_or("网址格式不对")?;
+    let https = scheme.eq_ignore_ascii_case("https");
+    if !https && !scheme.eq_ignore_ascii_case("http") {
+        return Err("只支持 http/https".into());
+    }
+    // strip any userinfo; credentialed URLs fall back to native download
+    let rest = match rest.rsplit_once('@') {
+        Some((_, after)) if !after.contains('/') || after.find('/').unwrap_or(usize::MAX) > 0 => {
+            // only treat as userinfo when @ is before the first '/'
+            let at = rest.find('@').unwrap_or(usize::MAX);
+            let slash = rest.find('/').unwrap_or(usize::MAX);
+            if at < slash { after } else { rest }
+        }
+        _ => rest,
+    };
+    let (hostport, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if hostport.is_empty() || hostport.contains('[') {
+        return Err("网址主机无法解析".into());
+    }
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
+            (h.to_string(), p.parse::<u16>().unwrap_or(if https { 443 } else { 80 }))
+        }
+        _ => (hostport.to_string(), if https { 443 } else { 80 }),
+    };
+    Ok((https, host, port, path.to_string()))
+}
+
+/// Open a request and receive response headers. Redirects are followed
+/// by WinHTTP itself. timeout_ms bounds resolve/connect/send/receive.
+fn open_request(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    timeout_ms: i32,
+) -> Result<RawReq, String> {
+    let (https, host, port, path) = parse_url(url)?;
+    let wh = winhttp().ok_or("系统缺少 winhttp.dll，无法联网请求")?;
+    unsafe {
+        let agent = wide("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0");
+        let session = (wh.open)(PCWSTR(agent.as_ptr()), 1, PCWSTR::null(), PCWSTR::null(), 0);
+        if session.is_null() {
+            return Err("WinHttpOpen 失败".into());
+        }
+        if let Some(t) = wh.timeouts {
+            t(session, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+        }
+        let fail = |req: HInternet, conn: HInternet, msg: String| -> String {
+            if !req.is_null() {
+                (wh.close)(req);
+            }
+            if !conn.is_null() {
+                (wh.close)(conn);
+            }
+            (wh.close)(session);
+            msg
+        };
+        let host_w = wide(&host);
+        let conn = (wh.connect)(session, PCWSTR(host_w.as_ptr()), port, 0);
+        if conn.is_null() {
+            return Err(fail(std::ptr::null_mut(), std::ptr::null_mut(), format!("连接 {host} 失败")));
+        }
+        let method_w = wide(method);
+        let path_w = wide(&path);
+        let flags = if https { 0x0080_0000 } else { 0 };
+        let req = (wh.open_req)(
+            conn,
+            PCWSTR(method_w.as_ptr()),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            flags,
+        );
+        if req.is_null() {
+            return Err(fail(std::ptr::null_mut(), conn, "WinHttpOpenRequest 失败".into()));
+        }
+        let header_text: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+        let header_w = wide(&header_text);
+        let sent = (wh.send)(
+            req,
+            if header_text.is_empty() { PCWSTR::null() } else { PCWSTR(header_w.as_ptr()) },
+            header_text.encode_utf16().count() as u32,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+        );
+        if sent == 0 {
+            let code = windows::Win32::Foundation::GetLastError().0;
+            return Err(fail(req, conn, format!("发送请求失败，错误 {code}")));
+        }
+        if (wh.receive)(req, std::ptr::null_mut()) == 0 {
+            let code = windows::Win32::Foundation::GetLastError().0;
+            return Err(fail(req, conn, format!("等待响应失败，错误 {code}")));
+        }
+        let mut status: u32 = 0;
+        let mut len: u32 = 4;
+        (wh.query)(req, 19 | 0x2000_0000, PCWSTR::null(), &mut status as *mut u32 as *mut c_void, &mut len, std::ptr::null_mut());
+        Ok(RawReq { wh, session, conn, req, status })
+    }
+}
+
+/// Probe Range support with `Range: bytes=0-0`; the body is never read
+/// (closing right after headers aborts a 200 full-body response).
+/// Short timeout: this runs synchronously in the download-starting
+/// event to decide multi-thread vs native, so it must not hang the UI.
+pub fn http_probe_range(url: &str, headers: &[(String, String)]) -> Result<RangeProbe, String> {
+    let mut hdrs: Vec<(String, String)> = headers.to_vec();
+    hdrs.push(("Range".into(), "bytes=0-0".into()));
+    let raw = open_request("GET", url, &hdrs, 4000)?;
+    let content_range = raw.header("Content-Range").unwrap_or_default();
+    let content_type = raw.header("Content-Type").unwrap_or_default();
+    let accept_ranges = raw.status == 206 && !content_range.is_empty();
+    let total = crate::logic::parse_content_range(&content_range)
+        .map(|(_, _, t)| t)
+        .filter(|t| *t > 0)
+        .or_else(|| raw.header("Content-Length").and_then(|v| v.parse::<i64>().ok()).filter(|t| *t > 0 && raw.status == 200));
+    let status = raw.status;
+    raw.close();
+    Ok(RangeProbe { status, total, accept_ranges, content_range, content_type })
+}
+
+/// Stream one byte range [start, end] to `sink`. The sink returns
+/// Ok(false) to abort early (pause/cancel). Returns bytes delivered.
+/// Errors on non-206 status (server ignored Range / needs login),
+/// a Content-Range that does not start where asked, or a short body.
+pub fn http_range_download(
+    url: &str,
+    headers: &[(String, String)],
+    start: i64,
+    end: i64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<bool, String>,
+) -> Result<i64, String> {
+    let mut hdrs: Vec<(String, String)> = headers.to_vec();
+    hdrs.push(("Range".into(), format!("bytes={start}-{end}")));
+    let raw = open_request("GET", url, &hdrs, 15000)?;
+    if raw.status != 206 {
+        let status = raw.status;
+        raw.close();
+        return Err(format!("服务器不支持分段下载（返回 {status}）"));
+    }
+    if let Some(cr) = raw.header("Content-Range") {
+        if let Some((s, _, _)) = crate::logic::parse_content_range(&cr) {
+            if s != start {
+                raw.close();
+                return Err("服务器返回的分段位置不对".into());
+            }
+        }
+    }
+    let want = end - start + 1;
+    let mut got: i64 = 0;
+    let mut buf = vec![0u8; 65536];
+    let result = loop {
+        if got >= want {
+            break Ok(got);
+        }
+        let mut read: u32 = 0;
+        let ok = unsafe {
+            (raw.wh.read)(raw.req, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut read)
+        };
+        if ok == 0 {
+            let code = unsafe { windows::Win32::Foundation::GetLastError().0 };
+            break Err(format!("分段下载中断，错误 {code}（已收到 {got}/{want} 字节）"));
+        }
+        if read == 0 {
+            break if got >= want {
+                Ok(got)
+            } else {
+                Err(format!("分段下载不完整：应为 {want} 字节，实际 {got} 字节"))
+            };
+        }
+        let take = ((read as i64).min(want - got)) as usize;
+        match sink(&buf[..take]) {
+            Ok(true) => got += take as i64,
+            Ok(false) => break Ok(got), // aborted by caller (pause/cancel)
+            Err(e) => break Err(e),
+        }
+    };
+    raw.close();
+    result
+}

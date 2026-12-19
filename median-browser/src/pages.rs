@@ -2,7 +2,10 @@
 //! Buttons post JSON to the host via window.chrome.webview.postMessage;
 //! the host performs the action and re-renders the page with fresh data.
 use crate::data::{now_secs, Store, VaultEntry};
-use crate::logic::{hex_color, html_escape as esc, host_of, onetab_group_label, parse_hex_color, theme_palette};
+use crate::logic::{
+    hex_color, history_day_label, history_time_label, html_escape as esc, host_of,
+    onetab_group_label, parse_hex_color, theme_palette,
+};
 use std::cell::RefCell;
 
 thread_local! {
@@ -44,7 +47,10 @@ textarea{width:100%}h2{font-size:17px;margin:4px 0 12px}.wrap{max-width:860px;ma
 .site{background:#fff;border:1px solid #dde5ee;border-radius:22px;box-shadow:0 2px 10px rgba(30,50,90,.05);padding:14px 4px;text-align:center;cursor:pointer;position:relative;font-size:13px}\
 .site b{display:block;font-size:19px;color:#1c2330;font-weight:700;margin-bottom:4px}.site.add{color:#5b6a7a}.site.add b{color:#5b6a7a;font-weight:400}.site .del{position:absolute;top:3px;right:3px;width:26px;height:26px;padding:0;border:none;border-radius:50%;background:transparent;color:#98a6b5;font-size:17px;line-height:1;z-index:2}.site .del:hover{background:#fdecec;color:#c0392b}\
 .chips{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;font-size:12px}.chip{background:#fff;border:1px solid #dde5ee;border-radius:99px;padding:4px 12px}\
-label{font-size:13px;display:block;margin:8px 0 3px}.flex{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.dot{width:34px;height:34px;border-radius:50%;padding:0;border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.18)}.dot.sel{outline:3px solid var(--color-primary);outline-offset:2px}";
+label{font-size:13px;display:block;margin:8px 0 3px}.flex{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.dot{width:34px;height:34px;border-radius:50%;padding:0;border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.18)}.dot.sel{outline:3px solid var(--color-primary);outline-offset:2px}\
+mark{background:#ffe58a;padding:0 1px;border-radius:2px}details.bm-group{border-bottom:1px solid #eef2f7;padding:4px 0}details.bm-group:last-child{border-bottom:none}\
+details.bm-group>summary{cursor:pointer;padding:8px 2px;font-size:14px;list-style-position:outside}details.bm-group>summary:hover{color:var(--color-primary)}\
+.hist-day{font-weight:700;font-size:14px;margin:16px 0 2px;color:#3d4a59}.hist-group:first-child .hist-day{margin-top:2px}";
 
 const JS: &str = "\
 function post(a,o){o=o||{};o.action=a;window.chrome.webview.postMessage(JSON.stringify(o));}\
@@ -125,36 +131,155 @@ pub fn home(store: &Store, private: bool, msg: &str) -> String {
 }
 
 pub fn bookmarks(store: &Store, msg: &str) -> String {
-    let rows: String = if store.bookmarks.is_empty() {
+    // Group by folder in first-appearance order; empty folder = 未分组.
+    // First group expanded, the rest collapsed (details/summary).
+    let body: String = if store.bookmarks.is_empty() {
         "<div class=\"mut\">还没有书签。浏览网页时点工具栏 ☆ 收藏，或点上面「导入书签」。</div>".into()
     } else {
-        store.bookmarks.iter().map(|b| format!(
-            "<div class=\"row\"><span><a data-act=\"open_url\" data-url=\"{u}\">{t}</a><div class=\"mut\">{u}{}</div></span>\
-             <span class=\"flex\"><button data-act=\"open_url_new\" data-url=\"{u}\">新标签打开</button>\
-             <button data-act=\"bookmark_del\" data-url=\"{u}\" data-confirm=\"删除这个书签？\">删除</button></span></div>",
-            if b.folder.is_empty() { String::new() } else { format!(" · {}", esc(&b.folder)) },
-            u = esc(&b.url), t = esc(&b.title))).collect()
+        let mut groups: Vec<(String, Vec<&crate::data::Bookmark>)> = Vec::new();
+        for b in &store.bookmarks {
+            let name = if b.folder.trim().is_empty() {
+                "未分组".to_string()
+            } else {
+                b.folder.clone()
+            };
+            match groups.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, items)) => items.push(b),
+                None => groups.push((name, vec![b])),
+            }
+        }
+        groups
+            .iter()
+            .enumerate()
+            .map(|(gi, (name, items))| {
+                let rows: String = items
+                    .iter()
+                    .map(|b| {
+                        format!(
+                            "<div class=\"row\"><span><a data-act=\"open_url\" data-url=\"{u}\">{t}</a>\
+                             <div class=\"mut\">{u}</div></span>\
+                             <span class=\"flex\"><button data-act=\"open_url_new\" data-url=\"{u}\">新标签打开</button>\
+                             <button data-act=\"bookmark_del\" data-url=\"{u}\" data-confirm=\"删除这个书签？\">删除</button></span></div>",
+                            u = esc(&b.url),
+                            t = esc(&b.title)
+                        )
+                    })
+                    .collect();
+                format!(
+                    "<details class=\"bm-group\"{}><summary><b>{}</b> <span class=\"mut\">{} 个</span></summary>{rows}</details>",
+                    if gi == 0 { " open" } else { "" },
+                    esc(name),
+                    items.len()
+                )
+            })
+            .collect()
+    };
+    let undo = if store.bookmark_group_undo.is_empty() {
+        String::new()
+    } else {
+        "<button data-act=\"bookmark-group-undo\">撤销分组</button>".into()
     };
     shell("书签", &format!(
         "<h2>书签（{}）</h2><div class=\"flex\" style=\"margin-bottom:10px\">\
          <button data-act=\"bookmark_import\">导入书签</button>\
          <select data-field=\"bookmark_export_format\"><option value=\"html\">HTML</option><option value=\"json\">JSON</option></select>\
-         <button data-act=\"bookmark_export\">导出书签</button></div>\
-         <div class=\"card\">{rows}</div>", store.bookmarks.len()), msg, false)
+         <button data-act=\"bookmark_export\">导出书签</button>\
+         <button class=\"primary\" data-act=\"bookmark-smart-group\">一键智能分组</button>{undo}</div>\
+         <div class=\"flex\" style=\"margin-bottom:10px\">\
+         <input name=\"group_name\" data-field=\"group_name\" placeholder=\"自定义分组名，如：工作\" style=\"width:200px\">\
+         <button data-act=\"bookmark-custom-group\">自定义分组</button>\
+         <span class=\"mut\">智能分组按 AI / 代码 / 购物 / 学习自动归类，点组名可展开/收缩。</span></div>\
+         <div class=\"card\">{body}</div>", store.bookmarks.len()), msg, false)
 }
 
+/// Live history filter/sort script: typing filters title+URL
+/// (case-insensitive), highlights hits with <mark> (HTML-escaped first),
+/// shows 找到 N 条, clearing the box restores everything. The sort
+/// select flips day-group and row order in place.
+const HISTORY_JS: &str = r#"<script>(function(){
+var q=document.getElementById('hist-q');if(!q)return;
+var list=document.getElementById('hist-list'),cnt=document.getElementById('hist-count');
+var rows=[].slice.call(list.querySelectorAll('.hist-row'));
+rows.forEach(function(r){r.querySelectorAll('.hist-title,.hist-url').forEach(function(el){el.dataset.orig=el.textContent;});});
+function escH(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function hi(text,query){if(!query)return escH(text);var low=text.toLowerCase(),out='',i=0,j;
+while((j=low.indexOf(query,i))>=0){out+=escH(text.slice(i,j))+'<mark>'+escH(text.slice(j,j+query.length))+'</mark>';i=j+query.length;}
+return out+escH(text.slice(i));}
+q.addEventListener('input',function(){
+var query=q.value.trim().toLowerCase(),n=0;
+rows.forEach(function(r){
+var t=r.querySelector('.hist-title'),u=r.querySelector('.hist-url');
+var hit=!query||t.dataset.orig.toLowerCase().indexOf(query)>=0||u.dataset.orig.toLowerCase().indexOf(query)>=0;
+r.style.display=hit?'':'none';
+t.innerHTML=hi(t.dataset.orig,query);u.innerHTML=hi(u.dataset.orig,query);
+if(hit)n++;});
+list.querySelectorAll('.hist-group').forEach(function(g){
+var any=[].some.call(g.querySelectorAll('.hist-row'),function(r){return r.style.display!=='none';});
+g.style.display=any?'':'none';});
+cnt.textContent=query?('找到 '+n+' 条'):'';});
+var sort=document.getElementById('hist-sort'),dir='desc';
+sort.addEventListener('change',function(){
+if(sort.value===dir)return;dir=sort.value;
+[].slice.call(list.querySelectorAll('.hist-group')).reverse().forEach(function(g){
+[].slice.call(g.querySelectorAll('.hist-row')).reverse().forEach(function(r){g.appendChild(r);});
+list.appendChild(g);});});
+})();</script>"#;
+
 pub fn history(store: &Store, msg: &str) -> String {
-    let rows: String = if store.history.is_empty() {
+    let tz = crate::net::local_tz_offset_minutes();
+    let now = now_secs();
+    // Newest first (old time=0 records sink to 更早）, at most 300 shown.
+    let mut items: Vec<&crate::data::HistoryItem> = store.history.iter().collect();
+    items.sort_by(|a, b| b.time.cmp(&a.time));
+    items.truncate(300);
+    let body: String = if items.is_empty() {
         "<div class=\"mut\">暂无历史记录。</div>".into()
     } else {
-        store.history.iter().rev().take(300).map(|h| format!(
-            "<div class=\"row\"><span><a data-act=\"open_url\" data-url=\"{u}\">{t}</a><div class=\"mut\">{u}</div></span>\
-             <button data-act=\"history_del\" data-url=\"{u}\">删除</button></div>",
-            u = esc(&h.url), t = esc(if h.title.is_empty() { &h.url } else { &h.title }))).collect()
+        let mut out = String::new();
+        let mut cur_label = String::new();
+        for h in items {
+            let label = history_day_label(h.time, now, tz);
+            if label != cur_label {
+                if !cur_label.is_empty() {
+                    out.push_str("</div>");
+                }
+                out.push_str(&format!(
+                    "<div class=\"hist-group\"><div class=\"hist-day\">{}</div>",
+                    esc(&label)
+                ));
+                cur_label = label;
+            }
+            let time = history_time_label(h.time, tz);
+            let meta = match (time.is_empty(), h.count > 1) {
+                (false, true) => format!("{time} · {} 次", h.count),
+                (false, false) => time,
+                (true, true) => format!("{} 次", h.count),
+                (true, false) => String::new(),
+            };
+            out.push_str(&format!(
+                "<div class=\"row hist-row\"><span style=\"flex:1;min-width:200px\">\
+                 <a class=\"hist-title\" data-act=\"open_url\" data-url=\"{u}\">{t}</a> \
+                 <span class=\"mut\">{meta}</span><div class=\"mut hist-url\">{u}</div></span>\
+                 <button data-act=\"history_del\" data-url=\"{u}\">删除</button></div>",
+                u = esc(&h.url),
+                t = esc(if h.title.is_empty() { &h.url } else { &h.title }),
+                meta = esc(&meta)
+            ));
+        }
+        if !cur_label.is_empty() {
+            out.push_str("</div>");
+        }
+        out
     };
     shell("历史", &format!(
-        "<h2>历史记录</h2><div class=\"flex\"><button data-act=\"history_clear\" data-confirm=\"清空全部历史记录？\">清空历史</button></div>\
-         <div class=\"card\">{rows}</div>"), msg, false)
+        "<h2>历史记录</h2><div class=\"flex\" style=\"margin-bottom:10px\">\
+         <button data-act=\"history_clear\" data-confirm=\"清空全部历史记录？\">清空历史</button>\
+         <select id=\"hist-sort\" title=\"按时间排序\">\
+         <option value=\"desc\" selected>按时间：新到旧</option>\
+         <option value=\"asc\">按时间：旧到新</option></select>\
+         <input id=\"hist-q\" placeholder=\"搜索历史…\" style=\"flex:1;min-width:180px\">\
+         <span id=\"hist-count\" class=\"mut\"></span></div>\
+         <div class=\"card\" id=\"hist-list\">{body}</div>{HISTORY_JS}"), msg, false)
 }
 
 pub fn downloads(store: &Store, msg: &str) -> String {
@@ -165,10 +290,16 @@ pub fn downloads(store: &Store, msg: &str) -> String {
         store.downloads.iter().rev().map(|d| {
             let pct = if d.total > 0 { (d.received * 100 / d.total).clamp(0, 100) } else { 0 };
             let name = d.path.rsplit(['\\', '/']).next().unwrap_or(&d.path);
+            let speed = if d.speed > 0 {
+                format!(" · {}/s", fmt_bytes(d.speed))
+            } else {
+                String::new()
+            };
+            let multi = if d.multithread { " · 多线程加速" } else { "" };
             format!(
                 "<div class=\"row\"><span style=\"flex:1;min-width:200px\"><b>{}</b> <span class=\"mut\">{}</span>\
                  <div class=\"bar\"><i style=\"width:{pct}%\"></i></div>\
-                 <div class=\"mut\">{} / {} · {}</div><div class=\"mut\">{}</div></span>\
+                 <div class=\"mut\">{} / {} · {pct}%{speed}{multi}</div><div class=\"mut\">{}</div></span>\
                  <span class=\"flex\">\
                  <button data-act=\"dl_pause\" data-id=\"{id}\">暂停</button>\
                  <button data-act=\"dl_resume\" data-id=\"{id}\">继续</button>\
@@ -178,7 +309,7 @@ pub fn downloads(store: &Store, msg: &str) -> String {
                  <button data-act=\"dl_remove\" data-id=\"{id}\">移除记录</button></span></div>",
                 esc(name), esc(&d.state),
                 fmt_bytes(d.received), if d.total > 0 { fmt_bytes(d.total) } else { "未知大小".into() },
-                pct, esc(&d.path), id = d.id)
+                esc(&d.path), id = d.id)
         }).collect()
     };
     let refresh = if any_active {
@@ -405,10 +536,37 @@ fn perf_card(store: &Store, mem_text: &str) -> String {
         esc(mem_text))
 }
 
+/// WebDAV card starts collapsed; clicking its title row toggles the
+/// body (fields/buttons/cloud-backup) without posting to the host.
+/// Hidden fields are still collected by the global [data-field] JS.
+const WEBDAV_TOGGLE_JS: &str = r#"<script>(function(){
+var head=document.getElementById('wd-head'),body=document.getElementById('wd-body'),
+arrow=document.getElementById('wd-arrow');
+if(!head||!body)return;
+head.addEventListener('click',function(){
+var open=body.style.display!=='none';
+body.style.display=open?'none':'';
+arrow.textContent=open?'展开 ▾':'收缩 ▴';});
+})();</script>"#;
+
 pub fn settings(store: &Store, data_path: &str, mem_text: &str, cloud: &CloudBackups,
                 msg: &str, is_err: bool) -> String {
     let wd = &store.webdav;
     let st = &store.settings;
+    let wd_summary = {
+        let auto = if wd.auto_sync { "自动同步开" } else { "自动同步关" };
+        let tail = if wd.server.trim().is_empty() || wd.user.trim().is_empty() {
+            "未填账号".to_string()
+        } else if wd.last_sync > 0 {
+            format!(
+                "上次同步 {}",
+                onetab_group_label(wd.last_sync, now_secs(), crate::net::local_tz_offset_minutes())
+            )
+        } else {
+            "尚未同步".to_string()
+        };
+        format!("{auto} · {tail}")
+    };
     let minutes_options: String = [1u32, 5, 15, 30]
         .iter()
         .map(|m| {
@@ -437,12 +595,21 @@ pub fn settings(store: &Store, data_path: &str, mem_text: &str, cloud: &CloudBac
     shell("设置同步", &format!(
         "<h2>设置</h2><div class=\"card\">\
          <label>默认搜索引擎</label><select data-field=\"engine\">{}</select>\
-         <label>下载保存文件夹（留空用系统下载文件夹）</label><input data-field=\"download_dir\" value=\"{}\" style=\"width:100%\">\
+         <label>下载保存文件夹</label><input name=\"download_dir\" data-field=\"download_dir\" value=\"{}\" placeholder=\"D:\\Downloads\" style=\"width:100%\">\
+         <div class=\"mut\">留空时默认 D:\\Downloads，无 D 盘回退系统下载目录。</div>\
+         <label>每次下载询问保存位置</label><select name=\"download_ask\" data-field=\"download_ask\">\
+         <option value=\"1\"{dl_ask_on}>开</option><option value=\"0\"{dl_ask_off}>关</option></select>\
+         <label>多线程加速下载（大文件分段并行，服务器不支持时自动单线程）</label><select name=\"download_multithread\" data-field=\"download_multithread\">\
+         <option value=\"1\"{dl_mt_on}>开</option><option value=\"0\"{dl_mt_off}>关</option></select>\
          <label>启动时打开（home=主页，或填网址）</label><input data-field=\"homepage\" value=\"{}\" style=\"width:100%\">\
          <label>恢复上次标签</label><select data-field=\"restore_tabs\"><option value=\"no\"{}>否</option><option value=\"yes\"{}>是</option></select>\
          <div style=\"margin-top:12px\"><button class=\"primary\" data-act=\"settings_save\">保存设置</button></div>\
          <div class=\"mut\" style=\"margin-top:8px\">数据文件夹（系统目录，exe 旁边不产生文件）：{}</div></div>{theme_card}{translate_card}{memory_card}{perf_card}\
-         <div class=\"card\"><b>坚果云 WebDAV 同步</b><div class=\"mut\">同步书签、用户脚本、常用网站和设置。账号密码只存本机（密码 DPAPI 加密）。坚果云请用应用密码（坚果云网页版→账户信息→安全选项→第三方应用管理）。上传前会先下载合并，不会覆盖丢数据。</div>\
+         <div class=\"card\"><div class=\"row\" id=\"wd-head\" style=\"cursor:pointer;border:none\" title=\"点击展开/收缩\">\
+         <span><b>坚果云 WebDAV 同步</b> <span class=\"mut\">{wd_summary}</span></span>\
+         <span id=\"wd-arrow\">展开 ▾</span></div>\
+         <div id=\"wd-body\" style=\"display:none\">\
+         <div class=\"mut\">同步书签、用户脚本、常用网站和设置。账号密码只存本机（密码 DPAPI 加密）。坚果云请用应用密码（坚果云网页版→账户信息→安全选项→第三方应用管理）。上传前会先下载合并，不会覆盖丢数据。</div>\
          <label>服务器</label><input data-field=\"wd_server\" value=\"{}\" style=\"width:100%\">\
          <label>目录</label><input data-field=\"wd_dir\" value=\"{}\" style=\"width:100%\">\
          <label>账号</label><input data-field=\"wd_user\" value=\"{}\" style=\"width:100%\">\
@@ -452,7 +619,7 @@ pub fn settings(store: &Store, data_path: &str, mem_text: &str, cloud: &CloudBac
          <div class=\"mut\" style=\"margin-top:6px\">{wd_status}</div>\
          <div class=\"flex\" style=\"margin-top:12px\"><button data-act=\"wd_test\">测试连接</button>\
          <button data-act=\"wd_upload\">上传同步</button><button data-act=\"wd_download\">下载合并</button>\
-         <button class=\"primary\" data-act=\"wd_backup_upload\">上传云备份</button></div>{cloud_section}</div>\
+         <button class=\"primary\" data-act=\"wd_backup_upload\">上传云备份</button></div>{cloud_section}</div></div>{wd_toggle_js}\
          <div class=\"card\"><b>导入书签</b><div class=\"mut\">选择其他浏览器导出的书签文件，合并导入（重复网址自动跳过，不会删现有书签）。</div>\
          <div class=\"flex\" style=\"margin-top:8px\"><button data-act=\"bookmark_import\">导入书签</button></div>\
          <label>或粘贴书签文件内容</label><textarea data-field=\"import_html\" rows=\"4\"></textarea>\
@@ -475,6 +642,12 @@ pub fn settings(store: &Store, data_path: &str, mem_text: &str, cloud: &CloudBac
         wd_auto_yes = if wd.auto_sync { " selected" } else { "" },
         wd_auto_no = if wd.auto_sync { "" } else { " selected" },
         wd_status = esc(&webdav_status_text(store)),
+        wd_summary = esc(&wd_summary),
+        wd_toggle_js = WEBDAV_TOGGLE_JS,
+        dl_ask_on = if st.download_ask { " selected" } else { "" },
+        dl_ask_off = if st.download_ask { "" } else { " selected" },
+        dl_mt_on = if st.download_multithread { " selected" } else { "" },
+        dl_mt_off = if st.download_multithread { "" } else { " selected" },
         theme_card = theme_card(store),
         translate_card = translate_card(store),
         perf_card = perf_card(store, mem_text)), msg, is_err)

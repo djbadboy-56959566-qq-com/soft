@@ -19,7 +19,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -78,7 +79,7 @@ const WM_APP_SPLIT_OPEN: u32 = WM_USER + 5;
 const BOOTSTRAPPER_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 const ASYNC_TIMEOUT: Duration = Duration::from_secs(30);
 const EM_SETSEL: u32 = 0x00B1;
-const VERSION: &str = "1.1.0";
+const VERSION: &str = "1.2.0";
 
 #[derive(Clone, PartialEq)]
 enum TabKind {
@@ -489,6 +490,12 @@ thread_local! {
     static EDIT_FOCUS: Cell<bool> = const { Cell::new(false) };
     static EDIT_RECT: Cell<(i32, i32, i32, i32)> = const { Cell::new((0, 0, 0, 0)) };
     static SIDEBAR_COLLAPSED: Cell<bool> = const { Cell::new(false) };
+    /// Drag-adjustable sidebar width (v1.2.0); persisted in settings.
+    static SIDEBAR_WIDTH: Cell<i32> = const { Cell::new(170) };
+    static SIDEBAR_DRAG: Cell<bool> = const { Cell::new(false) };
+    /// True while restoring the saved session: suppress session saves
+    /// so a crash mid-restore cannot overwrite the full saved list.
+    static SESSION_RESTORING: Cell<bool> = const { Cell::new(false) };
     static SPLIT_ON: Cell<bool> = const { Cell::new(false) };
     // indices (into tabs vec) currently suspended, for sidebar fading
     static SUSPENDED_TABS: RefCell<std::collections::HashSet<usize>> =
@@ -777,7 +784,7 @@ fn draw_icon(hdc: Gdi::HDC, id: usize, cx: i32, cy: i32, c: (u32, u32, u32)) {
             let _ = c;
         }
         ID_COLLAPSE => {
-            let collapsed = SIDEBAR_COLLAPSED.with(|b| b.get());
+            let collapsed = sidebar_icon_mode();
             let d = if collapsed { 1 } else { -1 };
             polyline(hdc, &[(cx - 2 * d, cy - 6), (cx + 4 * d, cy), (cx - 2 * d, cy + 6)], c, 2);
             polyline(hdc, &[(cx - 7 * d, cy - 6), (cx - 1 * d, cy), (cx - 7 * d, cy + 6)], c, 2);
@@ -826,7 +833,7 @@ fn draw_item(dis: &DRAWITEMSTRUCT) {
     with_supersample(dis.hDC, &rc, |mem| draw_item_shapes(dis, mem));
     // tab title at native resolution (supersampling would soften text)
     let id = dis.CtlID as usize;
-    if id == ID_COLLAPSE && !SIDEBAR_COLLAPSED.with(|b| b.get()) {
+    if id == ID_COLLAPSE && !sidebar_icon_mode() {
         draw_btn_text(dis, "收起侧栏", rc.left + 34, COL_TAB_TEXT, false);
     }
     if id == ID_PANE_L || id == ID_PANE_R {
@@ -846,7 +853,7 @@ fn draw_item(dis: &DRAWITEMSTRUCT) {
             }
         }
     }
-    if (ID_TAB_BASE..ID_TAB_BASE + 200).contains(&id) && !SIDEBAR_COLLAPSED.with(|b| b.get()) {
+    if (ID_TAB_BASE..ID_TAB_BASE + 200).contains(&id) && !sidebar_icon_mode() {
         let idx = id - ID_TAB_BASE;
         let active = idx == ACTIVE_TAB.with(|c| c.get());
         let mut buf = [0u16; 128];
@@ -877,7 +884,7 @@ fn draw_item(dis: &DRAWITEMSTRUCT) {
             }
         }
     }
-    if id == ID_PLUS && !SIDEBAR_COLLAPSED.with(|b| b.get()) {
+    if id == ID_PLUS && !sidebar_icon_mode() {
         draw_btn_text(dis, "新标签页", rc.left + 34, theme_primary(), false);
     }
     if dis.itemState.0 & ODS_FOCUS.0 != 0 {
@@ -937,12 +944,12 @@ fn draw_item_shapes(dis: &DRAWITEMSTRUCT, hdc: Gdi::HDC) {
             draw_icon(hdc, id, cx, cy, if hover { (0xB0, 0x30, 0x30) } else { COL_TAB_TEXT });
         } else if suspended {
             // crescent moon: blue-grey disc with bg-colored disc cut out
-            let dx = if SIDEBAR_COLLAPSED.with(|b| b.get()) { cx } else { rc.left + 12 };
+            let dx = if sidebar_icon_mode() { cx } else { rc.left + 12 };
             circle_fill(hdc, &RECT { left: dx - 5, top: cy - 5, right: dx + 5, bottom: cy + 5 }, (0x7D, 0x8C, 0xA8));
             circle_fill(hdc, &RECT { left: dx - 1, top: cy - 6, right: dx + 7, bottom: cy + 2 }, bg);
         } else {
             let dot = if active { theme_primary() } else { COL_ICON_OFF };
-            let dx = if SIDEBAR_COLLAPSED.with(|b| b.get()) { cx } else { rc.left + 12 };
+            let dx = if sidebar_icon_mode() { cx } else { rc.left + 12 };
             circle_fill(hdc, &RECT { left: dx - 3, top: cy - 3, right: dx + 3, bottom: cy + 3 }, dot);
         }
     } else if id == ID_PLUS || id == ID_COLLAPSE {
@@ -959,7 +966,7 @@ fn draw_item_shapes(dis: &DRAWITEMSTRUCT, hdc: Gdi::HDC) {
                 let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(brush.0));
             }
         }
-        let ix = if SIDEBAR_COLLAPSED.with(|b| b.get()) { cx } else { rc.left + 17 };
+        let ix = if sidebar_icon_mode() { cx } else { rc.left + 17 };
         draw_icon(hdc, id, ix, cy, if id == ID_PLUS { theme_primary() } else { COL_TAB_TEXT });
     } else if id == ID_PANE_L || id == ID_PANE_R {
         fill(hdc, &rc, (0xFF, 0xFF, 0xFF));
@@ -1000,8 +1007,19 @@ fn draw_item_shapes(dis: &DRAWITEMSTRUCT, hdc: Gdi::HDC) {
     }
 }
 
+/// Icon-only sidebar: explicitly collapsed, or dragged narrow (<=64px).
+/// Reuses the collapsed drawing/layout logic for both.
+fn sidebar_icon_mode() -> bool {
+    SIDEBAR_COLLAPSED.with(|b| b.get())
+        || logic::sidebar_is_icon(SIDEBAR_WIDTH.with(|c| c.get()))
+}
+
 fn sidebar_w() -> i32 {
-    logic::sidebar_width(SIDEBAR_COLLAPSED.with(|b| b.get()))
+    if SIDEBAR_COLLAPSED.with(|b| b.get()) {
+        52
+    } else {
+        logic::sidebar_width_clamp(SIDEBAR_WIDTH.with(|c| c.get()))
+    }
 }
 
 /// (sidebar_w, content_left, divider_x or -1, left_pane_w, right_pane_x, right_pane_w)
@@ -1108,7 +1126,7 @@ fn layout() {
     unsafe { let _ = GetClientRect(hwnd, &mut rc); }
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
-    let collapsed = SIDEBAR_COLLAPSED.with(|b| b.get());
+    let collapsed = sidebar_icon_mode();
     let (sw, _, divider_x, left_w, right_x, right_w) = split_geometry(w);
     let split_on = divider_x >= 0 && split_id.is_some();
     SPLIT_ON.with(|b| b.set(split_id.is_some()));
@@ -1117,7 +1135,7 @@ fn layout() {
         for (row, (idx, btn, close)) in tab_btns.iter().enumerate() {
             let y = 8 + row as i32 * 38;
             if collapsed {
-                let _ = MoveWindow(*btn, 8, y, 36, 34, true);
+                let _ = MoveWindow(*btn, (sw - 36) / 2, y, 36, 34, true);
                 let _ = ShowWindow(*close, SW_HIDE);
             } else {
                 let _ = MoveWindow(*btn, 7, y, sw - 14 - 26, 34, true);
@@ -1128,8 +1146,8 @@ fn layout() {
         }
         let plus_y = 8 + tab_btns.len() as i32 * 38;
         if collapsed {
-            let _ = MoveWindow(plus_btn, 8, plus_y, 36, 34, true);
-            let _ = MoveWindow(collapse_btn, 8, h - 42, 36, 34, true);
+            let _ = MoveWindow(plus_btn, (sw - 36) / 2, plus_y, 36, 34, true);
+            let _ = MoveWindow(collapse_btn, (sw - 36) / 2, h - 42, 36, 34, true);
         } else {
             let _ = MoveWindow(plus_btn, 7, plus_y, sw - 14, 34, true);
             let _ = MoveWindow(collapse_btn, 7, h - 42, sw - 14, 34, true);
@@ -1498,6 +1516,7 @@ fn register_tab_events(tab_id: u64, webview: &ICoreWebView2, controller: &ICoreW
                             act
                         }).unwrap_or(false);
                         if is_active { sync_address_bar(); }
+                        save_last_tabs();
                     }
                 }
             }
@@ -1528,15 +1547,24 @@ fn register_tab_events(tab_id: u64, webview: &ICoreWebView2, controller: &ICoreW
                             }
                         }
                         if success && !s.private {
-                            let dup = s.store.history.last().map(|h| h.url == url).unwrap_or(false);
-                            if !dup {
-                                s.store.history.push(data::HistoryItem { title: title.clone(), url: url.clone(), time: now_secs() });
-                                if s.store.history.len() > 800 {
-                                    let excess = s.store.history.len() - 800;
-                                    s.store.history.drain(..excess);
-                                }
-                            } else if let Some(last) = s.store.history.last_mut() {
-                                if last.title.is_empty() { last.title = title.clone(); }
+                            // v1.2.0: same URL merges into one record —
+                            // count+1, time/title refreshed, moved to top
+                            // (end of vec = most recent).
+                            if let Some(pos) = s.store.history.iter().position(|h| h.url == url) {
+                                let mut item = s.store.history.remove(pos);
+                                item.count = if item.count == 0 { 2 } else { item.count + 1 };
+                                item.time = now_secs();
+                                if !title.is_empty() { item.title = title.clone(); }
+                                s.store.history.push(item);
+                            } else {
+                                s.store.history.push(data::HistoryItem {
+                                    title: title.clone(), url: url.clone(),
+                                    time: now_secs(), count: 1,
+                                });
+                            }
+                            if s.store.history.len() > 800 {
+                                let excess = s.store.history.len() - 800;
+                                s.store.history.drain(..excess);
                             }
                         }
                         let host = logic::host_of(&url);
@@ -1840,8 +1868,10 @@ fn create_tab_ex(target: TabTarget, activate: bool, split_pane: bool) -> std::re
     let wrapper = gm_wrapper_script();
     let wrapper_w = wide(&wrapper);
     let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(())));
+    let pw_script_w = wide(pw_capture_script());
     unsafe {
         let _ = webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(wrapper_w.as_ptr()), &handler);
+        let _ = webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(pw_script_w.as_ptr()), &handler);
         let _ = controller.SetIsVisible(activate);
     }
     let (title, url, kind) = match &target {
@@ -1874,6 +1904,7 @@ fn create_tab_ex(target: TabTarget, activate: bool, split_pane: bool) -> std::re
         activate_tab_by_id(tab_id);
     }
     refresh_tab_buttons();
+    save_last_tabs();
     Ok(tab_id)
 }
 
@@ -2013,6 +2044,7 @@ fn activate_tab(idx: usize) {
     layout();
     sync_address_bar();
     refresh_tab_buttons();
+    save_last_tabs();
 }
 
 fn activate_tab_by_id(id: u64) {
@@ -2084,6 +2116,7 @@ fn toggle_split() {
             layout();
             sync_address_bar();
             refresh_tab_buttons();
+            save_last_tabs();
             log("split: on");
         }
         Err(e) => { msg_box(&e, MB_OK | MB_ICONERROR); }
@@ -2115,6 +2148,7 @@ fn open_in_other_side(url: &str, from_tab_id: u64) {
                 layout();
                 sync_address_bar();
                 refresh_tab_buttons();
+                save_last_tabs();
             }
             Err(e) => { msg_box(&e, MB_OK | MB_ICONERROR); }
         },
@@ -2137,6 +2171,7 @@ fn navigate_tab(tab_id: u64, url: &str) {
     }
     refresh_tab_buttons();
     refresh_pane_headers();
+    save_last_tabs();
 }
 
 /// Close one split side; the other side takes the full width.
@@ -2164,14 +2199,72 @@ fn close_pane(right: bool) {
     refresh_tab_buttons();
 }
 
+/// Encode one tab for the saved session: web URL, "home", or
+/// "panel:<kind>". Reading tabs have no restorable URL -> home.
+fn session_encode(kind: &TabKind, url: &str) -> String {
+    match kind {
+        TabKind::Web if url.starts_with("http") => url.to_string(),
+        TabKind::Panel(k) => format!("panel:{k}"),
+        _ => "home".to_string(),
+    }
+}
+
+fn session_target(entry: &str) -> TabTarget {
+    if entry == "home" || entry.is_empty() {
+        TabTarget::Home
+    } else if let Some(kind) = entry.strip_prefix("panel:") {
+        TabTarget::Panel(kind.to_string())
+    } else {
+        TabTarget::Url(entry.to_string())
+    }
+}
+
+/// Save the full session (v1.2.0): every sidebar tab (web/home/panel),
+/// the active index, and the split pane, into store.last_tabs. Format:
+/// tab entries in order, then one "meta:active=N;split=<entry>;
+/// ratio=R;focus=0|1" entry. Sidebar width/collapsed live in settings.
+/// Called on every tab/navigation change so even a crash restores the
+/// last state. Private windows never save; restore suppresses saves.
 fn save_last_tabs() {
-    with_state_mut(|s| {
-        s.store.last_tabs = s.tabs.iter()
-            .filter(|t| t.kind == TabKind::Web && t.url.starts_with("http"))
-            .map(|t| t.url.clone())
-            .collect();
-    });
-    save_store();
+    if SESSION_RESTORING.with(|c| c.get()) {
+        return;
+    }
+    let changed = with_state_mut(|s| {
+        if s.private {
+            return false;
+        }
+        let mut entries: Vec<String> = Vec::new();
+        let mut active_entry = 0usize;
+        for (i, t) in s.tabs.iter().enumerate() {
+            if t.split_pane {
+                continue;
+            }
+            if i == s.active {
+                active_entry = entries.len();
+            }
+            entries.push(session_encode(&t.kind, &t.url));
+        }
+        let split_entry = s.split_id
+            .and_then(|id| s.tabs.iter().find(|t| t.id == id))
+            .map(|t| session_encode(&t.kind, &t.url))
+            .unwrap_or_default();
+        entries.push(format!(
+            "meta:active={};ratio={:.3};focus={};split={}",
+            active_entry,
+            s.split_ratio,
+            if s.focus_right { 1 } else { 0 },
+            split_entry
+        ));
+        if s.store.last_tabs == entries {
+            false
+        } else {
+            s.store.last_tabs = entries;
+            true
+        }
+    }).unwrap_or(false);
+    if changed {
+        save_store();
+    }
 }
 
 fn navigate_active(input: &str) {
@@ -2643,12 +2736,26 @@ fn cleanup_update_leftovers() {
 }
 
 // ---------- downloads ----------
+// Default folder (v1.2.0): D:\Downloads when a D: drive exists,
+// otherwise the system Downloads folder; a configured folder wins.
+// download_ask prompts a save dialog every time. Multi-thread mode
+// probes Range support first (short timeout, synchronous in the
+// download-starting event): supported -> our segment downloader
+// (.part + .part.meta, pause/cancel/resume, speed); unsupported /
+// login-walled / probe failure -> the native WebView2 path below,
+// so a download is never taken over unless it can actually run.
 fn download_dir() -> PathBuf {
     let configured = with_state(|s| s.store.settings.download_dir.clone()).unwrap_or_default();
     if !configured.trim().is_empty() {
         let p = PathBuf::from(configured.trim());
         let _ = std::fs::create_dir_all(&p);
         return p;
+    }
+    if PathBuf::from("D:\\").exists() {
+        let dir = PathBuf::from("D:\\Downloads");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            return dir;
+        }
     }
     let base = std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
     let dir = base.join("Downloads");
@@ -2660,7 +2767,7 @@ fn unique_path(dir: &PathBuf, name: &str) -> PathBuf {
     let safe: String = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
     let safe = if safe.trim().is_empty() { "download.bin".to_string() } else { safe };
     let mut candidate = dir.join(&safe);
-    if !candidate.exists() {
+    if !candidate.exists() && !dir.join(format!("{safe}.part")).exists() {
         return candidate;
     }
     let (stem, ext) = match safe.rsplit_once('.') {
@@ -2669,11 +2776,324 @@ fn unique_path(dir: &PathBuf, name: &str) -> PathBuf {
     };
     for i in 1..1000 {
         candidate = dir.join(format!("{stem} ({i}){ext}"));
-        if !candidate.exists() {
+        if !candidate.exists() && !dir.join(format!("{stem} ({i}){ext}.part")).exists() {
             return candidate;
         }
     }
     candidate
+}
+
+struct DlControl {
+    paused: AtomicBool,
+    cancelled: AtomicBool,
+}
+thread_local! {
+    /// Live multi-thread downloads by record id (UI thread side).
+    static DL_CONTROLS: RefCell<HashMap<u64, Arc<DlControl>>> =
+        RefCell::new(HashMap::new());
+    /// (URI, chosen dest, when) whose next native download must not be
+    /// probed/asked again (multi-thread failed, fell back to native).
+    static DL_FORCE_NATIVE: RefCell<Vec<(String, String, Instant)>> =
+        RefCell::new(Vec::new());
+}
+
+/// Post a NetDone to the main window from any thread.
+fn post_net_done(hwnd_isize: isize, kind: &str, ok: bool, msg: String, body: String, extra: String, tab_id: u64) {
+    if hwnd_isize == 0 {
+        return;
+    }
+    let boxed = Box::new(NetDone { kind: kind.to_string(), ok, msg, body, extra, tab_id });
+    let ptr = Box::into_raw(boxed) as usize;
+    unsafe {
+        let _ = PostMessageW(Some(HWND(hwnd_isize as *mut _)), WM_APP_NET, WPARAM(ptr), LPARAM(0));
+    }
+}
+
+fn dl_part_path(dest: &std::path::Path) -> PathBuf {
+    let mut s = dest.as_os_str().to_os_string();
+    s.push(".part");
+    PathBuf::from(s)
+}
+fn dl_meta_path(dest: &std::path::Path) -> PathBuf {
+    let mut s = dest.as_os_str().to_os_string();
+    s.push(".part.meta");
+    PathBuf::from(s)
+}
+
+/// Resume state: (total, per-segment done bytes) from .part.meta,
+/// only when the .part file still has the expected length.
+fn dl_read_meta(dest: &std::path::Path, total: i64, segments: &[(i64, i64)]) -> Option<Vec<i64>> {
+    let part = dl_part_path(dest);
+    if std::fs::metadata(&part).map(|m| m.len() as i64).unwrap_or(-1) != total {
+        return None;
+    }
+    let text = std::fs::read_to_string(dl_meta_path(dest)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if v.get("total").and_then(|x| x.as_i64()) != Some(total) {
+        return None;
+    }
+    let arr = v.get("segments").and_then(|x| x.as_array())?;
+    if arr.len() != segments.len() {
+        return None;
+    }
+    let mut done = Vec::new();
+    for (item, (start, end)) in arr.iter().zip(segments) {
+        let seg = item.as_array()?;
+        if seg.len() != 3
+            || seg[0].as_i64() != Some(*start)
+            || seg[1].as_i64() != Some(*end)
+        {
+            return None;
+        }
+        done.push(seg[2].as_i64()?.clamp(0, end - start + 1));
+    }
+    Some(done)
+}
+
+fn dl_write_meta(dest: &std::path::Path, total: i64, segments: &[(i64, i64)], done: &[Arc<AtomicI64>]) {
+    let arr: Vec<serde_json::Value> = segments.iter().zip(done).map(|((s, e), d)| {
+        serde_json::json!([s, e, d.load(Ordering::Relaxed)])
+    }).collect();
+    let text = serde_json::json!({ "total": total, "segments": arr }).to_string();
+    let _ = std::fs::write(dl_meta_path(dest), text);
+}
+
+/// Start (or resume) a multi-thread segment download on worker
+/// threads. total=None (resume) probes again inside the worker.
+/// Progress/completion arrive as NetDone kinds dl_progress/dl_done/
+/// dl_fallback; the UI thread owns the DownloadRec.
+fn start_multithread_download(id: u64, tab_id: u64, uri: String, dest: PathBuf, total: Option<i64>, referer: String) {
+    let control = Arc::new(DlControl {
+        paused: AtomicBool::new(false),
+        cancelled: AtomicBool::new(false),
+    });
+    DL_CONTROLS.with(|c| {
+        if let Ok(mut c) = c.try_borrow_mut() {
+            c.insert(id, control.clone());
+        }
+    });
+    let hwnd_isize = with_state(|s| s.hwnd.0 as isize).unwrap_or(0);
+    std::thread::spawn(move || {
+        let headers: Vec<(String, String)> = {
+            let mut h = vec![("Accept".to_string(), "*/*".to_string())];
+            if referer.starts_with("http") {
+                h.push(("Referer".to_string(), referer.clone()));
+            }
+            h
+        };
+        let post = |kind: &str, ok: bool, msg: String, body: String| {
+            post_net_done(hwnd_isize, kind, ok, msg, body, id.to_string(), tab_id);
+        };
+        // resolve total (resume path probes again)
+        let total = match total {
+            Some(t) if t > 0 => t,
+            _ => match net::http_probe_range(&uri, &headers) {
+                Ok(p) if p.accept_ranges && p.total.unwrap_or(0) > 0 => p.total.unwrap(),
+                Ok(p) => {
+                    post("dl_done", false,
+                        format!("服务器不支持分段续传（返回 {}），.part 已保留，可删除后重新下载", p.status),
+                        serde_json::json!({"state":"已中断","speed":0}).to_string());
+                    return;
+                }
+                Err(e) => {
+                    post("dl_done", false, format!("续传探测失败：{e}，.part 已保留"),
+                        serde_json::json!({"state":"已中断","speed":0}).to_string());
+                    return;
+                }
+            },
+        };
+        let segments = logic::download_segments(total, 8);
+        if segments.is_empty() {
+            post("dl_done", false, "文件大小为 0，无法分段下载".into(),
+                serde_json::json!({"state":"已中断","speed":0}).to_string());
+            return;
+        }
+        let part = dl_part_path(&dest);
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        // resume offsets from .part.meta; otherwise fresh preallocated .part
+        let resume_done = dl_read_meta(&dest, total, &segments);
+        let done: Vec<Arc<AtomicI64>> = match &resume_done {
+            Some(d) => d.iter().map(|v| Arc::new(AtomicI64::new(*v))).collect(),
+            None => {
+                match std::fs::File::create(&part).and_then(|f| f.set_len(total as u64)) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        post("dl_done", false, format!("创建临时文件失败：{e}"),
+                            serde_json::json!({"state":"已中断","speed":0}).to_string());
+                        return;
+                    }
+                }
+                segments.iter().map(|_| Arc::new(AtomicI64::new(0))).collect()
+            }
+        };
+        let received0: i64 = done.iter().map(|d| d.load(Ordering::Relaxed)).sum();
+        dl_write_meta(&dest, total, &segments, &done);
+        post("dl_progress", true, String::new(),
+            serde_json::json!({"received":received0,"total":total,"speed":0,"state":"进行中"}).to_string());
+
+        // one thread per segment, writing its own offset in the .part
+        let mut handles = Vec::new();
+        for (i, (start, end)) in segments.iter().enumerate() {
+            let (start, end) = (*start, *end);
+            let seg_done = done[i].clone();
+            let control = control.clone();
+            let uri = uri.clone();
+            let headers = headers.clone();
+            let part = part.clone();
+            handles.push(std::thread::spawn(move || -> std::result::Result<(), String> {
+                use std::io::{Seek, SeekFrom, Write};
+                let mut attempt = 0;
+                loop {
+                    if control.paused.load(Ordering::Relaxed)
+                        || control.cancelled.load(Ordering::Relaxed)
+                    {
+                        return Ok(());
+                    }
+                    let offset = start + seg_done.load(Ordering::Relaxed);
+                    if offset > end {
+                        return Ok(());
+                    }
+                    let mut file = std::fs::OpenOptions::new().write(true).open(&part)
+                        .map_err(|e| format!("打开临时文件失败：{e}"))?;
+                    file.seek(SeekFrom::Start(offset as u64))
+                        .map_err(|e| format!("定位临时文件失败：{e}"))?;
+                    let ctrl = control.clone();
+                    let sd = seg_done.clone();
+                    let mut sink = |chunk: &[u8]| -> std::result::Result<bool, String> {
+                        if ctrl.paused.load(Ordering::Relaxed)
+                            || ctrl.cancelled.load(Ordering::Relaxed)
+                        {
+                            return Ok(false);
+                        }
+                        file.write_all(chunk).map_err(|e| format!("写入文件失败：{e}"))?;
+                        sd.fetch_add(chunk.len() as i64, Ordering::Relaxed);
+                        Ok(true)
+                    };
+                    match net::http_range_download(&uri, &headers, offset, end, &mut sink) {
+                        Ok(_) => {
+                            let _ = file.flush();
+                            if start + seg_done.load(Ordering::Relaxed) > end
+                                || control.paused.load(Ordering::Relaxed)
+                                || control.cancelled.load(Ordering::Relaxed)
+                            {
+                                return Ok(());
+                            }
+                            // short read without error: treat as retryable
+                            attempt += 1;
+                            if attempt >= 3 {
+                                return Err("分段下载不完整".into());
+                            }
+                        }
+                        Err(e) => {
+                            attempt += 1;
+                            if attempt >= 3
+                                || control.paused.load(Ordering::Relaxed)
+                                || control.cancelled.load(Ordering::Relaxed)
+                            {
+                                return Err(e);
+                            }
+                            std::thread::sleep(Duration::from_millis(600));
+                        }
+                    }
+                }
+            }));
+        }
+        // manager: progress + speed every 500ms, meta every ~2s so a
+        // crash/pause can resume from .part
+        let started = Instant::now();
+        let mut last_received = received0;
+        let mut last_at = Instant::now();
+        let mut tick = 0u32;
+        while handles.iter().any(|h| !h.is_finished()) {
+            std::thread::sleep(Duration::from_millis(500));
+            tick += 1;
+            let received: i64 = done.iter().map(|d| d.load(Ordering::Relaxed)).sum();
+            let dt = last_at.elapsed().as_secs_f64();
+            let speed = if dt > 0.1 {
+                ((received - last_received).max(0) as f64 / dt) as i64
+            } else { 0 };
+            last_received = received;
+            last_at = Instant::now();
+            if tick % 4 == 0 {
+                dl_write_meta(&dest, total, &segments, &done);
+            }
+            let state = if control.cancelled.load(Ordering::Relaxed) {
+                "已取消"
+            } else if control.paused.load(Ordering::Relaxed) {
+                "已暂停"
+            } else {
+                "进行中"
+            };
+            post("dl_progress", true, String::new(),
+                serde_json::json!({"received":received,"total":total,"speed":speed,"state":state}).to_string());
+            let _ = started;
+        }
+        let mut first_err: Option<String> = None;
+        for h in handles {
+            match h.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+                Err(_) => {
+                    if first_err.is_none() {
+                        first_err = Some("下载线程异常退出".into());
+                    }
+                }
+            }
+        }
+        let received: i64 = done.iter().map(|d| d.load(Ordering::Relaxed)).sum();
+        dl_write_meta(&dest, total, &segments, &done);
+        if control.cancelled.load(Ordering::Relaxed) {
+            post("dl_done", true, String::new(),
+                serde_json::json!({"state":"已取消","received":received,"total":total,"speed":0}).to_string());
+            return;
+        }
+        if control.paused.load(Ordering::Relaxed) {
+            post("dl_done", true, String::new(),
+                serde_json::json!({"state":"已暂停","received":received,"total":total,"speed":0}).to_string());
+            return;
+        }
+        if let Some(e) = first_err {
+            // real failure: UI falls back to a native WebView2 download
+            post("dl_fallback", false, e,
+                serde_json::json!({"uri":uri,"received":received,"total":total}).to_string());
+            return;
+        }
+        // verify size, then rename .part -> dest
+        let part_len = std::fs::metadata(&part).map(|m| m.len() as i64).unwrap_or(-1);
+        if received < total || part_len != total {
+            post("dl_fallback", false,
+                format!("下载大小校验失败（{received}/{total}）"),
+                serde_json::json!({"uri":uri,"received":received,"total":total}).to_string());
+            return;
+        }
+        let final_dest = if dest.exists() {
+            match dest.parent() {
+                Some(dir) => unique_path(&dir.to_path_buf(),
+                    dest.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().as_str()),
+                None => dest.clone(),
+            }
+        } else {
+            dest.clone()
+        };
+        match std::fs::rename(&part, &final_dest) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(dl_meta_path(&dest));
+                post("dl_done", true, String::new(),
+                    serde_json::json!({"state":"已完成","received":total,"total":total,"speed":0,
+                        "path":final_dest.to_string_lossy()}).to_string());
+            }
+            Err(e) => {
+                post("dl_done", false, format!("下载完成但改名失败：{e}（.part 已保留）"),
+                    serde_json::json!({"state":"已中断","received":received,"total":total,"speed":0}).to_string());
+            }
+        }
+    });
 }
 
 fn on_download_starting(tab_id: u64, args: &ICoreWebView2DownloadStartingEventArgs) {
@@ -2687,7 +3107,96 @@ fn on_download_starting(tab_id: u64, args: &ICoreWebView2DownloadStartingEventAr
         let name = if name.is_empty() {
             uri.rsplit('/').next().unwrap_or("download.bin").split('?').next().unwrap_or("download.bin").to_string()
         } else { name };
-        let dest = unique_path(&download_dir(), &name);
+        let name = if name.is_empty() { "download.bin".to_string() } else { name };
+        let (ask, multithread, hwnd, referer) = with_state(|s| {
+            (
+                s.store.settings.download_ask,
+                s.store.settings.download_multithread,
+                s.hwnd,
+                s.tabs.iter().find(|t| t.id == tab_id).map(|t| t.url.clone()).unwrap_or_default(),
+            )
+        }).unwrap_or((false, true, HWND::default(), String::new()));
+        // a URI we already fell back for goes straight to native,
+        // without probing (or asking) again
+        let force_dest = DL_FORCE_NATIVE.with(|c| {
+            c.try_borrow_mut().ok().and_then(|mut c| {
+                c.retain(|(_, _, at)| at.elapsed() < Duration::from_secs(120));
+                c.iter().position(|(u, _, _)| *u == uri)
+                    .map(|pos| c.remove(pos).1)
+            })
+        });
+        let force_native = force_dest.is_some();
+        // destination: ask every time, or default folder + unique name
+        let dest = if let Some(d) = force_dest.filter(|d| !d.is_empty()) {
+            PathBuf::from(d)
+        } else if ask && !force_native {
+            let ext = name.rsplit_once('.').map(|(_, e)| e.to_string()).unwrap_or_default();
+            match net::save_file_dialog_named(hwnd, "保存下载文件", "所有文件|*.*", &ext, &name) {
+                Some(path) => PathBuf::from(path),
+                None => {
+                    // user cancelled the save dialog: cancel the download
+                    let _ = args.SetHandled(true);
+                    let _ = op.Cancel();
+                    log(&format!("download cancelled at save dialog uri={uri}"));
+                    return;
+                }
+            }
+        } else {
+            unique_path(&download_dir(), &name)
+        };
+        // multi-thread decision: probe first, only take over on success
+        if multithread && !force_native && uri.starts_with("http") {
+            let mut headers = vec![("Accept".to_string(), "*/*".to_string())];
+            if referer.starts_with("http") {
+                headers.push(("Referer".to_string(), referer.clone()));
+            }
+            match net::http_probe_range(&uri, &headers) {
+                Ok(probe) if probe.accept_ranges && probe.total.unwrap_or(0) > 0
+                    && !(probe.content_type.to_lowercase().starts_with("text/html")
+                        && !name.to_lowercase().ends_with(".html")
+                        && !name.to_lowercase().ends_with(".htm")) =>
+                {
+                    let total = probe.total.unwrap();
+                    let _ = args.SetHandled(true);
+                    let _ = op.Cancel(); // stop the native download; ours runs instead
+                    let id = with_state_mut(|s| {
+                        let id = s.store.next_download_id;
+                        s.store.next_download_id += 1;
+                        s.store.downloads.push(data::DownloadRec {
+                            id,
+                            url: uri.clone(),
+                            path: dest.to_string_lossy().to_string(),
+                            total,
+                            received: 0,
+                            state: "进行中".into(),
+                            time: now_secs(),
+                            speed: 0,
+                            multithread: true,
+                        });
+                        if s.store.downloads.len() > 200 {
+                            let excess = s.store.downloads.len() - 200;
+                            s.store.downloads.drain(..excess);
+                        }
+                        s.download_tab.insert(id, tab_id);
+                        id
+                    }).unwrap_or(0);
+                    save_store();
+                    log(&format!("download multithread id={id} total={total} uri={uri} dest={}", dest.display()));
+                    start_multithread_download(id, tab_id, uri.clone(), dest, Some(total), referer);
+                    return;
+                }
+                Ok(probe) => {
+                    log(&format!(
+                        "download probe: status={} accept_ranges={} total={:?}, native fallback uri={uri}",
+                        probe.status, probe.accept_ranges, probe.total
+                    ));
+                }
+                Err(e) => {
+                    log(&format!("download probe failed ({e}), native fallback uri={uri}"));
+                }
+            }
+        }
+        // native WebView2 download path (fallback / multithread off)
         let dest_w = wide(&dest.to_string_lossy());
         let _ = args.SetResultFilePath(PCWSTR(dest_w.as_ptr()));
         let _ = args.SetHandled(true);
@@ -2704,6 +3213,8 @@ fn on_download_starting(tab_id: u64, args: &ICoreWebView2DownloadStartingEventAr
                 received: 0,
                 state: "进行中".into(),
                 time: now_secs(),
+                speed: 0,
+                multithread: false,
             });
             if s.store.downloads.len() > 200 {
                 let excess = s.store.downloads.len() - 200;
@@ -2715,6 +3226,7 @@ fn on_download_starting(tab_id: u64, args: &ICoreWebView2DownloadStartingEventAr
         }).unwrap_or(0);
         save_store();
         log(&format!("download started id={id} uri={uri} dest={}", dest.display()));
+        let speed_track = Arc::new(std::sync::Mutex::new((0i64, Instant::now())));
         let mut token = 0i64;
         let h = BytesReceivedChangedEventHandler::create(Box::new(move |sender, _| {
             if let Some(op) = sender {
@@ -2722,10 +3234,22 @@ fn on_download_starting(tab_id: u64, args: &ICoreWebView2DownloadStartingEventAr
                 let mut total: i64 = 0;
                 let _ = op.BytesReceived(&mut received);
                 let _ = op.TotalBytesToReceive(&mut total);
+                let speed = {
+                    let mut track = speed_track.lock().unwrap();
+                    let dt = track.1.elapsed().as_secs_f64();
+                    if dt >= 0.5 {
+                        let sp = ((received - track.0).max(0) as f64 / dt) as i64;
+                        *track = (received, Instant::now());
+                        Some(sp)
+                    } else {
+                        None
+                    }
+                };
                 let refresh = with_state_mut(|s| {
                     if let Some(d) = s.store.downloads.iter_mut().find(|d| d.id == id) {
                         d.received = received;
                         if total > 0 { d.total = total; }
+                        if let Some(sp) = speed { d.speed = sp; }
                     }
                     let due = s.last_dl_refresh.elapsed() > Duration::from_millis(1200);
                     if due { s.last_dl_refresh = Instant::now(); }
@@ -2757,6 +3281,7 @@ fn on_download_starting(tab_id: u64, args: &ICoreWebView2DownloadStartingEventAr
                             1 => if can_resume.as_bool() { "已暂停".into() } else { "已中断".into() },
                             _ => "进行中".into(),
                         };
+                        if st.0 != 0 { d.speed = 0; }
                     }
                     if st.0 == 2 {
                         s.download_ops.remove(&id);
@@ -3330,6 +3855,112 @@ fn handle_net_done(done: NetDone) {
             set_msg(&format!("更新失败：{}", done.msg), true);
             refresh_active_panel();
         }
+        "dl_progress" | "dl_done" => {
+            let id: u64 = done.extra.parse().unwrap_or(0);
+            let v: serde_json::Value =
+                serde_json::from_str(&done.body).unwrap_or(serde_json::Value::Null);
+            with_state_mut(|s| {
+                if let Some(d) = s.store.downloads.iter_mut().find(|d| d.id == id) {
+                    if let Some(r) = v.get("received").and_then(|x| x.as_i64()) {
+                        d.received = r;
+                    }
+                    if let Some(t) = v.get("total").and_then(|x| x.as_i64()) {
+                        if t > 0 { d.total = t; }
+                    }
+                    if let Some(sp) = v.get("speed").and_then(|x| x.as_i64()) {
+                        d.speed = sp;
+                    }
+                    if let Some(st) = v.get("state").and_then(|x| x.as_str()) {
+                        d.state = st.to_string();
+                    }
+                    if let Some(path) = v.get("path").and_then(|x| x.as_str()) {
+                        if !path.is_empty() { d.path = path.to_string(); }
+                    }
+                }
+            });
+            if done.kind == "dl_done" {
+                DL_CONTROLS.with(|c| {
+                    if let Ok(mut c) = c.try_borrow_mut() {
+                        c.remove(&id);
+                    }
+                });
+                save_store();
+                if !done.ok && !done.msg.is_empty() {
+                    set_msg(&done.msg, true);
+                }
+            }
+            let is_dl_panel = with_state(|s| {
+                s.tabs.get(s.active).map(|t| t.kind == TabKind::Panel("downloads".into())).unwrap_or(false)
+            }).unwrap_or(false);
+            if is_dl_panel {
+                refresh_active_panel();
+            }
+        }
+        "dl_fallback" => {
+            // multi-thread failed mid-download: drop the .part and the
+            // record, then re-trigger the download natively in its tab
+            // (force-native so it is not probed/asked again).
+            let id: u64 = done.extra.parse().unwrap_or(0);
+            let v: serde_json::Value =
+                serde_json::from_str(&done.body).unwrap_or(serde_json::Value::Null);
+            let uri = v.get("uri").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            DL_CONTROLS.with(|c| {
+                if let Ok(mut c) = c.try_borrow_mut() {
+                    c.remove(&id);
+                }
+            });
+            let (path, origin_tab) = with_state(|s| {
+                (
+                    s.store.downloads.iter().find(|d| d.id == id)
+                        .map(|d| d.path.clone()).unwrap_or_default(),
+                    s.download_tab.get(&id).copied(),
+                )
+            }).unwrap_or((String::new(), None));
+            let target_tab = origin_tab
+                .filter(|t| tab_webview(*t).is_some())
+                .or_else(|| active_webview().map(|x| x.0));
+            if uri.starts_with("http") && target_tab.is_some() {
+                if !path.is_empty() {
+                    let dest = PathBuf::from(&path);
+                    let _ = std::fs::remove_file(dl_part_path(&dest));
+                    let _ = std::fs::remove_file(dl_meta_path(&dest));
+                }
+                with_state_mut(|s| s.store.downloads.retain(|d| d.id != id));
+                save_store();
+                DL_FORCE_NATIVE.with(|c| {
+                    if let Ok(mut c) = c.try_borrow_mut() {
+                        c.push((uri.clone(), path.clone(), Instant::now()));
+                    }
+                });
+                log(&format!("download multithread failed ({}), native fallback uri={uri}", done.msg));
+                set_msg("多线程下载失败，已自动改用普通下载重新开始。", false);
+                if let Some(tid) = target_tab {
+                    if let Some(wv) = tab_webview(tid) {
+                        let w = wide(&uri);
+                        unsafe { let _ = wv.Navigate(PCWSTR(w.as_ptr())); }
+                    }
+                }
+            } else {
+                // nowhere to re-trigger: keep the record + .part for resume
+                with_state_mut(|s| {
+                    if let Some(d) = s.store.downloads.iter_mut().find(|d| d.id == id) {
+                        d.state = "已中断".into();
+                        d.speed = 0;
+                        if let Some(r) = v.get("received").and_then(|x| x.as_i64()) {
+                            d.received = r;
+                        }
+                    }
+                });
+                save_store();
+                set_msg(&format!("多线程下载中断：{}（.part 已保留，可在下载中心继续）", done.msg), true);
+            }
+            let is_dl_panel = with_state(|s| {
+                s.tabs.get(s.active).map(|t| t.kind == TabKind::Panel("downloads".into())).unwrap_or(false)
+            }).unwrap_or(false);
+            if is_dl_panel {
+                refresh_active_panel();
+            }
+        }
         _ => {}
     }
 }
@@ -3373,6 +4004,19 @@ fn js_str(v: &serde_json::Value, key: &str) -> String {
 fn js_idx(v: &serde_json::Value) -> usize {
     js_str(v, "idx").parse().unwrap_or(usize::MAX)
 }
+/// Boolean form field: JSON bool, or "yes/no/on/off/true/false/1/0".
+/// None when absent/empty (old page builds keep the stored value).
+fn js_bool(v: &serde_json::Value, key: &str) -> Option<bool> {
+    match v.get(key) {
+        Some(serde_json::Value::Bool(b)) => Some(*b),
+        Some(serde_json::Value::String(t)) => match t.trim().to_lowercase().as_str() {
+            "yes" | "on" | "true" | "1" => Some(true),
+            "no" | "off" | "false" | "0" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 fn execute_in_active(js: &str) {
     if let Some((_, wv, _, _, _)) = active_webview() {
@@ -3413,6 +4057,9 @@ fn handle_action(tab_id: u64, source: String, text: String) {
     // internal pages, except host-initiated captures guarded by pending flags.
     let allowed = internal
         || action.starts_with("gm_")
+        || ["pw-captured", "pw_captured", "pw-login-detected", "pw_login_detected",
+            "pw-fill-request", "pw_fill_request", "pw-filled", "pw_filled"]
+            .contains(&action.as_str())
         || (action == "pw_save_form" && with_state(|s| s.pending_pw_save).unwrap_or(false))
         || (action == "reading_content" && with_state(|s| s.pending_reading).unwrap_or(false))
         || (action == "offline_content" && with_state(|s| s.pending_offline).unwrap_or(false))
@@ -3526,6 +4173,105 @@ fn handle_action(tab_id: u64, source: String, text: String) {
             set_msg("常用网站已删除。", false);
             refresh_active_panel();
         }
+        "bookmark-smart-group" | "bookmark_smart_group" => {
+            // preview counts first; only folder-empty bookmarks move
+            let plan: Vec<(String, &'static str)> = with_state(|s| {
+                s.store.bookmarks.iter()
+                    .filter(|b| b.folder.trim().is_empty())
+                    .map(|b| (b.url.clone(), logic::classify_bookmark(&b.title, &b.url)))
+                    .collect()
+            }).unwrap_or_default();
+            if plan.is_empty() {
+                set_msg("没有未分组的书签，不用整理。", false);
+                refresh_active_panel();
+            } else {
+                let count = |name: &str| plan.iter().filter(|(_, c)| *c == name).count();
+                let r = msg_box(
+                    &format!(
+                        "一键智能分组预览（只整理未分组书签，共 {} 个）：\n\n\
+                         AI：{} 个\n代码：{} 个\n购物：{} 个\n学习：{} 个\n\n\
+                         确定应用吗？应用后可用「撤销分组」恢复。",
+                        plan.len(), count("AI"), count("代码"), count("购物"), count("学习")
+                    ),
+                    MB_YESNO | MB_ICONQUESTION,
+                );
+                if r == IDYES {
+                    let n = plan.len();
+                    with_state_mut(|s| {
+                        // undo snapshot before applying: (url, old folder)
+                        s.store.bookmark_group_undo = s.store.bookmarks.iter()
+                            .filter(|b| b.folder.trim().is_empty())
+                            .map(|b| (b.url.clone(), b.folder.clone()))
+                            .collect();
+                        for b in s.store.bookmarks.iter_mut() {
+                            if b.folder.trim().is_empty() {
+                                b.folder = logic::classify_bookmark(&b.title, &b.url).to_string();
+                            }
+                        }
+                    });
+                    save_store();
+                    set_msg(&format!("智能分组完成，{n} 个书签已分到 AI/代码/购物/学习。"), false);
+                } else {
+                    set_msg("已取消智能分组，书签未改动。", false);
+                }
+                refresh_active_panel();
+            }
+        }
+        "bookmark-custom-group" | "bookmark_custom_group" => {
+            let group = js_str(&v, "group_name").trim().to_string();
+            if group.is_empty() {
+                set_msg("先填自定义组名。", true);
+                refresh_active_panel();
+            } else {
+                let n = with_state_mut(|s| {
+                    let ungrouped: Vec<(String, String)> = s.store.bookmarks.iter()
+                        .filter(|b| b.folder.trim().is_empty())
+                        .map(|b| (b.url.clone(), b.folder.clone()))
+                        .collect();
+                    let n = ungrouped.len();
+                    if n > 0 {
+                        s.store.bookmark_group_undo = ungrouped;
+                        for b in s.store.bookmarks.iter_mut() {
+                            if b.folder.trim().is_empty() {
+                                b.folder = group.clone();
+                            }
+                        }
+                    }
+                    if !s.store.bookmark_groups.contains(&group) {
+                        s.store.bookmark_groups.push(group.clone());
+                    }
+                    n
+                }).unwrap_or(0);
+                save_store();
+                if n > 0 {
+                    set_msg(&format!("已把 {n} 个未分组书签移到「{group}」。"), false);
+                } else {
+                    set_msg(&format!("组「{group}」已建好，没有未分组书签可移。"), false);
+                }
+                refresh_active_panel();
+            }
+        }
+        "bookmark-group-undo" | "bookmark_group_undo" => {
+            let n = with_state_mut(|s| {
+                let snapshot = std::mem::take(&mut s.store.bookmark_group_undo);
+                let n = snapshot.len();
+                for (url, old_folder) in &snapshot {
+                    for b in s.store.bookmarks.iter_mut() {
+                        if &b.url == url {
+                            b.folder = old_folder.clone();
+                        }
+                    }
+                }
+                n
+            }).unwrap_or(0);
+            save_store();
+            if n > 0 {
+                set_msg(&format!("已撤销分组，{n} 个书签恢复到分组前。"), false);
+            } else {
+                set_msg("没有可撤销的分组。", false);
+            }
+            refresh_active_panel();
+        }
         "bookmark_del" => {
             let url = js_str(&v, "url");
             with_state_mut(|s| s.store.bookmarks.retain(|b| b.url != url));
@@ -3561,29 +4307,71 @@ fn handle_action(tab_id: u64, source: String, text: String) {
         }
         "dl_pause" | "dl_resume" | "dl_cancel" | "dl_open" | "dl_folder" | "dl_remove" => {
             let id: u64 = js_str(&v, "id").parse().unwrap_or(0);
-            let (op, path) = with_state(|s| {
-                (
-                    s.download_ops.get(&id).cloned(),
-                    s.store.downloads.iter().find(|d| d.id == id).map(|d| d.path.clone()).unwrap_or_default(),
-                )
-            }).unwrap_or((None, String::new()));
+            let (op, rec, origin_tab, referer) = with_state(|s| {
+                let rec = s.store.downloads.iter().find(|d| d.id == id)
+                    .map(|d| (d.url.clone(), d.path.clone(), d.multithread, d.state.clone()));
+                let origin = s.download_tab.get(&id).copied();
+                let referer = origin
+                    .and_then(|tid| s.tabs.iter().find(|t| t.id == tid).map(|t| t.url.clone()))
+                    .unwrap_or_default();
+                (s.download_ops.get(&id).cloned(), rec, origin, referer)
+            }).unwrap_or((None, None, None, String::new()));
+            let path = rec.as_ref().map(|r| r.1.clone()).unwrap_or_default();
+            let control = DL_CONTROLS.with(|c| {
+                c.try_borrow().ok().and_then(|c| c.get(&id).cloned())
+            });
             match action.as_str() {
                 "dl_pause" => {
-                    if let Some(op) = op { unsafe { let _ = op.Pause(); } }
+                    if let Some(ctrl) = &control {
+                        ctrl.paused.store(true, Ordering::Relaxed);
+                    } else if let Some(op) = op {
+                        unsafe { let _ = op.Pause(); }
+                    }
                     with_state_mut(|s| {
-                        if let Some(d) = s.store.downloads.iter_mut().find(|d| d.id == id) { d.state = "已暂停".into(); }
+                        if let Some(d) = s.store.downloads.iter_mut().find(|d| d.id == id) {
+                            d.state = "已暂停".into();
+                            d.speed = 0;
+                        }
                     });
                 }
                 "dl_resume" => {
-                    if let Some(op) = op { unsafe { let _ = op.Resume(); } }
-                    with_state_mut(|s| {
-                        if let Some(d) = s.store.downloads.iter_mut().find(|d| d.id == id) { d.state = "进行中".into(); }
-                    });
+                    let multithread = rec.as_ref().map(|r| r.2).unwrap_or(false);
+                    if multithread && control.is_none() {
+                        if let Some((url, path, _, _)) = rec.clone() {
+                            with_state_mut(|s| {
+                                if let Some(d) = s.store.downloads.iter_mut().find(|d| d.id == id) {
+                                    d.state = "进行中".into();
+                                }
+                            });
+                            // resume from .part/.part.meta on worker threads
+                            start_multithread_download(
+                                id,
+                                origin_tab.unwrap_or(tab_id),
+                                url,
+                                PathBuf::from(path),
+                                None,
+                                referer,
+                            );
+                        }
+                    } else if let Some(op) = op {
+                        unsafe { let _ = op.Resume(); }
+                        with_state_mut(|s| {
+                            if let Some(d) = s.store.downloads.iter_mut().find(|d| d.id == id) {
+                                d.state = "进行中".into();
+                            }
+                        });
+                    }
                 }
                 "dl_cancel" => {
+                    if let Some(ctrl) = &control {
+                        ctrl.cancelled.store(true, Ordering::Relaxed);
+                    }
                     if let Some(op) = op { unsafe { let _ = op.Cancel(); } }
                     with_state_mut(|s| {
-                        if let Some(d) = s.store.downloads.iter_mut().find(|d| d.id == id) { d.state = "已取消".into(); }
+                        if let Some(d) = s.store.downloads.iter_mut().find(|d| d.id == id) {
+                            d.state = "已取消".into();
+                            d.speed = 0;
+                        }
                         s.download_ops.remove(&id);
                     });
                 }
@@ -3604,6 +4392,18 @@ fn handle_action(tab_id: u64, source: String, text: String) {
                     }
                 }
                 "dl_remove" => {
+                    if let Some(ctrl) = &control {
+                        ctrl.cancelled.store(true, Ordering::Relaxed);
+                    }
+                    // removing an unfinished multi-thread record also
+                    // drops its .part/.part.meta (completed file stays)
+                    if let Some((_, path, multithread, state)) = &rec {
+                        if *multithread && state != "已完成" && !path.is_empty() {
+                            let dest = PathBuf::from(path);
+                            let _ = std::fs::remove_file(dl_part_path(&dest));
+                            let _ = std::fs::remove_file(dl_meta_path(&dest));
+                        }
+                    }
                     with_state_mut(|s| {
                         s.store.downloads.retain(|d| d.id != id);
                         s.download_ops.remove(&id);
@@ -3797,6 +4597,7 @@ fn handle_action(tab_id: u64, source: String, text: String) {
                 user: js_str(&v, "pw_user"),
                 pass: js_str(&v, "pw_pass"),
                 note: js_str(&v, "pw_note"),
+                last_used: now_secs(),
             };
             if entry.site.is_empty() || entry.pass.is_empty() {
                 set_msg("网站和密码都要填。", true);
@@ -3823,6 +4624,8 @@ fn handle_action(tab_id: u64, source: String, text: String) {
             match entry {
                 Some(e) => {
                     autofill(&e);
+                    let host = pw_entry_host(&e.site);
+                    pw_touch_last_used(&host, &e.user);
                     set_msg("已尝试填充到最近打开的网页表单；没填上请先切到登录页再点填充。", false);
                 }
                 None => set_msg("密码条目不存在。", true),
@@ -3892,6 +4695,7 @@ fn handle_action(tab_id: u64, source: String, text: String) {
                 user: js_str(&v, "user"),
                 pass: js_str(&v, "pass"),
                 note: String::new(),
+                last_used: now_secs(),
             };
             if entry.pass.is_empty() {
                 msg_box("当前页没有找到已填写的密码框。先在登录页填好账号密码，再点主菜单「保存当前页密码」。", MB_OK | MB_ICONINFORMATION);
@@ -3903,6 +4707,23 @@ fn handle_action(tab_id: u64, source: String, text: String) {
                 });
                 vault_save();
                 msg_box(&format!("已保存 {site} 的账号密码到本地密码库。"), MB_OK | MB_ICONINFORMATION);
+            }
+        }
+        "pw-captured" | "pw_captured" => {
+            pw_on_captured(&source, &js_str(&v, "user"), &js_str(&v, "pass"));
+        }
+        "pw-login-detected" | "pw_login_detected" => {
+            pw_on_login_detected(tab_id, &source);
+        }
+        "pw-fill-request" | "pw_fill_request" => {
+            pw_on_fill_request(tab_id, &source, &js_str(&v, "user"));
+        }
+        "pw-filled" | "pw_filled" => {
+            // fill script confirms the fill; bump last_used (no pass here)
+            let host = logic::host_of(&source);
+            let user = js_str(&v, "user");
+            if !host.is_empty() {
+                pw_touch_last_used(&host, &user);
             }
         }
         "reading_content" => {
@@ -3980,6 +4801,15 @@ fn handle_action(tab_id: u64, source: String, text: String) {
             with_state_mut(|s| {
                 s.store.settings.engine = js_str(&v, "engine");
                 s.store.settings.download_dir = js_str(&v, "download_dir").trim().to_string();
+                if let Some(on) = js_bool(&v, "download_ask") {
+                    s.store.settings.download_ask = on;
+                }
+                if let Some(on) = js_bool(&v, "download_multithread") {
+                    s.store.settings.download_multithread = on;
+                }
+                if let Ok(w) = js_str(&v, "sidebar_width").parse::<i32>() {
+                    s.store.settings.sidebar_width = logic::sidebar_width_clamp(w);
+                }
                 let hp = js_str(&v, "homepage").trim().to_string();
                 s.store.settings.homepage = if hp.is_empty() { "home".into() } else { hp };
                 s.store.settings.restore_tabs = js_str(&v, "restore_tabs") == "yes";
@@ -4021,6 +4851,12 @@ fn handle_action(tab_id: u64, source: String, text: String) {
                 }
             });
             save_store();
+            if js_str(&v, "sidebar_width").parse::<i32>().is_ok() {
+                let w = with_state(|s| s.store.settings.sidebar_width).unwrap_or(170);
+                SIDEBAR_WIDTH.with(|c| c.set(logic::sidebar_width_clamp(w)));
+                layout();
+                refresh_tab_buttons();
+            }
             set_msg("设置已保存。", false);
             refresh_active_panel();
         }
@@ -4621,6 +5457,366 @@ fn import_backup_bytes(data: &[u8]) -> std::result::Result<String, String> {
     ))
 }
 
+// ---------- smart passwords (v1.2.0) ----------
+// Capture: an injected script watches login/register form submits
+// (button-click fallback for SPA forms) and posts pw-captured over the
+// existing WebMessage channel. The host validates the site against the
+// message source host, honors pw_never_sites, and prompts save /
+// don't save / never for this site (or update when the password
+// changed). Offer: the script posts pw-login-detected when an empty
+// password field appears; if the vault has accounts for the site the
+// host injects an account-picker overlay (usernames only — passwords
+// never enter the page until the user picks an account, then the host
+// fills and the fill script posts pw-filled to bump last_used).
+// Passwords are never written to the log.
+thread_local! {
+    /// (signature hash, when) of the last save prompt, to dedupe
+    /// submit+click double-fires. Hash only, never the password.
+    static PW_LAST_PROMPT: RefCell<Option<(String, Instant)>> = const { RefCell::new(None) };
+    /// Last account offer: (tab, site, offered users, when). A fill
+    /// request is only honored for an account actually offered.
+    static PW_OFFER: RefCell<Option<(u64, String, Vec<String>, Instant)>> =
+        const { RefCell::new(None) };
+}
+
+fn pw_capture_script() -> &'static str {
+    r##"(function(){
+if(window.__mbPwInjected)return;window.__mbPwInjected=true;
+if(!/^https?:$/.test(location.protocol))return;
+function post(o){try{window.chrome.webview.postMessage(JSON.stringify(o));}catch(e){}}
+function visible(el){return !!el&&el.offsetParent!==null&&!el.disabled;}
+function pwField(scope){var list=(scope||document).querySelectorAll('input[type=password]');
+for(var i=0;i<list.length;i++){if(visible(list[i]))return list[i];}return list[0]||null;}
+function userCand(scope){return [].slice.call(scope.querySelectorAll('input')).filter(function(i){
+var t=(i.type||'text').toLowerCase();
+return (t==='text'||t==='email'||t==='tel'||t==='number')&&visible(i);});}
+function userField(pw){var scope=pw&&pw.form?pw.form:document;var cand=userCand(scope);
+if(!cand.length&&scope!==document)cand=userCand(document);
+var pref=cand.filter(function(i){return /user|account|email|phone|mobile|login|账号|帐号|邮箱|手机/i
+.test((i.autocomplete||'')+' '+(i.name||'')+' '+(i.id||'')+' '+(i.placeholder||''));});
+if(pref.length)return pref[0];
+var before=cand.filter(function(i){return pw&&(i.compareDocumentPosition(pw)&4);});
+return before[before.length-1]||cand[0]||null;}
+var lastCap='',lastCapAt=0;
+function capture(){try{var pw=pwField(document);if(!pw||!pw.value)return;
+var u=userField(pw);var user=u?u.value:'';
+var sig=location.hostname+'\n'+user+'\n'+pw.value;var now=Date.now();
+if(sig===lastCap&&now-lastCapAt<8000)return;lastCap=sig;lastCapAt=now;
+post({action:'pw-captured',site:location.hostname,user:user,pass:pw.value});}catch(e){}}
+document.addEventListener('submit',function(){capture();},true);
+document.addEventListener('click',function(e){try{
+var el=e.target&&e.target.closest?e.target.closest('button,input[type=submit],input[type=button],[role=button]'):null;
+if(!el)return;var type=(el.type||'').toLowerCase();
+var text=((el.innerText||el.value||'')+'').trim();
+var loginText=/登录|登陆|注册|sign\s*in|log\s*in|register|sign\s*up|提交/i.test(text);
+if(type!=='submit'&&!loginText)return;
+if(!pwField(document))return;capture();}catch(err){}},true);
+var offeredFor='',lastDetect=0;
+function detect(){try{var now=Date.now();if(now-lastDetect<800)return;lastDetect=now;
+if(document.getElementById('__mbPwOffer'))return;
+var pw=pwField(document);if(!pw||pw.value)return;
+var key=location.hostname+location.pathname;if(offeredFor===key)return;offeredFor=key;
+post({action:'pw-login-detected',site:location.hostname});}catch(e){}}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',detect);else detect();
+try{new MutationObserver(function(){detect();}).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}
+setTimeout(detect,1200);setTimeout(detect,3500);
+})();"##
+}
+
+/// Host part of a vault entry's site field ("example.com", a URL, ...).
+fn pw_entry_host(site: &str) -> String {
+    let s = site.trim();
+    if s.contains("://") {
+        logic::host_of(s)
+    } else {
+        logic::host_of(&format!("https://{s}/"))
+    }
+}
+
+/// Does a vault entry belong to this page host? Exact host or a
+/// parent/child domain relationship (login.example.com ~ example.com).
+fn pw_site_matches(entry_site: &str, host: &str) -> bool {
+    if host.is_empty() {
+        return false;
+    }
+    let eh = pw_entry_host(entry_site);
+    !eh.is_empty()
+        && (eh == host
+            || host.ends_with(&format!(".{eh}"))
+            || eh.ends_with(&format!(".{host}")))
+}
+
+fn pw_touch_last_used(host: &str, user: &str) {
+    let changed = with_state_mut(|s| {
+        let mut changed = false;
+        for e in s.vault.iter_mut() {
+            if e.user == user && pw_site_matches(&e.site, host) && e.last_used != now_secs() {
+                e.last_used = now_secs();
+                changed = true;
+            }
+        }
+        changed
+    }).unwrap_or(false);
+    if changed {
+        vault_save();
+    }
+}
+
+fn pw_on_captured(source: &str, user: &str, pass: &str) {
+    // The message source host is authoritative; a page cannot ask to
+    // save a password for some other site.
+    let host = logic::host_of(source);
+    if host.is_empty() || pass.is_empty() {
+        return;
+    }
+    let (private, locked, never, existing) = with_state(|s| {
+        (
+            s.private,
+            s.vault_locked,
+            s.store.pw_never_sites.iter().any(|x| pw_site_matches(x, &host)),
+            s.vault.iter()
+                .find(|e| e.user == user && pw_site_matches(&e.site, &host))
+                .map(|e| e.pass.clone()),
+        )
+    }).unwrap_or((true, true, true, None));
+    if private || locked || never {
+        return;
+    }
+    if existing.as_deref() == Some(pass) {
+        return; // already saved, unchanged: never prompt
+    }
+    // dedupe submit+click / redirect double-fires (hash only)
+    let sig = logic::hex_encode(&logic::sha256(
+        format!("{host}\n{user}\n{pass}").as_bytes(),
+    ));
+    let dup = PW_LAST_PROMPT.with(|c| {
+        c.try_borrow().ok()
+            .and_then(|c| c.as_ref().map(|(s, t)| *s == sig && t.elapsed() < Duration::from_secs(60)))
+            .unwrap_or(false)
+    });
+    if dup {
+        return;
+    }
+    PW_LAST_PROMPT.with(|c| {
+        if let Ok(mut c) = c.try_borrow_mut() {
+            *c = Some((sig, Instant::now()));
+        }
+    });
+    let user_label = if user.is_empty() { "（未填账号）" } else { user };
+    if existing.is_some() {
+        // same site+user, different password: ask to update
+        let r = msg_box(
+            &format!("{host} 账号 {user_label} 的密码好像变了。\n\n更新密码库里保存的密码吗？"),
+            MB_YESNO | MB_ICONQUESTION,
+        );
+        if r == IDYES {
+            with_state_mut(|s| {
+                for e in s.vault.iter_mut() {
+                    if e.user == user && pw_site_matches(&e.site, &host) {
+                        e.pass = pass.to_string();
+                        e.last_used = now_secs();
+                    }
+                }
+            });
+            vault_save();
+            log(&format!("pw: updated saved password for {host}"));
+        }
+        return;
+    }
+    // new site+user: 保存 / 不保存 / 永不保存此站
+    let r = msg_box(
+        &format!(
+            "保存 {host} 的账号密码到本地密码库吗？\n账号：{user_label}\n\n\
+             点「是」= 保存\n点「否」= 这次不保存\n点「取消」= 永不保存这个网站"
+        ),
+        MB_YESNOCANCEL | MB_ICONQUESTION,
+    );
+    match r {
+        IDYES => {
+            with_state_mut(|s| {
+                s.vault.push(VaultEntry {
+                    site: host.clone(),
+                    user: user.to_string(),
+                    pass: pass.to_string(),
+                    note: String::new(),
+                    last_used: now_secs(),
+                });
+            });
+            vault_save();
+            log(&format!("pw: saved password for {host}"));
+        }
+        IDCANCEL => {
+            with_state_mut(|s| {
+                if !s.store.pw_never_sites.contains(&host) {
+                    s.store.pw_never_sites.push(host.clone());
+                }
+            });
+            save_store();
+            log(&format!("pw: never-save set for {host}"));
+        }
+        _ => {}
+    }
+}
+
+fn pw_on_login_detected(tab_id: u64, source: &str) {
+    let host = logic::host_of(source);
+    if host.is_empty() {
+        return;
+    }
+    let (private, locked, mut accounts) = with_state(|s| {
+        (
+            s.private,
+            s.vault_locked,
+            s.vault.iter()
+                .filter(|e| pw_site_matches(&e.site, &host))
+                .map(|e| (e.user.clone(), e.last_used))
+                .collect::<Vec<_>>(),
+        )
+    }).unwrap_or((true, true, Vec::new()));
+    if private || locked || accounts.is_empty() {
+        return;
+    }
+    // most recently used first; one row per user
+    accounts.sort_by(|a, b| b.1.cmp(&a.1));
+    let mut seen_users: Vec<String> = Vec::new();
+    accounts.retain(|(u, _)| {
+        if seen_users.contains(u) {
+            false
+        } else {
+            seen_users.push(u.clone());
+            true
+        }
+    });
+    // don't re-offer to the same tab+site within 30s (overlay closed)
+    let recent = PW_OFFER.with(|c| {
+        c.try_borrow().ok()
+            .and_then(|c| c.as_ref().map(|(t, h, _, at)| {
+                *t == tab_id && *h == host && at.elapsed() < Duration::from_secs(30)
+            }))
+            .unwrap_or(false)
+    });
+    if recent {
+        return;
+    }
+    let users: Vec<String> = accounts.iter().map(|(u, _)| u.clone()).collect();
+    PW_OFFER.with(|c| {
+        if let Ok(mut c) = c.try_borrow_mut() {
+            *c = Some((tab_id, host.clone(), users, Instant::now()));
+        }
+    });
+    let tz = net::local_tz_offset_minutes();
+    let rows: Vec<serde_json::Value> = accounts.iter().map(|(user, last)| {
+        let when = if *last == 0 {
+            "还没用过".to_string()
+        } else {
+            format!("最近使用 {}", logic::onetab_group_label(*last, now_secs(), tz))
+        };
+        serde_json::json!({
+            "user": user,
+            "initial": user.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+            "when": when,
+        })
+    }).collect();
+    let js = format!(
+        r##"(function(){{
+if(document.getElementById('__mbPwOffer'))return;
+var rows={rows};var host={host};
+var box=document.createElement('div');box.id='__mbPwOffer';
+box.style.cssText='position:fixed;top:14px;right:14px;z-index:2147483647;background:#fff;color:#1c2330;'
++'border:1px solid #d5dce8;border-radius:14px;box-shadow:0 8px 28px rgba(20,30,50,.22);'
++'font:13px "Microsoft YaHei UI",sans-serif;padding:10px;min-width:230px;max-width:320px';
+var head=document.createElement('div');
+head.style.cssText='display:flex;justify-content:space-between;align-items:center;margin-bottom:6px';
+var title=document.createElement('span');
+title.textContent=rows.length>1?('已保存账号 · '+host):('填入已保存账号 · '+host);
+title.style.cssText='font-weight:600';
+var close=document.createElement('span');close.textContent='✕';
+close.style.cssText='cursor:pointer;color:#8a94a6;padding:0 4px';
+close.onclick=function(){{box.remove();}};
+head.appendChild(title);head.appendChild(close);box.appendChild(head);
+rows.forEach(function(r){{
+var row=document.createElement('div');
+row.style.cssText='display:flex;align-items:center;gap:10px;padding:7px 8px;border-radius:10px;cursor:pointer';
+row.onmouseover=function(){{row.style.background='#eef2f9';}};
+row.onmouseout=function(){{row.style.background='';}};
+var av=document.createElement('div');av.textContent=r.initial;
+av.style.cssText='width:32px;height:32px;border-radius:50%;background:#2f7de1;color:#fff;'
++'display:flex;align-items:center;justify-content:center;font-weight:600;flex:none';
+var mid=document.createElement('div');mid.style.cssText='min-width:0';
+var u=document.createElement('div');u.textContent=r.user||'（未填账号）';
+u.style.cssText='white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+var w=document.createElement('div');w.textContent=r.when;
+w.style.cssText='color:#8a94a6;font-size:12px';
+mid.appendChild(u);mid.appendChild(w);
+row.appendChild(av);row.appendChild(mid);
+row.onclick=function(){{box.remove();
+try{{window.chrome.webview.postMessage(JSON.stringify(
+{{action:'pw-fill-request',site:host,user:r.user}}));}}catch(e){{}}}};
+box.appendChild(row);}});
+(document.body||document.documentElement).appendChild(box);
+}})();"##,
+        rows = serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()),
+        host = serde_json::to_string(&host).unwrap_or_default(),
+    );
+    if let Some(wv) = tab_webview(tab_id) {
+        let w = wide(&js);
+        unsafe {
+            let _ = wv.ExecuteScript(PCWSTR(w.as_ptr()), None::<&ICoreWebView2ExecuteScriptCompletedHandler>);
+        }
+    }
+    log(&format!("pw: offered {} saved account(s) for {host}", accounts.len()));
+}
+
+fn pw_on_fill_request(tab_id: u64, source: &str, user: &str) {
+    let host = logic::host_of(source);
+    if host.is_empty() {
+        return;
+    }
+    // only honor a pick from an offer we actually showed this tab
+    let offered = PW_OFFER.with(|c| {
+        c.try_borrow().ok()
+            .and_then(|c| c.as_ref().map(|(t, h, users, at)| {
+                *t == tab_id && *h == host && users.iter().any(|u| u == user)
+                    && at.elapsed() < Duration::from_secs(300)
+            }))
+            .unwrap_or(false)
+    });
+    if !offered {
+        log("pw: fill request without a matching offer, ignored");
+        return;
+    }
+    let entry = with_state(|s| {
+        s.vault.iter()
+            .find(|e| e.user == user && pw_site_matches(&e.site, &host))
+            .cloned()
+    }).flatten();
+    let Some(entry) = entry else { return };
+    if let Some(wv) = tab_webview(tab_id) {
+        // fill only, never submit; the script posts pw-filled after
+        let js = format!(
+            r##"(function(){{var u={user},p={pass},host={host};
+var pw=document.querySelector('input[type=password]');
+var inputs=[].slice.call(document.querySelectorAll('input'));
+var userEl=inputs.filter(function(i){{return /text|email|tel|number/.test(i.type||'text')&&i.offsetParent!==null;}})[0];
+function set(el,val){{if(!el)return;el.focus();el.value=val;
+el.dispatchEvent(new Event('input',{{bubbles:true}}));
+el.dispatchEvent(new Event('change',{{bubbles:true}}));}}
+set(userEl,u);set(pw,p);
+try{{window.chrome.webview.postMessage(JSON.stringify(
+{{action:'pw-filled',site:host,user:u}}));}}catch(e){{}}}})();"##,
+            user = serde_json::to_string(&entry.user).unwrap_or_default(),
+            pass = serde_json::to_string(&entry.pass).unwrap_or_default(),
+            host = serde_json::to_string(&host).unwrap_or_default(),
+        );
+        let w = wide(&js);
+        unsafe {
+            let _ = wv.ExecuteScript(PCWSTR(w.as_ptr()), None::<&ICoreWebView2ExecuteScriptCompletedHandler>);
+        }
+    }
+    pw_touch_last_used(&host, user);
+    log(&format!("pw: filled saved account for {host}"));
+}
+
 fn autofill(entry: &VaultEntry) {
     // Fill the most recent web tab (panel tab is active when clicked).
     let target = with_state(|s| {
@@ -5184,10 +6380,10 @@ fn menu_command(index: usize) {
         13 => {
             let host = active_webview().map(|x| logic::host_of(&x.3)).unwrap_or_default();
             let entry = with_state(|s| {
-                s.vault.iter().find(|e| {
-                    let site_host = logic::host_of(&format!("https://{}", e.site.trim_start_matches("https://").trim_start_matches("http://")));
-                    !host.is_empty() && (host == site_host || host.ends_with(&format!(".{site_host}")) || e.site.contains(&host))
-                }).cloned()
+                s.vault.iter()
+                    .filter(|e| pw_site_matches(&e.site, &host))
+                    .max_by_key(|e| e.last_used)
+                    .cloned()
             }).flatten();
             match entry {
                 Some(e) => {
@@ -5202,6 +6398,7 @@ fn menu_command(index: usize) {
                         serde_json::to_string(&e.pass).unwrap_or_default()
                     );
                     execute_in_active(&js);
+                    pw_touch_last_used(&host, &e.user);
                 }
                 None => { msg_box("密码库里没有这个网站的账号。先在登录页填好后用「保存当前页密码」，或到密码库手动添加。", MB_OK | MB_ICONINFORMATION); }
             }
@@ -5321,11 +6518,22 @@ struct TipState {
     since: Option<Instant>,
     shown_for: isize,
     text: String,
+    // v1.2.0 sidebar tab tip: full title (marquee when too wide),
+    // URL, and status line.
+    is_tab: bool,
+    tab_title: String,
+    tab_url: String,
+    tab_status: String,
+    marquee: i32,
+    title_w: i32,
+    tip_w: i32,
 }
 thread_local! {
     static TIP: RefCell<TipState> = const { RefCell::new(TipState {
         win: 0, main: 0, targets: Vec::new(), hover: 0, since: None,
         shown_for: 0, text: String::new(),
+        is_tab: false, tab_title: String::new(), tab_url: String::new(),
+        tab_status: String::new(), marquee: 0, title_w: 0, tip_w: 0,
     }) };
     static COLLAPSE_BTN_HWND: Cell<isize> = const { Cell::new(0) };
 }
@@ -5373,17 +6581,63 @@ extern "system" fn tip_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 let _ = Gdi::SelectObject(hdc, old_p);
                 let _ = Gdi::SelectObject(hdc, old_b);
                 let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(pen.0));
-                let text = TIP.with(|t| t.try_borrow().map(|t| t.text.clone()).unwrap_or_default());
-                let mut buf: Vec<u16> = text.encode_utf16().collect();
-                let font = ui_font(12, false);
-                let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
+                let (is_tab, text, tab_title, tab_url, tab_status, marquee) = TIP.with(|t| {
+                    t.try_borrow()
+                        .map(|t| (t.is_tab, t.text.clone(), t.tab_title.clone(),
+                                  t.tab_url.clone(), t.tab_status.clone(), t.marquee))
+                        .unwrap_or((false, String::new(), String::new(),
+                                    String::new(), String::new(), 0))
+                });
                 let _ = Gdi::SetBkMode(hdc, Gdi::TRANSPARENT);
-                let _ = Gdi::SetTextColor(hdc, rgb(0x1C, 0x23, 0x30));
-                let mut trc = rc;
-                let _ = Gdi::DrawTextW(hdc, &mut buf, &mut trc,
-                    Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
-                let _ = Gdi::SelectObject(hdc, old_f);
-                let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
+                if is_tab {
+                    // line 1: full title, scrolling (marquee) if too wide
+                    let font = ui_font(13, true);
+                    let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
+                    let _ = Gdi::SetTextColor(hdc, rgb(0x1C, 0x23, 0x30));
+                    let saved = Gdi::SaveDC(hdc);
+                    let _ = Gdi::IntersectClipRect(hdc, rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1);
+                    let mut buf: Vec<u16> = tab_title.encode_utf16().collect();
+                    let mut trc = RECT {
+                        left: rc.left + 10 - marquee, top: rc.top + 5,
+                        right: rc.left + 10 - marquee + 4000, bottom: rc.top + 27,
+                    };
+                    let _ = Gdi::DrawTextW(hdc, &mut buf, &mut trc,
+                        Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                    let _ = Gdi::RestoreDC(hdc, saved);
+                    let _ = Gdi::SelectObject(hdc, old_f);
+                    let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
+                    // line 2: URL, line 3: status
+                    let font = ui_font(12, false);
+                    let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
+                    let _ = Gdi::SetTextColor(hdc, rgb(0x4A, 0x54, 0x68));
+                    let mut buf: Vec<u16> = tab_url.encode_utf16().collect();
+                    let mut trc = RECT {
+                        left: rc.left + 10, top: rc.top + 27,
+                        right: rc.right - 8, bottom: rc.top + 47,
+                    };
+                    let _ = Gdi::DrawTextW(hdc, &mut buf, &mut trc,
+                        Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
+                    let _ = Gdi::SetTextColor(hdc, rgb(0x2F, 0x7D, 0xE1));
+                    let mut buf: Vec<u16> = tab_status.encode_utf16().collect();
+                    let mut trc = RECT {
+                        left: rc.left + 10, top: rc.top + 47,
+                        right: rc.right - 8, bottom: rc.bottom - 3,
+                    };
+                    let _ = Gdi::DrawTextW(hdc, &mut buf, &mut trc,
+                        Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
+                    let _ = Gdi::SelectObject(hdc, old_f);
+                    let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
+                } else {
+                    let mut buf: Vec<u16> = text.encode_utf16().collect();
+                    let font = ui_font(12, false);
+                    let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
+                    let _ = Gdi::SetTextColor(hdc, rgb(0x1C, 0x23, 0x30));
+                    let mut trc = rc;
+                    let _ = Gdi::DrawTextW(hdc, &mut buf, &mut trc,
+                        Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                    let _ = Gdi::SelectObject(hdc, old_f);
+                    let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
+                }
                 let _ = Gdi::EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
@@ -5453,6 +6707,8 @@ fn tip_hide() {
     TIP.with(|t| {
         if let Ok(mut t) = t.try_borrow_mut() {
             t.shown_for = 0;
+            t.is_tab = false;
+            t.marquee = 0;
         }
     });
     if win != 0 {
@@ -5463,8 +6719,26 @@ fn tip_hide() {
 fn tip_text_for(raw: &str) -> String {
     match raw {
         "@star" => if BOOKMARKED.with(|b| b.get()) { "取消收藏".into() } else { "收藏此页".into() },
-        "@collapse" => if SIDEBAR_COLLAPSED.with(|b| b.get()) { "展开侧栏".into() } else { "折叠侧栏".into() },
+        "@collapse" => if sidebar_icon_mode() { "展开侧栏".into() } else { "折叠侧栏".into() },
         other => other.to_string(),
+    }
+}
+
+fn tip_text_width(win: isize, text: &str, px: i32, bold: bool) -> i32 {
+    unsafe {
+        let hdc = Gdi::GetDC(Some(HWND(win as *mut _)));
+        if hdc.0.is_null() {
+            return text.chars().count() as i32 * px;
+        }
+        let font = ui_font(px, bold);
+        let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
+        let buf: Vec<u16> = text.encode_utf16().collect();
+        let mut size = SIZE::default();
+        let _ = Gdi::GetTextExtentPoint32W(hdc, &buf, &mut size);
+        let _ = Gdi::SelectObject(hdc, old_f);
+        let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
+        let _ = Gdi::ReleaseDC(Some(HWND(win as *mut _)), hdc);
+        size.cx
     }
 }
 
@@ -5477,6 +6751,33 @@ fn tip_tick() {
     if win == 0 || main == 0 {
         return;
     }
+    // sidebar tab buttons + their full title/url/status (v1.2.0)
+    let tab_targets: Vec<(isize, String, String, String)> = with_state(|s| {
+        s.tab_btns.iter().filter_map(|(idx, btn, _)| {
+            let t = s.tabs.get(*idx)?;
+            let title = if t.title.is_empty() { "新标签".to_string() } else { t.title.clone() };
+            let url = match &t.kind {
+                TabKind::Web => t.url.clone(),
+                TabKind::Home => "主页".to_string(),
+                TabKind::Panel(k) => panel_title(k).to_string(),
+                TabKind::Reading => "阅读模式".to_string(),
+            };
+            let mut parts: Vec<&str> = Vec::new();
+            if *idx == s.active {
+                parts.push("当前页");
+            }
+            if t.suspended {
+                parts.push("已挂起（省内存）");
+            }
+            if s.split_id.is_some() && *idx == s.active {
+                parts.push("分屏中");
+            }
+            if parts.is_empty() {
+                parts.push("后台标签");
+            }
+            Some((btn.0 as isize, title, url, parts.join(" · ")))
+        }).collect()
+    }).unwrap_or_default();
     unsafe {
         // only while our window is foreground and the cursor is on a button
         let fg = GetForegroundWindow();
@@ -5489,6 +6790,7 @@ fn tip_tick() {
         let mut hit: isize = 0;
         let mut hit_rc = RECT::default();
         let mut hit_raw = String::new();
+        let mut hit_tab: Option<(String, String, String)> = None;
         for (btn, raw) in &targets {
             let bh = HWND(*btn as *mut _);
             if !IsWindowVisible(bh).as_bool() {
@@ -5505,6 +6807,23 @@ fn tip_tick() {
             }
         }
         if hit == 0 {
+            for (btn, title, url, status) in &tab_targets {
+                let bh = HWND(*btn as *mut _);
+                if !IsWindowVisible(bh).as_bool() {
+                    continue;
+                }
+                let mut rc = RECT::default();
+                if GetWindowRect(bh, &mut rc).is_ok()
+                    && pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom
+                {
+                    hit = *btn;
+                    hit_rc = rc;
+                    hit_tab = Some((title.clone(), url.clone(), status.clone()));
+                    break;
+                }
+            }
+        }
+        if hit == 0 {
             if shown_for != 0 { tip_hide(); }
             TIP.with(|t| { if let Ok(mut t) = t.try_borrow_mut() { t.hover = 0; t.since = None; } });
             return;
@@ -5517,24 +6836,61 @@ fn tip_tick() {
             return;
         }
         let rested = since.map(|s| s.elapsed() >= Duration::from_millis(500)).unwrap_or(false);
-        if !rested || shown_for == hit {
+        if !rested {
             return;
         }
-        // show below the button (above it if that would leave the screen)
-        let text = tip_text_for(&hit_raw);
-        let buf: Vec<u16> = text.encode_utf16().collect();
-        let hdc = Gdi::GetDC(Some(HWND(win as *mut _)));
-        let font = ui_font(12, false);
-        let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
-        let mut size = SIZE::default();
-        let _ = Gdi::GetTextExtentPoint32W(hdc, &buf, &mut size);
-        let _ = Gdi::SelectObject(hdc, old_f);
-        let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
-        let _ = Gdi::ReleaseDC(Some(HWND(win as *mut _)), hdc);
-        let w = size.cx + 20;
-        let h = 26;
+        if shown_for == hit {
+            // marquee: scroll an over-wide tab title, then loop
+            let advance = TIP.with(|t| {
+                t.try_borrow_mut().ok().and_then(|mut t| {
+                    if t.is_tab && t.title_w > t.tip_w - 20 {
+                        t.marquee += 3;
+                        if t.marquee > t.title_w - (t.tip_w - 20) + 36 {
+                            t.marquee = 0;
+                        }
+                        Some(())
+                    } else {
+                        None
+                    }
+                })
+            });
+            if advance.is_some() {
+                let _ = Gdi::InvalidateRect(Some(HWND(win as *mut _)), None, false);
+            }
+            return;
+        }
         let screen_w = GetSystemMetrics(SM_CXSCREEN);
         let screen_h = GetSystemMetrics(SM_CYSCREEN);
+        if let Some((title, url, status)) = hit_tab {
+            // tab tip: right of the sidebar button, three lines
+            let title_w = tip_text_width(win, &title, 13, true);
+            let url_w = tip_text_width(win, &url, 12, false);
+            let w = (title_w.max(url_w) + 24).clamp(240, 380);
+            let h = 70;
+            let mut x = hit_rc.right + 10;
+            if x + w > screen_w {
+                x = (hit_rc.left - w - 10).max(2);
+            }
+            let y = hit_rc.top.clamp(2, (screen_h - h - 2).max(2));
+            TIP.with(|t| { if let Ok(mut t) = t.try_borrow_mut() {
+                t.is_tab = true;
+                t.tab_title = title;
+                t.tab_url = url;
+                t.tab_status = status;
+                t.marquee = 0;
+                t.title_w = title_w;
+                t.tip_w = w;
+                t.shown_for = hit;
+            } });
+            let _ = SetWindowPos(HWND(win as *mut _), Some(HWND_TOPMOST), x, y, w, h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = Gdi::InvalidateRect(Some(HWND(win as *mut _)), None, true);
+            return;
+        }
+        // toolbar tip: below the button (above it if that would leave the screen)
+        let text = tip_text_for(&hit_raw);
+        let w = tip_text_width(win, &text, 12, false) + 20;
+        let h = 26;
         let mut x = (hit_rc.left + hit_rc.right) / 2 - w / 2;
         x = x.clamp(2, (screen_w - w - 2).max(2));
         let mut y = hit_rc.bottom + 6;
@@ -5542,13 +6898,13 @@ fn tip_tick() {
             y = hit_rc.top - h - 6;
         }
         TIP.with(|t| { if let Ok(mut t) = t.try_borrow_mut() {
+            t.is_tab = false;
             t.text = text;
             t.shown_for = hit;
         } });
         let _ = SetWindowPos(HWND(win as *mut _), Some(HWND_TOPMOST), x, y, w, h,
             SWP_NOACTIVATE | SWP_SHOWWINDOW);
         let _ = Gdi::InvalidateRect(Some(HWND(win as *mut _)), None, true);
-        let _ = buf;
     }
 }
 
@@ -5592,9 +6948,35 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 }
                 LRESULT(if focused { b_focus } else { b_norm })
             }
+            WM_LBUTTONDBLCLK => {
+                // double-click the sidebar edge: back to default 170px
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let sw = sidebar_w();
+                if x >= sw - 6 && x <= sw + 2 {
+                    SIDEBAR_DRAG.with(|c| c.set(false));
+                    SIDEBAR_COLLAPSED.with(|c| c.set(false));
+                    SIDEBAR_WIDTH.with(|c| c.set(170));
+                    with_state_mut(|s| {
+                        s.store.settings.sidebar_width = 170;
+                        s.store.settings.sidebar_collapsed = false;
+                    });
+                    save_store();
+                    layout();
+                    refresh_tab_buttons();
+                    return LRESULT(0);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             WM_LBUTTONDOWN => {
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                // sidebar right-edge 6px drag strip (v1.2.0)
+                let sw = sidebar_w();
+                if x >= sw - 6 && x <= sw + 2 {
+                    SIDEBAR_DRAG.with(|c| c.set(true));
+                    let _ = SetCapture(hwnd);
+                    return LRESULT(0);
+                }
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
                 let (_, _, divider_x, _, _, _) = split_geometry(rc.right);
@@ -5620,6 +7002,27 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_MOUSEMOVE => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                if SIDEBAR_DRAG.with(|c| c.get()) {
+                    // live drag: clamp 52..420, <=64 becomes icon mode;
+                    // dragging a collapsed sidebar wide re-expands it.
+                    // No STATE borrow is held across layout()/Win32 calls.
+                    let w = logic::sidebar_width_clamp(x);
+                    if SIDEBAR_COLLAPSED.with(|c| c.get()) && w > 64 {
+                        SIDEBAR_COLLAPSED.with(|c| c.set(false));
+                    }
+                    SIDEBAR_WIDTH.with(|c| c.set(w));
+                    layout();
+                    return LRESULT(0);
+                }
+                // resize cursor over the sidebar edge strip
+                let sw = sidebar_w();
+                if x >= sw - 6 && x <= sw + 2 {
+                    if let Ok(cur) = LoadCursorW(None, IDC_SIZEWE) {
+                        let _ = SetCursor(Some(cur));
+                    }
+                    return LRESULT(0);
+                }
                 let dragging = with_state(|s| s.drag_divider).unwrap_or(false);
                 if dragging {
                     let x = (lparam.0 & 0xffff) as i16 as i32;
@@ -5635,9 +7038,24 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_LBUTTONUP => {
+                if SIDEBAR_DRAG.with(|c| c.get()) {
+                    SIDEBAR_DRAG.with(|c| c.set(false));
+                    let _ = ReleaseCapture();
+                    // persist width (+ collapsed flag if drag re-expanded)
+                    let w = SIDEBAR_WIDTH.with(|c| c.get());
+                    let collapsed = SIDEBAR_COLLAPSED.with(|c| c.get());
+                    with_state_mut(|s| {
+                        s.store.settings.sidebar_width = logic::sidebar_width_clamp(w);
+                        s.store.settings.sidebar_collapsed = collapsed;
+                    });
+                    save_store();
+                    refresh_tab_buttons();
+                    return LRESULT(0);
+                }
                 if with_state(|s| s.drag_divider).unwrap_or(false) {
                     with_state_mut(|s| s.drag_divider = false);
                     let _ = ReleaseCapture();
+                    save_last_tabs(); // persist split ratio
                     return LRESULT(0);
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -5666,9 +7084,22 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     ID_SPLIT => toggle_split(),
                     ID_ONETAB => collect_onetab(),
                     ID_COLLAPSE => {
-                        let collapsed = !SIDEBAR_COLLAPSED.with(|b| b.get());
-                        SIDEBAR_COLLAPSED.with(|b| b.set(collapsed));
-                        with_state_mut(|s| s.store.settings.sidebar_collapsed = collapsed);
+                        if sidebar_icon_mode() {
+                            // expand: uncollapse, and if the stored width
+                            // is icon-narrow restore the default 170
+                            SIDEBAR_COLLAPSED.with(|b| b.set(false));
+                            if logic::sidebar_is_icon(SIDEBAR_WIDTH.with(|c| c.get())) {
+                                SIDEBAR_WIDTH.with(|c| c.set(170));
+                            }
+                        } else {
+                            SIDEBAR_COLLAPSED.with(|b| b.set(true));
+                        }
+                        let collapsed = SIDEBAR_COLLAPSED.with(|b| b.get());
+                        let w = SIDEBAR_WIDTH.with(|c| c.get());
+                        with_state_mut(|s| {
+                            s.store.settings.sidebar_collapsed = collapsed;
+                            s.store.settings.sidebar_width = logic::sidebar_width_clamp(w);
+                        });
                         save_store();
                         update_collapse_tooltip(collapsed);
                         layout();
@@ -5779,6 +7210,7 @@ fn main() {
     // official Median icon from exe resources (id 1, see app.rc)
     let app_icon = unsafe { LoadIconW(Some(hinstance), PCWSTR(1 as *const u16)) }.unwrap_or_default();
     let wc = WNDCLASSW {
+        style: WNDCLASS_STYLES(0x0008), // CS_DBLCLKS (sidebar edge double-click)
         lpfnWndProc: Some(wnd_proc),
         hInstance: hinstance,
         lpszClassName: PCWSTR(class_name.as_ptr()),
@@ -5842,6 +7274,7 @@ fn main() {
     if let Some(note) = migrate_note { log(&note); }
     let store = if private { Store::default() } else { Store::load(&data_dir) };
     SIDEBAR_COLLAPSED.with(|b| b.set(store.settings.sidebar_collapsed));
+    SIDEBAR_WIDTH.with(|c| c.set(logic::sidebar_width_clamp(store.settings.sidebar_width)));
     if let Some(c) = logic::parse_hex_color(&store.settings.theme_color) {
         THEME_PRIMARY.with(|t| t.set(c));
     }
@@ -5928,15 +7361,78 @@ fn main() {
     // background-tab suspension check every 30 seconds
     unsafe { let _ = SetTimer(Some(hwnd), TIMER_SUSPEND, 30_000, None); }
 
-    // initial tabs
-    let (restore, last_tabs, homepage) = with_state(|s| {
-        (s.store.settings.restore_tabs, s.store.last_tabs.clone(), s.store.settings.homepage.clone())
-    }).unwrap_or((false, Vec::new(), "home".into()));
+    // initial tabs: v1.2.0 always restores the last session (tabs +
+    // active + split) regardless of the old restore_tabs switch;
+    // private windows never restore.
+    let (last_tabs, homepage) = with_state(|s| {
+        (s.store.last_tabs.clone(), s.store.settings.homepage.clone())
+    }).unwrap_or((Vec::new(), "home".into()));
     let mut opened = false;
-    if restore && !private && !last_tabs.is_empty() {
-        for (i, url) in last_tabs.iter().take(12).enumerate() {
-            if create_tab(TabTarget::Url(url.clone()), i == 0).is_ok() {
+    if !private && !last_tabs.is_empty() {
+        let mut entries: Vec<String> = Vec::new();
+        let (mut active_entry, mut split_entry, mut ratio, mut focus) =
+            (0usize, String::new(), 0.5f64, false);
+        for e in &last_tabs {
+            if let Some(meta) = e.strip_prefix("meta:") {
+                // split=<entry> is last and may itself contain ';'
+                let (head, split_part) = match meta.split_once(";split=") {
+                    Some((h, sp)) => (h, Some(sp.to_string())),
+                    None => (meta, None),
+                };
+                if let Some(sp) = split_part {
+                    split_entry = sp;
+                }
+                for part in head.split(';') {
+                    if let Some(v) = part.strip_prefix("active=") {
+                        active_entry = v.parse().unwrap_or(0);
+                    } else if let Some(v) = part.strip_prefix("ratio=") {
+                        ratio = logic::split_ratio_clamp(v.parse().unwrap_or(0.5));
+                    } else if let Some(v) = part.strip_prefix("focus=") {
+                        focus = v == "1";
+                    }
+                }
+            } else if e.starts_with("http") || e == "home" || e.starts_with("panel:") {
+                entries.push(e.clone());
+            }
+        }
+        if !entries.is_empty() {
+            SESSION_RESTORING.with(|c| c.set(true));
+            let mut created_ids: Vec<u64> = Vec::new();
+            for entry in entries.iter().take(30) {
+                match create_tab(session_target(entry), false) {
+                    Ok(id) => created_ids.push(id),
+                    Err(e) => log(&format!("session: restore tab failed: {e}")),
+                }
+            }
+            if !split_entry.is_empty() {
+                match create_tab_ex(session_target(&split_entry), false, true) {
+                    Ok(id) => {
+                        with_state_mut(|s| {
+                            s.split_id = Some(id);
+                            s.split_ratio = ratio;
+                            s.focus_right = focus;
+                        });
+                    }
+                    Err(e) => log(&format!("session: restore split failed: {e}")),
+                }
+            }
+            SESSION_RESTORING.with(|c| c.set(false));
+            if !created_ids.is_empty() {
                 opened = true;
+                let active_id = created_ids
+                    .get(active_entry.min(created_ids.len() - 1))
+                    .copied()
+                    .unwrap_or(created_ids[0]);
+                activate_tab_by_id(active_id);
+                with_state_mut(|s| s.focus_right = focus && s.split_id.is_some());
+                layout();
+                sync_address_bar();
+                refresh_tab_buttons();
+                save_last_tabs();
+                log(&format!(
+                    "session: restored {} tabs, active #{}, split={}",
+                    created_ids.len(), active_entry, !split_entry.is_empty()
+                ));
             }
         }
     }

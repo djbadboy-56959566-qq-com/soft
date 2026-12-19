@@ -21,6 +21,9 @@ pub struct HistoryItem {
     pub url: String,
     #[serde(default)]
     pub time: u64,
+    /// Visit count for this URL (v1.2.0; old records default to 1).
+    #[serde(default)]
+    pub count: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -71,6 +74,12 @@ pub struct DownloadRec {
     pub state: String, // 进行中/已暂停/已完成/已取消/已中断
     #[serde(default)]
     pub time: u64,
+    /// Current speed bytes/sec while downloading (v1.2.0).
+    #[serde(default)]
+    pub speed: i64,
+    /// True when handled by the multi-thread segment downloader.
+    #[serde(default)]
+    pub multithread: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -82,6 +91,15 @@ pub struct Settings {
     pub restore_tabs: bool,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    /// Sidebar width px, drag-adjustable (v1.2.0, default 170).
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: i32,
+    /// Ask where to save on every download (v1.2.0).
+    #[serde(default)]
+    pub download_ask: bool,
+    /// Multi-thread segment download acceleration (v1.2.0, default on).
+    #[serde(default = "default_true")]
+    pub download_multithread: bool,
     /// Memory: suspend inactive background tabs (default on).
     #[serde(default = "default_true")]
     pub suspend_enabled: bool,
@@ -123,6 +141,9 @@ impl Default for Settings {
             homepage: "home".into(),
             restore_tabs: false,
             sidebar_collapsed: false,
+            sidebar_width: default_sidebar_width(),
+            download_ask: false,
+            download_multithread: true,
             suspend_enabled: true,
             suspend_minutes: 5,
             limit_renderer: true,
@@ -134,6 +155,10 @@ impl Default for Settings {
             perf_clear_cache_on_exit: true,
         }
     }
+}
+
+fn default_sidebar_width() -> i32 {
+    170
 }
 
 fn default_suspend_minutes() -> u32 {
@@ -221,6 +246,15 @@ pub struct Store {
     /// OneTab collected groups, oldest first.
     #[serde(default)]
     pub onetab: Vec<OneTabGroup>,
+    /// Sites where the user chose "never save password" (v1.2.0).
+    #[serde(default)]
+    pub pw_never_sites: Vec<String>,
+    /// User-defined bookmark group names (v1.2.0).
+    #[serde(default)]
+    pub bookmark_groups: Vec<String>,
+    /// Undo snapshot for one-click bookmark grouping: (url, old folder).
+    #[serde(default)]
+    pub bookmark_group_undo: Vec<(String, String)>,
 }
 
 impl Default for Store {
@@ -263,6 +297,9 @@ impl Default for Store {
             last_tabs: Vec::new(),
             next_download_id: 1,
             onetab: Vec::new(),
+            pw_never_sites: Vec::new(),
+            bookmark_groups: Vec::new(),
+            bookmark_group_undo: Vec::new(),
         }
     }
 }
@@ -399,4 +436,7 @@ pub struct VaultEntry {
     pub pass: String,
     #[serde(default)]
     pub note: String,
+    /// Last fill/save time, for multi-account ordering (v1.2.0).
+    #[serde(default)]
+    pub last_used: u64,
 }

@@ -1,16 +1,16 @@
-# Median Browser Windows V1.1.0
+# Median Browser Windows V1.2.0
 
 轻量浏览器，单个 exe 免安装（UPX 压缩后约 0.4MB），原生 Win32 界面（Rust）+ 系统
 WebView2 渲染，功能对齐安卓版 Median。这是非官方 Windows 版，名字与功能
 对齐开源项目 [bi-box/Median](https://github.com/bi-box/Median)（GPL-3.0）。
 
 **V1.0.0 为 OEM 基线版**：后续版本都在它基础上保留全部功能，
-只增加功能或修正不足，不回滚/删减已有功能。V1.1.0 在 OEM
+只增加功能或修正不足，不回滚/删减已有功能。V1.2.0 在 OEM
 基础上增加主题色换肤、网页翻译、大圆角、性能优化与体积压缩。
 
-当前版本 V1.1.0，下载见
+当前版本 V1.2.0，下载见
 [Releases](https://github.com/djbadboy-56959566-qq-com/soft/releases)
-里的 `dj.MedianBrowser-v1.1.0.exe`，只保留最新一版。
+里的 `dj.MedianBrowser-v1.2.0.exe`，只保留最新一版。
 
 ## 功能
 
@@ -51,7 +51,7 @@ WebView2 渲染，功能对齐安卓版 Median。这是非官方 Windows 版，�
 
 ## 怎么用
 
-1. 下载 `dj.MedianBrowser-v1.1.0.exe`，双击运行，免安装。
+1. 下载 `dj.MedianBrowser-v1.2.0.exe`，双击运行，免安装。
 2. 数据存在系统目录 `%LOCALAPPDATA%\MedianBrowser`，exe 旁边
    不产生任何文件。旧版 exe 旁边的 `MedianBrowser.data` 首次
    运行会自动复制迁移到系统目录，旧文件夹确认无误后可手动删除。
