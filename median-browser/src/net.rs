@@ -543,7 +543,7 @@ struct OpenFileNameW {
 }
 type FileDialogFn = unsafe extern "system" fn(*mut OpenFileNameW) -> i32;
 
-fn file_dialog(owner: HWND, save: bool, title: &str, filter: &str, def_ext: &str) -> Option<String> {
+fn file_dialog(owner: HWND, save: bool, title: &str, filter: &str, def_ext: &str, def_name: &str) -> Option<String> {
     let name: &[u8] = if save { b"GetSaveFileNameW\0" } else { b"GetOpenFileNameW\0" };
     let f: FileDialogFn = unsafe { std::mem::transmute(load("comdlg32.dll", name)?) };
     // filter: "说明\0*.ext\0" pairs, double-null terminated
@@ -556,6 +556,9 @@ fn file_dialog(owner: HWND, save: bool, title: &str, filter: &str, def_ext: &str
     let title_w = wide(title);
     let ext_w = wide(def_ext);
     let mut file_buf = vec![0u16; 4096];
+    for (i, c) in def_name.encode_utf16().take(4000).enumerate() {
+        file_buf[i] = c;
+    }
     let mut ofn = OpenFileNameW {
         l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
         hwnd_owner: owner,
@@ -593,8 +596,11 @@ fn file_dialog(owner: HWND, save: bool, title: &str, filter: &str, def_ext: &str
 }
 
 pub fn open_file_dialog(owner: HWND, title: &str, filter: &str) -> Option<String> {
-    file_dialog(owner, false, title, filter, "")
+    file_dialog(owner, false, title, filter, "", "")
 }
 pub fn save_file_dialog(owner: HWND, title: &str, filter: &str, def_ext: &str) -> Option<String> {
-    file_dialog(owner, true, title, filter, def_ext)
+    file_dialog(owner, true, title, filter, def_ext, "")
+}
+pub fn save_file_dialog_named(owner: HWND, title: &str, filter: &str, def_ext: &str, def_name: &str) -> Option<String> {
+    file_dialog(owner, true, title, filter, def_ext, def_name)
 }

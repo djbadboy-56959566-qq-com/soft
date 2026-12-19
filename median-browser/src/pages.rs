@@ -103,15 +103,21 @@ pub fn home(store: &Store, private: bool, msg: &str) -> String {
 
 pub fn bookmarks(store: &Store, msg: &str) -> String {
     let rows: String = if store.bookmarks.is_empty() {
-        "<div class=\"mut\">还没有书签。浏览网页时点工具栏 ☆ 收藏，或在设置页导入 Via 的 bookmarks.html。</div>".into()
+        "<div class=\"mut\">还没有书签。浏览网页时点工具栏 ☆ 收藏，或点上面「导入书签」。</div>".into()
     } else {
         store.bookmarks.iter().map(|b| format!(
-            "<div class=\"row\"><span><a data-act=\"open_url\" data-url=\"{u}\">{t}</a><div class=\"mut\">{u}</div></span>\
+            "<div class=\"row\"><span><a data-act=\"open_url\" data-url=\"{u}\">{t}</a><div class=\"mut\">{u}{}</div></span>\
              <span class=\"flex\"><button data-act=\"open_url_new\" data-url=\"{u}\">新标签打开</button>\
              <button data-act=\"bookmark_del\" data-url=\"{u}\" data-confirm=\"删除这个书签？\">删除</button></span></div>",
+            if b.folder.is_empty() { String::new() } else { format!(" · {}", esc(&b.folder)) },
             u = esc(&b.url), t = esc(&b.title))).collect()
     };
-    shell("书签", &format!("<h2>书签（{}）</h2><div class=\"card\">{rows}</div>", store.bookmarks.len()), msg, false)
+    shell("书签", &format!(
+        "<h2>书签（{}）</h2><div class=\"flex\" style=\"margin-bottom:10px\">\
+         <button data-act=\"bookmark_import\">导入书签</button>\
+         <select data-field=\"bookmark_export_format\"><option value=\"html\">HTML</option><option value=\"json\">JSON</option></select>\
+         <button data-act=\"bookmark_export\">导出书签</button></div>\
+         <div class=\"card\">{rows}</div>", store.bookmarks.len()), msg, false)
 }
 
 pub fn history(store: &Store, msg: &str) -> String {
@@ -260,6 +266,18 @@ pub fn passwords(entries: &[VaultEntry], vault_locked: bool, msg: &str, is_err: 
          <button data-act=\"pw_import\">导入加密备份（合并）</button></div></div>"), msg, is_err)
 }
 
+fn webdav_status_text(store: &Store) -> String {
+    let wd = &store.webdav;
+    if wd.server.trim().is_empty() || wd.user.trim().is_empty() {
+        return "自动同步已开，填好服务器、账号和应用密码后生效。".into();
+    }
+    if wd.last_sync == 0 {
+        return "尚未同步。".into();
+    }
+    let offset = crate::net::local_tz_offset_minutes();
+    format!("上次同步：{}", onetab_group_label(wd.last_sync, now_secs(), offset))
+}
+
 pub fn settings(store: &Store, data_path: &str, mem_text: &str, msg: &str, is_err: bool) -> String {
     let wd = &store.webdav;
     let st = &store.settings;
@@ -301,13 +319,19 @@ pub fn settings(store: &Store, data_path: &str, mem_text: &str, msg: &str, is_er
          <label>目录</label><input data-field=\"wd_dir\" value=\"{}\" style=\"width:100%\">\
          <label>账号</label><input data-field=\"wd_user\" value=\"{}\" style=\"width:100%\">\
          <label>应用密码（留空表示不修改已保存的）</label><input data-field=\"wd_pass\" type=\"password\" style=\"width:100%\">\
+         <label>自动同步（填好账号后，启动时和数据变更后自动同步合并）</label><select data-field=\"wd_auto\">\
+         <option value=\"yes\"{wd_auto_yes}>开</option><option value=\"no\"{wd_auto_no}>关</option></select>\
+         <div class=\"mut\" style=\"margin-top:6px\">{wd_status}</div>\
          <div class=\"flex\" style=\"margin-top:12px\"><button data-act=\"wd_test\">测试连接</button>\
          <button data-act=\"wd_upload\">上传同步</button><button data-act=\"wd_download\">下载合并</button></div></div>\
-         <div class=\"card\"><b>导入 Via 书签</b><div class=\"mut\">选择 Via 导出的 bookmarks.html，合并导入（重复网址自动跳过，不会删现有书签）。</div>\
-         <div class=\"flex\" style=\"margin-top:8px\"><button data-act=\"import_bookmarks_file\">选择文件导入</button></div>\
-         <label>或粘贴 bookmarks.html 内容</label><textarea data-field=\"import_html\" rows=\"4\"></textarea>\
+         <div class=\"card\"><b>导入书签</b><div class=\"mut\">选择其他浏览器导出的书签文件，合并导入（重复网址自动跳过，不会删现有书签）。</div>\
+         <div class=\"flex\" style=\"margin-top:8px\"><button data-act=\"bookmark_import\">导入书签</button></div>\
+         <label>或粘贴书签文件内容</label><textarea data-field=\"import_html\" rows=\"4\"></textarea>\
          <div style=\"margin-top:8px\"><button data-act=\"import_bookmarks_text\">粘贴导入</button></div></div>\
-         <div class=\"card\"><b>数据与关于</b><div class=\"flex\" style=\"margin-top:8px\">\
+         <div class=\"card\"><b>数据与关于</b><div class=\"mut\">导出备份含书签、历史、常用站、脚本、OneTab 和设置，密码库加密导出，WebDAV 密码不导出；导入为合并恢复，不会删现有数据。</div>\
+         <div class=\"flex\" style=\"margin-top:8px\">\
+         <button data-act=\"backup_export\">导出数据到本地</button>\
+         <button data-act=\"backup_import\">从本地导入恢复</button>\
          <button data-act=\"clear_history\" data-confirm=\"清空全部历史记录？\">清除历史</button>\
          <button data-act=\"clear_cookies\" data-confirm=\"清除全部 Cookie（各网站会退出登录）？\">清除 Cookie</button>\
          <button data-act=\"about\">关于 Median Browser</button></div></div>",
@@ -317,7 +341,10 @@ pub fn settings(store: &Store, data_path: &str, mem_text: &str, msg: &str, is_er
         if store.settings.restore_tabs { "" } else { " selected" },
         if store.settings.restore_tabs { " selected" } else { "" },
         esc(data_path),
-        esc(&wd.server), esc(&wd.dir), esc(&wd.user)), msg, is_err)
+        esc(&wd.server), esc(&wd.dir), esc(&wd.user),
+        wd_auto_yes = if wd.auto_sync { " selected" } else { "" },
+        wd_auto_no = if wd.auto_sync { "" } else { " selected" },
+        wd_status = esc(&webdav_status_text(store))), msg, is_err)
 }
 
 pub fn onetab(store: &Store, tz_offset_minutes: i32, msg: &str, is_err: bool) -> String {

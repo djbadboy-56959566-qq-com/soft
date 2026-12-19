@@ -1,5 +1,29 @@
 # Median Browser Windows 变更记录
 
+## V1.0.0 OEM 基线版 — 2026-12-19（同版自动同步+本地备份+书签导入导出）
+
+在数据改存系统目录基础上同版增加（OEM 功能全保留，声明保留）：
+1. 坚果云 WebDAV 自动同步默认开启（设置页开关）：填好账号后
+   启动时自动同步一次，数据变更后约 30 秒防抖自动上传合并
+   （最短间隔 60 秒、不重叠），未填账号不报错刷屏，失败只写
+   日志，设置页显示上次同步时间。exe 单文件随时可带走，
+   数据靠 WebDAV 同步。
+2. 本地备份：设置页底部「数据与关于」增加导出数据到本地/
+   从本地导入恢复。备份文件 MedianBrowser-backup-日期时间.zip
+   （stored zip 自实现，含书签/历史/常用站/脚本/OneTab/设置/
+   订阅规则，密码库 DPAPI 加密导出，WebDAV 密码不导出）；
+   导入合并恢复不删现有数据，密码库仅恢复到空本地库。
+3. 书签导入/导出：书签页加导入书签/导出书签按钮（界面不列
+   格式清单），导入内部自动识别 Netscape HTML（Chrome/Edge/
+   Firefox/360/QQ/Via 通用）、Chrome Bookmarks JSON、Firefox
+   bookmarks JSON，合并去重保留文件夹；导出时文件类型下拉
+   选 HTML（标准 Netscape 结构含文件夹/添加日期）或 JSON
+   （Chrome roots 结构），别的浏览器可直接导入。设置页导入
+   入口统一走同一导入。
+验证：logic 自测 15 项（新增书签文件夹解析/HTML+JSON 导出/
+zip 往返校验），Chrome/Firefox JSON 样本解析实测，本地编过。
+同版本号在线更新不会提示，需手动下载覆盖。
+
 ## V1.0.0 OEM 基线版 — 2026-12-19（同版数据改存系统目录，不升版本号）
 
 用户选定：数据改存系统目录 `%LOCALAPPDATA%\MedianBrowser`

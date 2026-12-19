@@ -799,6 +799,296 @@ pub fn onetab_group_label(time: u64, now: u64, offset_minutes: i32) -> String {
     }
 }
 
+// ---------- bookmarks: folders, export, zip backup ----------
+
+/// One bookmark for import/export: (title, url, folder path "A/B", added secs).
+pub type BookmarkItem = (String, String, String, u64);
+
+pub fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn attr_value(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let i = lower.find(&format!("{name}="))? + name.len() + 1;
+    let rest = &tag[i..];
+    if let Some(r) = rest.strip_prefix('"') {
+        r.find('"').map(|e| r[..e].to_string())
+    } else if let Some(r) = rest.strip_prefix('\'') {
+        r.find('\'').map(|e| r[..e].to_string())
+    } else {
+        let e = rest.find([' ', '>']).unwrap_or(rest.len());
+        Some(rest[..e].to_string())
+    }
+}
+
+/// Parse Netscape bookmarks HTML (Chrome/Edge/Firefox/360/QQ/Via export)
+/// keeping folder paths and ADD_DATE.
+pub fn parse_bookmarks_html_folders(html: &str) -> Vec<BookmarkItem> {
+    let lower = html.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut stack: Vec<String> = Vec::new();
+    let mut pending_folder: Option<String> = None;
+    let mut pos = 0usize;
+    while pos < html.len() {
+        let rest = &lower[pos..];
+        let next = ["<h3", "</dl", "<dl", "<a "]
+            .iter()
+            .filter_map(|t| rest.find(t).map(|i| (i, *t)))
+            .min_by_key(|(i, _)| *i);
+        let Some((off, tag)) = next else { break };
+        let at = pos + off;
+        match tag {
+            "<h3" => {
+                let gt = lower[at..].find('>').map(|i| at + i + 1).unwrap_or(html.len());
+                let end = lower[gt..].find("</h3").map(|i| gt + i).unwrap_or(html.len());
+                pending_folder = Some(html_unescape(html[gt..end].trim()));
+                pos = end;
+            }
+            "<dl" => {
+                if let Some(f) = pending_folder.take() {
+                    stack.push(f);
+                } else if !stack.is_empty() || at > 0 {
+                    // nested DL without H3 keeps depth balanced with a blank level
+                    // only when already inside a folder; root DL pushes nothing.
+                    if !stack.is_empty() {
+                        stack.push(String::new());
+                    }
+                }
+                pos = at + 3;
+            }
+            "</dl" => {
+                stack.pop();
+                pos = at + 4;
+            }
+            _ => {
+                // <a ...>title</a>
+                let gt = lower[at..].find('>').map(|i| at + i).unwrap_or(html.len());
+                let tag_text = &html[at..gt];
+                let url = attr_value(tag_text, "href").map(|u| html_unescape(u.trim())).unwrap_or_default();
+                let added = attr_value(tag_text, "add_date")
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                let title_start = (gt + 1).min(html.len());
+                let end = lower[title_start..].find("</a").map(|i| title_start + i).unwrap_or(html.len());
+                let title = html_unescape(html[title_start..end].trim());
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    let folder = stack.iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join("/");
+                    out.push((if title.is_empty() { url.clone() } else { title }, url, folder, added));
+                }
+                pos = end;
+            }
+        }
+        if pos <= at {
+            pos = at + 1;
+        }
+    }
+    out
+}
+
+struct FolderNode {
+    name: String,
+    folders: Vec<FolderNode>,
+    items: Vec<BookmarkItem>,
+}
+impl FolderNode {
+    fn child_mut(&mut self, name: &str) -> &mut FolderNode {
+        if let Some(i) = self.folders.iter().position(|f| f.name == name) {
+            &mut self.folders[i]
+        } else {
+            self.folders.push(FolderNode { name: name.into(), folders: Vec::new(), items: Vec::new() });
+            self.folders.last_mut().unwrap()
+        }
+    }
+}
+fn folder_tree(items: &[BookmarkItem]) -> FolderNode {
+    let mut root = FolderNode { name: String::new(), folders: Vec::new(), items: Vec::new() };
+    for item in items {
+        let mut node = &mut root;
+        for part in item.2.split('/').filter(|s| !s.trim().is_empty()) {
+            node = node.child_mut(part.trim());
+        }
+        node.items.push(item.clone());
+    }
+    root
+}
+
+/// Standard Netscape bookmark file other browsers can import.
+pub fn export_bookmarks_html(items: &[BookmarkItem]) -> String {
+    fn write_node(node: &FolderNode, depth: usize, out: &mut String) {
+        let pad = "    ".repeat(depth);
+        for f in &node.folders {
+            out.push_str(&format!("{pad}<DT><H3>{}</H3>\n{pad}<DL><p>\n", html_escape(&f.name)));
+            write_node(f, depth + 1, out);
+            out.push_str(&format!("{pad}</DL><p>\n"));
+        }
+        for (title, url, _, added) in &node.items {
+            out.push_str(&format!(
+                "{pad}<DT><A HREF=\"{}\" ADD_DATE=\"{}\">{}</A>\n",
+                html_escape(url), added, html_escape(title)
+            ));
+        }
+    }
+    let mut out = String::from(
+        "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<!-- This is an automatically generated file.\n     It will be read and overwritten.\n     DO NOT EDIT! -->\n<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n",
+    );
+    write_node(&folder_tree(items), 1, &mut out);
+    out.push_str("</DL><p>\n");
+    out
+}
+
+/// Chrome "Bookmarks" JSON structure (roots.bookmark_bar) with folders.
+pub fn export_bookmarks_json(items: &[BookmarkItem]) -> String {
+    fn write_node(node: &FolderNode, out: &mut String) {
+        let mut first = true;
+        for f in &node.folders {
+            if !first { out.push(','); }
+            first = false;
+            out.push_str(&format!("{{\"type\":\"folder\",\"name\":\"{}\",\"children\":[", json_escape(&f.name)));
+            write_node(f, out);
+            out.push_str("]}");
+        }
+        for (title, url, _, added) in &node.items {
+            if !first { out.push(','); }
+            first = false;
+            // Chrome date_added: microseconds since 1601-01-01
+            let chrome_date = if *added > 0 { (added + 11644473600) * 1_000_000 } else { 0 };
+            out.push_str(&format!(
+                "{{\"type\":\"url\",\"name\":\"{}\",\"url\":\"{}\",\"date_added\":\"{}\"}}",
+                json_escape(title), json_escape(url), chrome_date
+            ));
+        }
+    }
+    let mut children = String::new();
+    write_node(&folder_tree(items), &mut children);
+    format!(
+        "{{\"checksum\":\"\",\"roots\":{{\"bookmark_bar\":{{\"type\":\"folder\",\"name\":\"Bookmarks bar\",\"children\":[{children}]}},\"other\":{{\"type\":\"folder\",\"name\":\"Other bookmarks\",\"children\":[]}},\"synced\":{{\"type\":\"folder\",\"name\":\"Mobile bookmarks\",\"children\":[]}}}},\"version\":1}}"
+    )
+}
+
+// ---------- minimal ZIP (stored entries; our own backup format) ----------
+pub fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+/// Build a ZIP with stored (uncompressed) entries: (name, bytes).
+pub fn zip_store(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let name_b = name.as_bytes();
+        let crc = crc32(data);
+        let offset = out.len() as u32;
+        let size = data.len() as u32;
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 names
+        out.extend_from_slice(&0u16.to_le_bytes()); // stored
+        out.extend_from_slice(&0u16.to_le_bytes()); // time
+        out.extend_from_slice(&0x21u16.to_le_bytes()); // date 1980-01-01
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_b);
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0x0800u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0x21u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        central.extend_from_slice(&[0u8; 12]); // extra/comment/disk/attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_b);
+    }
+    let central_offset = out.len() as u32;
+    let central_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&[0u8; 4]);
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&central_size.to_le_bytes());
+    out.extend_from_slice(&central_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+/// Read stored entries from a ZIP built by zip_store (or any stored ZIP).
+/// Deflate entries are reported as an error naming the entry.
+pub fn zip_read(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let u16le = |o: usize| -> Result<u16, String> {
+        data.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]])).ok_or("备份文件损坏".to_string())
+    };
+    let u32le = |o: usize| -> Result<u32, String> {
+        data.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok_or("备份文件损坏".to_string())
+    };
+    if data.len() < 22 || u32le(data.len() - 22)? != 0x0605_4b50 {
+        return Err("不是有效的备份 zip 文件".into());
+    }
+    let count = u16le(data.len() - 22 + 10)? as usize;
+    let mut pos = u32le(data.len() - 22 + 16)? as usize;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        if u32le(pos)? != 0x0201_4b50 {
+            return Err("备份文件损坏".into());
+        }
+        let method = u16le(pos + 10)?;
+        let crc = u32le(pos + 16)?;
+        let size = u32le(pos + 24)? as usize;
+        let name_len = u16le(pos + 28)? as usize;
+        let extra_len = u16le(pos + 30)? as usize;
+        let comment_len = u16le(pos + 32)? as usize;
+        let offset = u32le(pos + 42)? as usize;
+        let name = String::from_utf8_lossy(
+            data.get(pos + 46..pos + 46 + name_len).ok_or("备份文件损坏")?,
+        ).to_string();
+        if method != 0 {
+            return Err(format!("备份里的 {name} 是压缩条目，本程序只认自己导出的备份"));
+        }
+        if u32le(offset)? != 0x0403_4b50 {
+            return Err("备份文件损坏".into());
+        }
+        let lname = u16le(offset + 26)? as usize;
+        let lextra = u16le(offset + 28)? as usize;
+        let start = offset + 30 + lname + lextra;
+        let bytes = data.get(start..start + size).ok_or("备份文件损坏")?.to_vec();
+        if crc32(&bytes) != crc {
+            return Err(format!("备份里的 {name} 校验失败，文件可能损坏"));
+        }
+        out.push((name, bytes));
+        pos += 46 + name_len + extra_len + comment_len;
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -857,6 +1147,44 @@ mod tests {
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].0, "百度 & 搜索");
         assert_eq!(v[1].1, "https://example.com/a?x=1&y=2");
+    }
+
+
+    #[test]
+    fn bookmarks_folders_and_export() {
+        let html = "<DL><p><DT><H3>书签栏</H3><DL><p><DT><A HREF=\"https://a.com/\" ADD_DATE=\"1700000000\">A站</A><DT><H3>子夹</H3><DL><p><DT><A HREF=\"https://b.com/\">B站</A></DL><p></DL><p><DT><A HREF=\"https://c.com/\">C站</A></DL>";
+        let v = parse_bookmarks_html_folders(html);
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[0].2, "书签栏");
+        assert_eq!(v[0].3, 1700000000);
+        assert_eq!(v[1].2, "书签栏/子夹");
+        assert_eq!(v[2].2, "");
+        // export HTML keeps folders and re-parses to the same set
+        let exported = export_bookmarks_html(&v);
+        assert!(exported.contains("NETSCAPE-Bookmark-file-1"));
+        let back = parse_bookmarks_html_folders(&exported);
+        assert_eq!(back.len(), 3);
+        assert!(back.iter().any(|b| b.1 == "https://b.com/" && b.2 == "书签栏/子夹"));
+        // export JSON is Chrome-shaped with nested folder
+        let json = export_bookmarks_json(&v);
+        assert!(json.contains("\"bookmark_bar\""));
+        assert!(json.contains("\"name\":\"子夹\""));
+        assert!(json.contains("\"url\":\"https://a.com/\""));
+    }
+
+    #[test]
+    fn zip_backup_roundtrip() {
+        let entries = vec![
+            ("backup.json".to_string(), "{\"a\":1}".as_bytes().to_vec()),
+            ("subscriptions/规则.txt".to_string(), "||ads.example^".as_bytes().to_vec()),
+        ];
+        let zip = zip_store(&entries);
+        let back = zip_read(&zip).unwrap();
+        assert_eq!(back, entries);
+        assert!(zip_read(b"not a zip").is_err());
+        let mut bad = zip.clone();
+        bad[45] ^= 0xFF;
+        assert!(zip_read(&bad).is_err());
     }
 
     #[test]

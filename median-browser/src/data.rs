@@ -10,6 +10,9 @@ pub struct Bookmark {
     pub url: String,
     #[serde(default)]
     pub added: u64,
+    /// Folder path like "书签栏/子夹" (empty = root). Kept on import/export.
+    #[serde(default)]
+    pub folder: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -136,6 +139,10 @@ pub struct WebDavCfg {
     pub pass_enc: String,
     #[serde(default)]
     pub last_sync: u64,
+    /// Auto sync on startup and after data changes (default on;
+    /// only acts once server/account/password are filled in).
+    #[serde(default = "default_true")]
+    pub auto_sync: bool,
 }
 
 fn default_true() -> bool {
@@ -211,6 +218,7 @@ impl Default for Store {
                 user: String::new(),
                 pass_enc: String::new(),
                 last_sync: 0,
+                auto_sync: true,
             },
             vault_enc: String::new(),
             last_tabs: Vec::new(),

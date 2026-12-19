@@ -158,10 +158,17 @@ struct State {
     update_busy: String, // "" / "checking" / "downloading"
     update_progress_pct: u32,
     update_progress_line: String,
+    /// WebDAV auto-sync: when data last changed / a sync is running /
+    /// when the last auto attempt started (debounce + min interval).
+    sync_dirty_since: Option<Instant>,
+    sync_busy: bool,
+    sync_last_attempt: Option<Instant>,
 }
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// Set while applying a sync result so its save does not re-dirty.
+    static SUPPRESS_SYNC_DIRTY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn with_state<R>(f: impl FnOnce(&State) -> R) -> Option<R> {
@@ -303,6 +310,26 @@ fn save_store() {
     if let Some((store, dir)) = snapshot {
         store.save(&dir);
     }
+    // Data changed: schedule a debounced WebDAV auto-sync when enabled
+    // and the account is filled in. Unconfigured = silently do nothing.
+    if !SUPPRESS_SYNC_DIRTY.with(|c| c.get()) {
+        with_state_mut(|s| {
+            if !s.private
+                && s.store.webdav.auto_sync
+                && !s.store.webdav.server.trim().is_empty()
+                && !s.store.webdav.user.trim().is_empty()
+                && !s.store.webdav.pass_enc.is_empty()
+            {
+                s.sync_dirty_since = Some(Instant::now());
+            }
+        });
+    }
+}
+
+fn save_store_quiet() {
+    SUPPRESS_SYNC_DIRTY.with(|c| c.set(true));
+    save_store();
+    SUPPRESS_SYNC_DIRTY.with(|c| c.set(false));
 }
 
 fn rebuild_rules() {
@@ -2699,6 +2726,87 @@ fn webdav_cfg() -> (String, String, String, String) {
     (server, dir, user, webdav_password())
 }
 
+/// Upload-merge sync worker shared by manual upload and auto-sync.
+/// kind is "wd_upload" (manual, user-visible messages) or "wd_auto"
+/// (quiet: status/log only, never popups or message spam).
+fn start_wd_upload(kind: &str, tab_id: u64) {
+    let (server, dir, user, pass) = webdav_cfg();
+    if server.trim().is_empty() || user.trim().is_empty() || pass.is_empty() {
+        if kind == "wd_upload" {
+            set_msg("服务器、账号、应用密码都要填（密码填过一次后可留空）。", true);
+            refresh_active_panel();
+        }
+        return;
+    }
+    let auth = logic::basic_auth_header(&user, &pass);
+    let dir_url = logic::webdav_url(&server, &dir, "");
+    let file_url = logic::webdav_url(&server, &dir, "median-sync.json");
+    let local_payload = sync_payload();
+    with_state_mut(|s| {
+        s.sync_busy = true;
+        s.sync_last_attempt = Some(Instant::now());
+        s.sync_dirty_since = None;
+    });
+    spawn_net(kind, tab_id, String::new(), move || {
+        let _ = net::http_request("MKCOL", &dir_url, &[("Authorization".into(), auth.clone())], &[]);
+        let merged = match net::http_request("GET", &file_url, &[("Authorization".into(), auth.clone())], &[]) {
+            Ok(r) if r.status == 200 => {
+                merge_payload_texts(&local_payload, &String::from_utf8_lossy(&r.body))
+            }
+            Ok(r) if r.status == 404 => local_payload.clone(),
+            Ok(r) if r.status == 401 || r.status == 403 => {
+                return Err("账号或应用密码不对".into());
+            }
+            Ok(r) => return Err(format!("读取云端失败，服务器返回 {}", r.status)),
+            Err(e) => return Err(e),
+        };
+        let headers = vec![
+            ("Authorization".to_string(), auth),
+            ("Content-Type".to_string(), "application/json".to_string()),
+        ];
+        let r = net::http_request("PUT", &file_url, &headers, merged.as_bytes())?;
+        match r.status {
+            200 | 201 | 204 => Ok(merged),
+            401 | 403 => Err("账号或应用密码不对".into()),
+            s => Err(format!("上传失败，服务器返回 {s}")),
+        }
+    });
+}
+
+fn auto_sync_ready() -> bool {
+    with_state(|s| {
+        !s.private
+            && s.store.webdav.auto_sync
+            && !s.store.webdav.server.trim().is_empty()
+            && !s.store.webdav.user.trim().is_empty()
+            && !s.store.webdav.pass_enc.is_empty()
+    })
+    .unwrap_or(false)
+}
+
+/// Called on the 30s timer: sync when data changed >=30s ago
+/// (debounce), at most once a minute, never overlapping.
+fn check_auto_sync() {
+    let due = with_state(|s| {
+        !s.sync_busy
+            && s.sync_dirty_since.map(|d| d.elapsed() >= Duration::from_secs(30)).unwrap_or(false)
+            && s.sync_last_attempt.map(|d| d.elapsed() >= Duration::from_secs(60)).unwrap_or(true)
+    })
+    .unwrap_or(false);
+    if due && auto_sync_ready() {
+        log("webdav: auto-sync after data change");
+        start_wd_upload("wd_auto", 0);
+    }
+}
+
+/// Startup auto-sync: once after launch when configured (quiet).
+fn startup_auto_sync() {
+    if auto_sync_ready() {
+        log("webdav: auto-sync on startup");
+        start_wd_upload("wd_auto", 0);
+    }
+}
+
 fn sync_payload() -> String {
     with_state(|s| {
         serde_json::json!({
@@ -2761,7 +2869,7 @@ fn merge_sync_payload(text: &str) -> std::result::Result<(usize, usize), String>
             }
         }
     });
-    save_store();
+    save_store_quiet();
     Ok((added_b, added_s))
 }
 
@@ -2815,7 +2923,7 @@ fn handle_net_done(done: NetDone) {
         "wd_download" => {
             if done.ok {
                 with_state_mut(|s| s.store.webdav.last_sync = now_secs());
-                save_store();
+                save_store_quiet();
                 match merge_sync_payload(&done.body) {
                     Ok((b, s)) => set_msg(&format!("下载合并完成：新增书签 {b} 个、脚本 {s} 个，本地数据未删除。"), false),
                     Err(e) => set_msg(&e, true),
@@ -2825,10 +2933,23 @@ fn handle_net_done(done: NetDone) {
             }
             refresh_active_panel();
         }
-        "wd_upload" => {
+        "wd_auto" => {
+            with_state_mut(|s| s.sync_busy = false);
             if done.ok {
                 with_state_mut(|s| s.store.webdav.last_sync = now_secs());
-                save_store();
+                save_store_quiet();
+                let _ = merge_sync_payload(&done.body);
+                log("webdav: auto-sync ok");
+            } else {
+                // quiet: log only, no message spam; retry on next change
+                log(&format!("webdav: auto-sync failed: {}", done.msg));
+            }
+        }
+        "wd_upload" => {
+            with_state_mut(|s| s.sync_busy = false);
+            if done.ok {
+                with_state_mut(|s| s.store.webdav.last_sync = now_secs());
+                save_store_quiet();
                 // body = merged payload that was uploaded; apply locally too
                 let _ = merge_sync_payload(&done.body);
                 set_msg("上传同步完成（已先与云端合并再上传，不会覆盖其他设备数据）。", false);
@@ -3503,6 +3624,10 @@ fn handle_action(tab_id: u64, source: String, text: String) {
                 if !limit.is_empty() {
                     s.store.settings.limit_renderer = limit == "yes";
                 }
+                let wd_auto = js_str(&v, "wd_auto");
+                if !wd_auto.is_empty() {
+                    s.store.webdav.auto_sync = wd_auto == "yes";
+                }
             });
             save_store();
             set_msg("设置已保存。", false);
@@ -3511,10 +3636,14 @@ fn handle_action(tab_id: u64, source: String, text: String) {
         "wd_test" | "wd_upload" | "wd_download" => {
             // save config first (password only if typed)
             let pass_typed = js_str(&v, "wd_pass");
+            let wd_auto = js_str(&v, "wd_auto");
             with_state_mut(|s| {
                 s.store.webdav.server = js_str(&v, "wd_server").trim().to_string();
                 s.store.webdav.dir = js_str(&v, "wd_dir").trim().to_string();
                 s.store.webdav.user = js_str(&v, "wd_user").trim().to_string();
+                if !wd_auto.is_empty() {
+                    s.store.webdav.auto_sync = wd_auto == "yes";
+                }
             });
             if !pass_typed.is_empty() {
                 set_webdav_password(&pass_typed);
@@ -3567,59 +3696,32 @@ fn handle_action(tab_id: u64, source: String, text: String) {
                     });
                 }
                 _ => {
-                    let local_payload = sync_payload();
-                    spawn_net("wd_upload", tab_id, String::new(), move || {
-                        // ensure dir
-                        let _ = net::http_request("MKCOL", &dir_url, &[("Authorization".into(), auth.clone())], &[]);
-                        // fetch remote and merge into local payload before PUT
-                        let merged = match net::http_request("GET", &file_url, &[("Authorization".into(), auth.clone())], &[]) {
-                            Ok(r) if r.status == 200 => {
-                                merge_payload_texts(&local_payload, &String::from_utf8_lossy(&r.body))
-                            }
-                            Ok(r) if r.status == 404 => local_payload.clone(),
-                            Ok(r) if r.status == 401 || r.status == 403 => {
-                                return Err("账号或应用密码不对".into());
-                            }
-                            Ok(r) => return Err(format!("读取云端失败，服务器返回 {}", r.status)),
-                            Err(e) => return Err(e),
-                        };
-                        let headers = vec![
-                            ("Authorization".to_string(), auth),
-                            ("Content-Type".to_string(), "application/json".to_string()),
-                        ];
-                        let r = net::http_request("PUT", &file_url, &headers, merged.as_bytes())?;
-                        match r.status {
-                            200 | 201 | 204 => Ok(merged),
-                            401 | 403 => Err("账号或应用密码不对".into()),
-                            s => Err(format!("上传失败，服务器返回 {s}")),
-                        }
-                    });
+                    start_wd_upload("wd_upload", tab_id);
                 }
             }
         }
-        "import_bookmarks_file" => {
+        "import_bookmarks_file" | "bookmark_import" => {
             let hwnd = with_state(|s| s.hwnd).unwrap_or_default();
-            match net::open_file_dialog(hwnd, "选择 Via 导出的 bookmarks.html", "书签文件|*.html;*.htm|所有文件|*.*") {
-                Some(path) => match std::fs::read_to_string(&path) {
-                    Ok(html) => import_bookmarks_html(&html),
-                    Err(_) => {
-                        // Via export may be non-UTF8; retry lossy bytes
-                        match std::fs::read(&path) {
-                            Ok(bytes) => import_bookmarks_html(&String::from_utf8_lossy(&bytes)),
-                            Err(e) => set_msg(&format!("读取文件失败：{e}"), true),
-                        }
-                    }
+            match net::open_file_dialog(hwnd, "导入书签", "书签文件|*.html;*.htm;*.json|所有文件|*.*") {
+                Some(path) => match std::fs::read(&path) {
+                    Ok(bytes) => import_bookmarks_any(&String::from_utf8_lossy(&bytes)),
+                    Err(e) => set_msg(&format!("读取文件失败：{e}"), true),
                 },
                 None => set_msg("已取消导入。", false),
             }
             refresh_active_panel();
         }
+        "bookmark_export" => {
+            export_bookmarks(&js_str(&v, "bookmark_export_format"));
+        }
+        "backup_export" => export_backup(),
+        "backup_import" => import_backup(),
         "import_bookmarks_text" => {
             let html = js_str(&v, "import_html");
             if html.trim().is_empty() {
-                set_msg("先粘贴 bookmarks.html 内容。", true);
+                set_msg("先粘贴书签文件内容。", true);
             } else {
-                import_bookmarks_html(&html);
+                import_bookmarks_any(&html);
             }
             refresh_active_panel();
         }
@@ -3720,24 +3822,377 @@ fn merge_payload_texts(local: &str, remote: &str) -> String {
     l.to_string()
 }
 
-fn import_bookmarks_html(html: &str) {
-    let parsed = logic::parse_bookmarks_html(html);
+/// Parse bookmarks from any supported format, auto-detected:
+/// Netscape HTML (Chrome/Edge/Firefox/360/QQ/Via), Chrome Bookmarks
+/// JSON (roots.*), Firefox bookmarks JSON (text/x-moz-place tree),
+/// or a plain JSON array / {bookmarks:[...]}.
+fn parse_bookmarks_any(text: &str) -> Vec<logic::BookmarkItem> {
+    let trimmed = text.trim_start();
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
+            let mut out = Vec::new();
+            fn walk(v: &serde_json::Value, folder: &str, out: &mut Vec<logic::BookmarkItem>) {
+                let title = v.get("name").or_else(|| v.get("title"))
+                    .and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let url = v.get("url").or_else(|| v.get("uri"))
+                    .and_then(|x| x.as_str()).unwrap_or("").to_string();
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    // Chrome date_added: us since 1601; Firefox dateAdded: us since epoch
+                    let added = if let Some(raw) = v.get("date_added").and_then(|x| x.as_str())
+                        .and_then(|s| s.parse::<u64>().ok())
+                    {
+                        // Chrome: microseconds since 1601-01-01
+                        (raw / 1_000_000).saturating_sub(11644473600)
+                    } else if let Some(raw) = v.get("dateAdded").and_then(|x| x.as_u64()) {
+                        // Firefox: microseconds since Unix epoch
+                        raw / 1_000_000
+                    } else {
+                        v.get("added").and_then(|x| x.as_u64()).unwrap_or(0)
+                    };
+                    let own_folder = v.get("folder").and_then(|x| x.as_str()).unwrap_or("");
+                    let f = if own_folder.is_empty() { folder.to_string() } else { own_folder.to_string() };
+                    out.push((if title.is_empty() { url.clone() } else { title }, url, f, added));
+                    return;
+                }
+                if let Some(children) = v.get("children").and_then(|x| x.as_array()) {
+                    // skip browser root names so folders stay clean
+                    let skip = matches!(title.as_str(),
+                        "" | "Bookmarks bar" | "Other bookmarks" | "Mobile bookmarks"
+                        | "书签栏" | "其他书签" | "移动设备书签" | "menu" | "toolbar" | "unfiled" | "mobile");
+                    let child_folder = if skip {
+                        folder.to_string()
+                    } else if folder.is_empty() {
+                        title.clone()
+                    } else {
+                        format!("{folder}/{title}")
+                    };
+                    for c in children {
+                        walk(c, &child_folder, out);
+                    }
+                }
+            }
+            if let Some(roots) = v.get("roots") {
+                for key in ["bookmark_bar", "other", "synced"] {
+                    if let Some(root) = roots.get(key) {
+                        walk(root, "", &mut out);
+                    }
+                }
+            } else if let Some(arr) = v.as_array() {
+                for item in arr {
+                    walk(item, "", &mut out);
+                }
+            } else if let Some(arr) = v.get("bookmarks").and_then(|x| x.as_array()) {
+                for item in arr {
+                    walk(item, "", &mut out);
+                }
+            } else {
+                walk(&v, "", &mut out);
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+    logic::parse_bookmarks_html_folders(text)
+}
+
+fn import_bookmarks_any(text: &str) {
+    let parsed = parse_bookmarks_any(text);
     if parsed.is_empty() {
-        set_msg("没解析到书签，确认这是 Via 导出的 bookmarks.html。", true);
+        set_msg("没解析到书签，确认这是其他浏览器导出的书签文件。", true);
         return;
     }
     let total = parsed.len();
     let mut added = 0;
     with_state_mut(|s| {
-        for (title, url) in parsed {
-            if !s.store.bookmarks.iter().any(|b| b.url == url) {
-                s.store.bookmarks.push(data::Bookmark { title, url, added: now_secs() });
-                added += 1;
+        for (title, url, folder, added_at) in parsed {
+            match s.store.bookmarks.iter_mut().find(|b| b.url == url) {
+                Some(existing) => {
+                    if existing.folder.is_empty() && !folder.is_empty() {
+                        existing.folder = folder;
+                    }
+                }
+                None => {
+                    s.store.bookmarks.push(data::Bookmark {
+                        title,
+                        url,
+                        added: if added_at > 0 { added_at } else { now_secs() },
+                        folder,
+                    });
+                    added += 1;
+                }
             }
         }
     });
     save_store();
     set_msg(&format!("导入完成：文件里 {total} 个书签，新增 {added} 个，重复 {} 个已跳过。", total - added), false);
+}
+
+fn export_bookmarks(format: &str) {
+    let items: Vec<logic::BookmarkItem> = with_state(|s| {
+        s.store.bookmarks.iter()
+            .map(|b| (b.title.clone(), b.url.clone(), b.folder.clone(), b.added))
+            .collect()
+    })
+    .unwrap_or_default();
+    if items.is_empty() {
+        set_msg("还没有书签可导出。", true);
+        refresh_active_panel();
+        return;
+    }
+    let (content, def_name, filter, ext) = if format == "json" {
+        (logic::export_bookmarks_json(&items), "bookmarks.json", "书签文件|*.json|所有文件|*.*", "json")
+    } else {
+        (logic::export_bookmarks_html(&items), "bookmarks.html", "书签文件|*.html;*.htm|所有文件|*.*", "html")
+    };
+    let hwnd = with_state(|s| s.hwnd).unwrap_or_default();
+    match net::save_file_dialog_named(hwnd, "导出书签", filter, ext, def_name) {
+        Some(path) => match std::fs::write(&path, content) {
+            Ok(()) => set_msg(&format!("书签已导出 {} 个到 {path}", items.len()), false),
+            Err(e) => set_msg(&format!("导出失败：{e}"), true),
+        },
+        None => set_msg("已取消导出。", false),
+    }
+    refresh_active_panel();
+}
+
+fn backup_file_name() -> String {
+    let (y, m, d, hh, mm) = logic::civil_from_unix(now_secs(), net::local_tz_offset_minutes());
+    format!("MedianBrowser-backup-{y}{m:02}{d:02}-{hh:02}{mm:02}.zip")
+}
+
+/// Export local backup zip: bookmarks/history/shortcuts/scripts/OneTab/
+/// settings/subscriptions; vault stays DPAPI-encrypted; WebDAV password
+/// is never exported.
+fn export_backup() {
+    let snapshot = with_state(|s| (s.store.clone(), s.data_dir.clone()));
+    let Some((store, data_dir)) = snapshot else { return };
+    let subs_meta: Vec<serde_json::Value> = store.subscriptions.iter().map(|s| {
+        serde_json::json!({"name": s.name, "url": s.url, "enabled": s.enabled,
+                           "updated": s.updated, "rule_count": s.rule_count})
+    }).collect();
+    let backup = serde_json::json!({
+        "app": "MedianBrowser",
+        "kind": "local-backup",
+        "version": VERSION,
+        "exported": now_secs(),
+        "bookmarks": store.bookmarks,
+        "history": store.history,
+        "shortcuts": store.shortcuts,
+        "scripts": store.scripts,
+        "onetab": store.onetab,
+        "settings": store.settings,
+        "subscriptions": subs_meta,
+        "custom_rules": store.custom_rules,
+        "adblock_off_sites": store.adblock_off_sites,
+    });
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        ("manifest.json".into(), serde_json::json!({
+            "app": "MedianBrowser", "kind": "local-backup", "version": VERSION,
+            "exported": now_secs(),
+            "note": "vault.enc is DPAPI-encrypted (same Windows user); WebDAV password not included"
+        }).to_string().into_bytes()),
+        ("backup.json".into(), backup.to_string().into_bytes()),
+        ("vault.enc".into(), store.vault_enc.clone().into_bytes()),
+    ];
+    for sub in &store.subscriptions {
+        let path = sub_rules_path(&data_dir, &sub.name);
+        if let Ok(bytes) = std::fs::read(&path) {
+            let safe: String = sub.name.chars()
+                .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
+            entries.push((format!("subscriptions/{safe}.txt"), bytes));
+        } else if !sub.rules_text.is_empty() {
+            let safe: String = sub.name.chars()
+                .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
+            entries.push((format!("subscriptions/{safe}.txt"), sub.rules_text.clone().into_bytes()));
+        }
+    }
+    let zip = logic::zip_store(&entries);
+    let hwnd = with_state(|s| s.hwnd).unwrap_or_default();
+    match net::save_file_dialog_named(hwnd, "导出数据到本地", "Median 备份|*.zip|所有文件|*.*", "zip", &backup_file_name()) {
+        Some(path) => match std::fs::write(&path, zip) {
+            Ok(()) => set_msg(&format!("备份已导出到 {path}（书签 {} 个、脚本 {} 个；密码库加密导出，WebDAV 密码未导出）",
+                store.bookmarks.len(), store.scripts.len()), false),
+            Err(e) => set_msg(&format!("导出失败：{e}"), true),
+        },
+        None => set_msg("已取消导出。", false),
+    }
+    refresh_active_panel();
+}
+
+/// Import local backup zip with merge semantics: nothing local is deleted.
+fn import_backup() {
+    let hwnd = with_state(|s| s.hwnd).unwrap_or_default();
+    let Some(path) = net::open_file_dialog(hwnd, "从本地导入恢复", "Median 备份|*.zip|所有文件|*.*") else {
+        set_msg("已取消导入。", false);
+        refresh_active_panel();
+        return;
+    };
+    let data = match std::fs::read(&path) {
+        Ok(d) => d,
+        Err(e) => {
+            set_msg(&format!("读取备份失败：{e}"), true);
+            refresh_active_panel();
+            return;
+        }
+    };
+    let entries = match logic::zip_read(&data) {
+        Ok(e) => e,
+        Err(e) => {
+            set_msg(&e, true);
+            refresh_active_panel();
+            return;
+        }
+    };
+    let get = |name: &str| entries.iter().find(|(n, _)| n == name).map(|(_, b)| b.clone());
+    let Some(backup_bytes) = get("backup.json") else {
+        set_msg("备份里没有 backup.json，不是本程序导出的备份。", true);
+        refresh_active_panel();
+        return;
+    };
+    let v: serde_json::Value = match serde_json::from_slice(&backup_bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            set_msg(&format!("备份数据解析失败：{e}"), true);
+            refresh_active_panel();
+            return;
+        }
+    };
+    let (mut added_b, mut added_h, mut added_s, mut added_g) = (0usize, 0usize, 0usize, 0usize);
+    let mut vault_note = String::new();
+    let data_dir = with_state(|s| s.data_dir.clone()).unwrap_or_default();
+    with_state_mut(|s| {
+        if let Some(arr) = v.get("bookmarks").and_then(|x| x.as_array()) {
+            for item in arr {
+                if let Ok(b) = serde_json::from_value::<data::Bookmark>(item.clone()) {
+                    match s.store.bookmarks.iter_mut().find(|x| x.url == b.url) {
+                        Some(existing) => {
+                            if existing.folder.is_empty() && !b.folder.is_empty() {
+                                existing.folder = b.folder;
+                            }
+                        }
+                        None => { s.store.bookmarks.push(b); added_b += 1; }
+                    }
+                }
+            }
+        }
+        if let Some(arr) = v.get("history").and_then(|x| x.as_array()) {
+            for item in arr {
+                if let Ok(h) = serde_json::from_value::<data::HistoryItem>(item.clone()) {
+                    if !s.store.history.iter().any(|x| x.url == h.url && x.time == h.time) {
+                        s.store.history.push(h);
+                        added_h += 1;
+                    }
+                }
+            }
+            s.store.history.sort_by_key(|h| h.time);
+        }
+        if let Some(arr) = v.get("shortcuts").and_then(|x| x.as_array()) {
+            for item in arr {
+                if let Ok(sc) = serde_json::from_value::<data::Shortcut>(item.clone()) {
+                    if !s.store.shortcuts.iter().any(|x| x.url == sc.url) {
+                        s.store.shortcuts.push(sc);
+                    }
+                }
+            }
+        }
+        if let Some(arr) = v.get("scripts").and_then(|x| x.as_array()) {
+            for item in arr {
+                if let Ok(sc) = serde_json::from_value::<data::UserScript>(item.clone()) {
+                    match s.store.scripts.iter_mut().find(|x| x.name == sc.name) {
+                        Some(existing) => {
+                            if sc.updated > existing.updated { *existing = sc; }
+                        }
+                        None => { s.store.scripts.push(sc); added_s += 1; }
+                    }
+                }
+            }
+        }
+        if let Some(arr) = v.get("onetab").and_then(|x| x.as_array()) {
+            for item in arr {
+                if let Ok(g) = serde_json::from_value::<data::OneTabGroup>(item.clone()) {
+                    let dup = s.store.onetab.iter().any(|x| {
+                        x.time == g.time
+                            && x.items.first().map(|i| &i.url) == g.items.first().map(|i| &i.url)
+                    });
+                    if !dup && !g.items.is_empty() {
+                        s.store.onetab.push(g);
+                        added_g += 1;
+                    }
+                }
+            }
+            s.store.onetab.sort_by_key(|g| g.time);
+        }
+        if let Some(settings) = v.get("settings") {
+            if let Ok(parsed) = serde_json::from_value::<data::Settings>(settings.clone()) {
+                s.store.settings = parsed;
+            }
+        }
+        if let Some(rules) = v.get("custom_rules").and_then(|x| x.as_str()) {
+            if s.store.custom_rules.trim().is_empty() && !rules.trim().is_empty() {
+                s.store.custom_rules = rules.to_string();
+            }
+        }
+        if let Some(arr) = v.get("adblock_off_sites").and_then(|x| x.as_array()) {
+            for item in arr {
+                if let Some(host) = item.as_str() {
+                    if !s.store.adblock_off_sites.iter().any(|x| x == host) {
+                        s.store.adblock_off_sites.push(host.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(arr) = v.get("subscriptions").and_then(|x| x.as_array()) {
+            for item in arr {
+                let name = item.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                let url = item.get("url").and_then(|x| x.as_str()).unwrap_or("");
+                if !name.is_empty() && !s.store.subscriptions.iter().any(|x| x.name == name) {
+                    s.store.subscriptions.push(data::Subscription {
+                        name: name.to_string(),
+                        url: url.to_string(),
+                        enabled: item.get("enabled").and_then(|x| x.as_bool()).unwrap_or(true),
+                        updated: item.get("updated").and_then(|x| x.as_u64()).unwrap_or(0),
+                        rule_count: item.get("rule_count").and_then(|x| x.as_u64()).unwrap_or(0) as usize,
+                        rules_text: String::new(),
+                    });
+                }
+            }
+        }
+        // Vault: restore only into an empty local vault (DPAPI blob merge
+        // is impossible); never overwrite existing passwords.
+        if let Some(vault_bytes) = get("vault.enc") {
+            let vault_enc = String::from_utf8_lossy(&vault_bytes).trim().to_string();
+            if !vault_enc.is_empty() {
+                if s.store.vault_enc.is_empty() {
+                    s.store.vault_enc = vault_enc;
+                    vault_note = "，密码库已恢复".into();
+                } else {
+                    vault_note = "，本地已有密码库，备份里的密码库未覆盖".into();
+                }
+            }
+        }
+    });
+    // subscription rule files
+    for (name, bytes) in &entries {
+        if let Some(rest) = name.strip_prefix("subscriptions/") {
+            if rest.ends_with(".txt") && !rest.contains('/') {
+                let dir = data_dir.join("subscriptions");
+                let _ = std::fs::create_dir_all(&dir);
+                let dest = dir.join(rest);
+                if !dest.exists() {
+                    let _ = std::fs::write(&dest, bytes);
+                }
+            }
+        }
+    }
+    save_store();
+    load_subscription_rules();
+    rebuild_rules();
+    vault_load();
+    set_msg(&format!(
+        "导入恢复完成：新增书签 {added_b} 个、历史 {added_h} 条、脚本 {added_s} 个、OneTab {added_g} 组{vault_note}。本地原有数据未删除。"
+    ), false);
+    refresh_active_panel();
 }
 
 fn autofill(entry: &VaultEntry) {
@@ -3924,7 +4379,7 @@ fn toggle_bookmark() {
             s.store.bookmarks.retain(|b| b.url != url);
             false
         } else {
-            s.store.bookmarks.push(data::Bookmark { title, url: url.clone(), added: now_secs() });
+            s.store.bookmarks.push(data::Bookmark { title, url: url.clone(), added: now_secs(), folder: String::new() });
             true
         }
     }).unwrap_or(false);
@@ -4396,6 +4851,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             WM_TIMER => {
                 if wparam.0 == TIMER_SUSPEND {
                     check_suspend();
+                    check_auto_sync();
                 } else if wparam.0 == TIMER_TOOLTIP {
                     tip_tick();
                 }
@@ -4537,6 +4993,9 @@ fn main() {
                 update_busy: String::new(),
                 update_progress_pct: 0,
                 update_progress_line: String::new(),
+                sync_dirty_since: None,
+                sync_busy: false,
+                sync_last_attempt: None,
             });
         }
     });
@@ -4598,6 +5057,7 @@ fn main() {
         }
     }
     log("tabs: initial opened");
+    startup_auto_sync();
     unsafe { let _ = SetFocus(Some(edit)); }
 
     log("message loop: entered");
