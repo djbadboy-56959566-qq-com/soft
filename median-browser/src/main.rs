@@ -3964,6 +3964,9 @@ fn handle_net_done(done: NetDone) {
         "userscript_fetch" => {
             v13::on_userscript_fetched(done.tab_id, &done.extra, done.ok, &done.msg, &done.body);
         }
+        "script_update" => {
+            v13::on_script_update_fetched(&done.extra, done.ok, &done.msg, &done.body);
+        }
         "script_install" => {
             if done.ok {
                 install_script_code(&done.body);
@@ -4905,6 +4908,12 @@ fn handle_action(tab_id: u64, source: String, text: String) {
                 });
             }
         }
+        "script_check_update" => {
+            v13::script_check_update(js_idx(&v), tab_id);
+        }
+        "script_check_all" => {
+            v13::script_check_all_updates(tab_id);
+        }
         "script_toggle" => {
             let idx = js_idx(&v);
             with_state_mut(|s| {
@@ -4931,9 +4940,12 @@ fn handle_action(tab_id: u64, source: String, text: String) {
             let name = js_str(&v, "name");
             let code = js_str(&v, "code");
             let matches: Vec<String> = js_str(&v, "matches").lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+            // Keep the card version in sync with the edited header.
+            let edited_version = logic::parse_userscript_header(&code).2;
             with_state_mut(|s| {
                 if let Some(sc) = s.store.scripts.get_mut(idx) {
                     if !name.trim().is_empty() { sc.name = name.trim().to_string(); }
+                    if !edited_version.trim().is_empty() { sc.version = edited_version; }
                     sc.code = code;
                     if !matches.is_empty() { sc.matches = matches; }
                     sc.updated = now_secs();

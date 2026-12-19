@@ -1720,6 +1720,10 @@ pub struct UserscriptMeta {
     pub description: String,
     pub matches: Vec<String>,
     pub grants: Vec<String>,
+    /// @updateURL: version-check address (often a .meta.js header).
+    pub update_url: String,
+    /// @downloadURL: full-script download address for updating.
+    pub download_url: String,
 }
 
 /// Validate + parse a userscript header. A real userscript must have
@@ -1739,6 +1743,8 @@ pub fn parse_userscript_meta(code: &str) -> Result<UserscriptMeta, String> {
         description: String::new(),
         matches: Vec::new(),
         grants: Vec::new(),
+        update_url: String::new(),
+        download_url: String::new(),
     };
     for (i, line) in code.lines().enumerate() {
         if i > 200 && !in_block {
@@ -1790,6 +1796,8 @@ pub fn parse_userscript_meta(code: &str) -> Result<UserscriptMeta, String> {
                     meta.grants.push(value.to_string());
                 }
             }
+            "updateURL" | "updateurl" => meta.update_url = value.to_string(),
+            "downloadURL" | "downloadurl" => meta.download_url = value.to_string(),
             _ => {}
         }
     }
@@ -1807,6 +1815,52 @@ pub fn parse_userscript_meta(code: &str) -> Result<UserscriptMeta, String> {
         return Err("脚本头缺少 @match（匹配站点），不知道该在哪些网站运行".into());
     }
     Ok(meta)
+}
+
+/// Compare two @version strings segment by segment: numeric segments
+/// compare numerically (1.10 > 1.9), missing segments count as 0,
+/// a leading "v" is ignored, other segments compare as text.
+pub fn compare_script_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    fn segments(v: &str) -> Vec<String> {
+        let v = v.trim().trim_start_matches(['v', 'V']);
+        v.split(['.', '-', '_', '+'])
+            .map(|s| s.trim().to_string())
+            .collect()
+    }
+    let (sa, sb) = (segments(a), segments(b));
+    for i in 0..sa.len().max(sb.len()) {
+        let x = sa.get(i).map(|s| s.as_str()).unwrap_or("0");
+        let y = sb.get(i).map(|s| s.as_str()).unwrap_or("0");
+        let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(nx), Ok(ny)) => nx.cmp(&ny),
+            _ => x.cmp(y),
+        };
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    Ordering::Equal
+}
+
+/// True when the fetched text carries real code after the
+/// ==/UserScript== header. A bare .meta.js version file (header
+/// only) must never overwrite an installed script.
+pub fn userscript_has_code(code: &str) -> bool {
+    let mut past_header = false;
+    for line in code.lines() {
+        if !past_header {
+            if line.contains("==/UserScript==") {
+                past_header = true;
+            }
+            continue;
+        }
+        let l = line.trim();
+        if !l.is_empty() && !l.starts_with("//") {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -2330,5 +2384,22 @@ mod tests {
         // unclosed header -> rejected
         assert!(parse_userscript_meta(
             "// ==UserScript==\n// @name X\n// @match *://*/*\n").is_err());
+        // online-update addresses + version comparison (v1.3.0 item 9)
+        let upd = parse_userscript_meta(
+            "// ==UserScript==\n// @name LinkSwift\n// @version 1.10.0\n\
+             // @match *://*.example.com/*\n\
+             // @updateURL https://example.com/linkswift.meta.js\n\
+             // @downloadURL https://example.com/linkswift.user.js\n\
+             // ==/UserScript==\nconsole.log(2);").unwrap();
+        assert_eq!(upd.update_url, "https://example.com/linkswift.meta.js");
+        assert_eq!(upd.download_url, "https://example.com/linkswift.user.js");
+        assert_eq!(compare_script_versions("1.10.0", "1.9.9"), std::cmp::Ordering::Greater);
+        assert_eq!(compare_script_versions("v1.2", "1.2.0"), std::cmp::Ordering::Equal);
+        assert_eq!(compare_script_versions("1.2", "1.2.1"), std::cmp::Ordering::Less);
+        assert_eq!(compare_script_versions("", "1.0"), std::cmp::Ordering::Less);
+        // header-only .meta.js has no code and must not overwrite
+        assert!(userscript_has_code(good));
+        assert!(!userscript_has_code(
+            "// ==UserScript==\n// @name X\n// @match *://*/*\n// ==/UserScript==\n"));
     }
 }

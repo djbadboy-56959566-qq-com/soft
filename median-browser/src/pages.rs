@@ -50,7 +50,25 @@ textarea{width:100%}h2{font-size:17px;margin:4px 0 12px}.wrap{max-width:860px;ma
 label{font-size:13px;display:block;margin:8px 0 3px}.flex{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.dot{width:34px;height:34px;border-radius:50%;padding:0;border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.18)}.dot.sel{outline:3px solid var(--color-primary);outline-offset:2px}\
 mark{background:#ffe58a;padding:0 1px;border-radius:2px}details.bm-group{border-bottom:1px solid #eef2f7;padding:4px 0}details.bm-group:last-child{border-bottom:none}\
 details.bm-group>summary{cursor:pointer;padding:8px 2px;font-size:14px;list-style-position:outside}details.bm-group>summary:hover{color:var(--color-primary)}\
-.hist-day{font-weight:700;font-size:14px;margin:16px 0 2px;color:#3d4a59}.hist-group:first-child .hist-day{margin-top:2px}";
+.hist-day{font-weight:700;font-size:14px;margin:16px 0 2px;color:#3d4a59}.hist-group:first-child .hist-day{margin-top:2px}\
+.sc-top{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}\
+.sc-search{flex:1;min-width:200px;border-radius:99px;padding:8px 14px;outline:none;background:#fff}.sc-search:focus{border-color:var(--color-primary);box-shadow:0 0 0 3px var(--color-hover)}\
+.sc-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start;margin-top:12px}\
+.sc-card{margin:0;padding:12px 14px;min-width:0}.sc-card.off .sc-name{color:#7a8794}\
+.sc-head{display:flex;align-items:center;gap:7px;min-width:0}\
+.sc-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}\
+.sc-ver{flex:none}.sc-actions{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-top:10px}\
+.sc-actions button{border-radius:99px;padding:4px 11px}.sc-actions .del{color:#c0392b}\
+.sc-state{flex:none;font-size:11px;border-radius:99px;padding:2px 8px;background:#eef2f7;color:#7a8794}\
+.sc-state.on{background:var(--color-primary);color:#fff}\
+.sc-sw{position:relative;display:inline-block;width:34px;height:19px;border-radius:99px;background:#c9d4e0;vertical-align:-4px;flex:none}\
+.sc-sw i{position:absolute;top:2.5px;left:3px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25)}\
+.sc-sw.on{background:var(--color-primary)}.sc-sw.on i{left:auto;right:3px}\
+.sc-card details{margin-top:8px}.sc-card summary{cursor:pointer;color:var(--color-primary);font-size:13px;padding:3px 0}\
+.sc-card summary:hover{text-decoration:underline}\
+.sc-matches{margin:6px 0 2px;padding:8px 12px;background:#f5f7fa;border:1px solid #eef2f7;border-radius:12px;word-break:break-all}\
+.sc-empty{grid-column:1/-1;margin:0}.sc-install{margin:12px 0 0}\
+@media (max-width:720px){.sc-grid{grid-template-columns:1fr}}";
 
 const JS: &str = "\
 function post(a,o){o=o||{};o.action=a;window.chrome.webview.postMessage(JSON.stringify(o));}\
@@ -358,36 +376,120 @@ pub fn adblock(store: &Store, current_host: &str, builtin_count: usize, total_co
         esc(&store.custom_rules)), msg, is_err)
 }
 
+/// Userscripts page (v1.3.0 item 9, final layout): script cards in
+/// two columns (both columns are the script list; there is no
+/// separate detail column), one column on narrow windows. Each card
+/// carries name / version / enabled state, enable-disable, check
+/// update and delete buttons, a collapsed view/edit-code section
+/// (name / match rules / code / save) and collapsed match sites.
+/// The search box on top filters cards live by name / match site;
+/// "全部检查更新" sits beside it. The install area is collapsed at
+/// the page bottom. Original actions are unchanged (script_toggle /
+/// script_del / script_save / script_add / script_install_url) plus
+/// script_check_update / script_check_all for online update; GM
+/// values in the store are never touched by this page.
+const SCRIPTS_JS: &str = r#"<script>(function(){
+var cards=[].slice.call(document.querySelectorAll('.sc-card'));
+var none=document.getElementById('script-none');
+var cnt=document.getElementById('script-count');
+var q=document.getElementById('script-q');
+if(q)q.addEventListener('input',function(){
+var query=q.value.trim().toLowerCase(),n=0;
+cards.forEach(function(c){
+var hit=!query||c.dataset.search.indexOf(query)>=0;
+c.style.display=hit?'':'none';
+if(hit)n++;});
+if(none)none.style.display=n?'none':'';
+if(cnt)cnt.textContent=query?('找到 '+n+' 个脚本'):('共 '+cards.length+' 个脚本');});
+var head=document.getElementById('sc-install-head'),body=document.getElementById('sc-install-body'),
+arrow=document.getElementById('sc-install-arrow');
+if(head&&body)head.addEventListener('click',function(){
+var open=body.style.display!=='none';
+body.style.display=open?'none':'';
+arrow.textContent=open?'展开 ▾':'收缩 ▴';});
+})();</script>"#;
+
 pub fn scripts(store: &Store, msg: &str, is_err: bool) -> String {
-    let rows: String = if store.scripts.is_empty() {
-        "<div class=\"mut\">还没有用户脚本。在下面粘贴脚本代码安装，或填脚本网址安装。</div>".into()
+    let total = store.scripts.len();
+    let cards: String = store.scripts.iter().enumerate().map(|(i, s)| {
+        let meta = crate::logic::parse_userscript_meta(&s.code).ok();
+        let author = meta.as_ref().map(|m| m.author.trim()).filter(|a| !a.is_empty())
+            .unwrap_or("未标注");
+        let desc = meta.as_ref().map(|m| m.description.trim()).filter(|d| !d.is_empty())
+            .map(|d| format!("<div class=\"mut\" style=\"margin-top:4px\">{}</div>", esc(d)))
+            .unwrap_or_default();
+        let update_url = meta.as_ref()
+            .map(|m| if !m.update_url.trim().is_empty() { m.update_url.trim() } else { m.download_url.trim() })
+            .unwrap_or("");
+        let update_note = if update_url.is_empty() {
+            String::new()
+        } else {
+            format!("<div class=\"mut\" style=\"margin-top:4px\">在线更新源：{}</div>",
+                    esc(&host_of(update_url)))
+        };
+        let gm_note = if s.values.trim().is_empty() || s.values.trim() == "{}" {
+            String::new()
+        } else {
+            "<div class=\"mut\" style=\"margin-top:4px\">已保存 GM 数据（GM_getValue/GM_setValue），编辑保存和在线更新都不会清除。</div>".into()
+        };
+        let match_list: String = if s.matches.is_empty() {
+            "<div class=\"mut\">未标注匹配规则</div>".to_string()
+        } else {
+            s.matches.iter().map(|m| format!("<div class=\"mut\">{}</div>", esc(m))).collect()
+        };
+        let search = format!("{} {} {} {}", s.name, s.version, author, s.matches.join(" "))
+            .to_lowercase();
+        format!(
+            "<div class=\"card sc-card{off}\" data-idx=\"{i}\" data-search=\"{search}\">\
+             <div class=\"sc-head\"><b class=\"sc-name\" title=\"{name}\">{name}</b>\
+             <span class=\"mut sc-ver\">{ver}</span>\
+             <span class=\"sc-state{on}\">{state}</span></div>\
+             <div class=\"mut\" style=\"margin-top:4px\">作者：{author}</div>{desc}{update_note}{gm_note}\
+             <div class=\"sc-actions\">\
+             <button type=\"button\" data-act=\"script_toggle\" data-idx=\"{i}\"><span class=\"sc-sw{on}\"><i></i></span> {toggle}</button>\
+             <button type=\"button\" data-act=\"script_check_update\" data-idx=\"{i}\" title=\"按脚本头 @updateURL/@downloadURL 检查新版\">检查更新</button>\
+             <button type=\"button\" class=\"del\" data-act=\"script_del\" data-idx=\"{i}\" data-confirm=\"删除这个脚本？\">删除</button></div>\
+             <details><summary>查看/编辑代码</summary>\
+             <label>名称</label><input id=\"name{i}\" value=\"{name}\" style=\"width:100%\">\
+             <label>匹配规则（一行一条）</label><textarea id=\"matches{i}\" rows=\"2\">{matches}</textarea>\
+             <label>代码</label><textarea id=\"code{i}\" rows=\"10\">{code}</textarea>\
+             <div style=\"margin-top:8px\"><button type=\"button\" data-act=\"script_save\" data-idx=\"{i}\">保存修改</button></div></details>\
+             <details><summary>匹配站点（{nmatch} 个）— 点展开看匹配规则</summary>\
+             <div class=\"sc-matches\">{match_list}</div></details></div>",
+            off = if s.enabled { "" } else { " off" },
+            search = esc(&search),
+            name = esc(&s.name),
+            ver = if s.version.is_empty() { "版本未标注".to_string() } else { format!("v{}", esc(&s.version)) },
+            on = if s.enabled { " on" } else { "" },
+            state = if s.enabled { "启用中" } else { "已停用" },
+            author = esc(author),
+            toggle = if s.enabled { "停用" } else { "启用" },
+            nmatch = s.matches.len(),
+            matches = esc(&s.matches.join("\n")),
+            code = esc(&s.code),
+        )
+    }).collect();
+    let grid_body = if total == 0 {
+        "<div class=\"card mut sc-empty\">还没有用户脚本。点页面底部「安装脚本」展开粘贴代码安装，或填脚本网址安装；网页里点 .user.js 安装链接也会自动弹出安装确认。</div>".to_string()
     } else {
-        store.scripts.iter().enumerate().map(|(i, s)| format!(
-            "<div class=\"card\"><div class=\"row\" style=\"border:none\"><span><b>{}</b> <span class=\"mut\">v{} · {}</span>\
-             <div class=\"mut\">匹配：{}</div></span><span class=\"flex\">\
-             <button data-act=\"script_toggle\" data-idx=\"{i}\">{}</button>\
-             <button data-act=\"script_del\" data-idx=\"{i}\" data-confirm=\"删除这个脚本？\">删除</button></span></div>\
-             <details><summary class=\"mut\">查看/编辑代码</summary>\
-             <label>名称</label><input id=\"name{i}\" value=\"{}\" style=\"width:100%\">\
-             <label>匹配规则（一行一条）</label><textarea id=\"matches{i}\" rows=\"2\">{}</textarea>\
-             <label>代码</label><textarea id=\"code{i}\" rows=\"10\">{}</textarea>\
-             <div style=\"margin-top:8px\"><button data-act=\"script_save\" data-idx=\"{i}\">保存修改</button></div></details></div>",
-            esc(&s.name), esc(&s.version), if s.enabled { "启用中" } else { "已停用" },
-            esc(&s.matches.join("，")),
-            if s.enabled { "停用" } else { "启用" },
-            esc(&s.name), esc(&s.matches.join("\n")), esc(&s.code))).collect()
+        format!("{cards}<div id=\"script-none\" class=\"card mut sc-empty\" style=\"display:none\">没有找到匹配的脚本，换个关键词试试，清空搜索框恢复全部。</div>")
     };
     shell("用户脚本", &format!(
-        "<h2>用户脚本</h2><div class=\"mut\">支持常用 GM API：GM_getValue / GM_setValue / GM_deleteValue / GM_xmlhttpRequest / GM_registerMenuCommand / GM_addStyle / GM_log。脚本在页面打开时按 @match 注入；新增或修改后，新开标签页生效。网页里点 .user.js 安装链接（如 ScriptCat 的安装按钮）会自动弹出安装确认，不用粘贴地址。只安装可信来源的脚本。</div>\
-         {rows}\
-         <div class=\"card\"><b>安装脚本（粘贴代码）</b>\
+        "<h2>用户脚本（{total}）</h2><div class=\"mut\">支持常用 GM API：GM_getValue / GM_setValue / GM_deleteValue / GM_xmlhttpRequest / GM_registerMenuCommand / GM_addStyle / GM_log。脚本在页面打开时按 @match 注入；新增或修改后，新开标签页生效。网页里点 .user.js 安装链接（如 ScriptCat 的安装按钮）会自动弹出安装确认，不用粘贴地址。每张卡可「检查更新」：按脚本头 @updateURL/@downloadURL 拉新版比对版本，确认后覆盖安装并保留启用状态与 GM 数据；没有更新地址的脚本不支持在线更新。只安装可信来源的脚本。</div>\
+         <div class=\"sc-top\"><input id=\"script-q\" class=\"sc-search\" placeholder=\"搜索脚本（名字/匹配站点）…\">\
+         <span id=\"script-count\" class=\"mut\">共 {total} 个脚本</span>\
+         <button type=\"button\" data-act=\"script_check_all\" title=\"逐个检查全部脚本的在线更新并汇总\">全部检查更新</button></div>\
+         <div class=\"sc-grid\">{grid_body}</div>\
+         <div class=\"card sc-install\"><div class=\"row\" id=\"sc-install-head\" style=\"cursor:pointer;border:none\" title=\"点击展开/收缩\">\
+         <span><b>安装脚本（粘贴代码 / 网址）</b> <span class=\"mut\">点开才展开</span></span>\
+         <span id=\"sc-install-arrow\">展开 ▾</span></div>\
+         <div id=\"sc-install-body\" style=\"display:none\">\
          <textarea data-field=\"new_code\" rows=\"8\" placeholder=\"// ==UserScript==&#10;// @name 我的脚本&#10;// @match *://*.example.com/*&#10;// ==/UserScript==\"></textarea>\
          <div style=\"margin-top:8px\"><button class=\"primary\" data-act=\"script_add\">安装</button></div>\
          <label>或从网址安装（.user.js 直链）</label><div class=\"flex\">\
          <input data-field=\"script_url\" placeholder=\"https://.../xxx.user.js\" style=\"flex:1;min-width:220px\">\
-         <button data-act=\"script_install_url\">下载安装</button></div></div>"), msg, is_err)
+         <button data-act=\"script_install_url\">下载安装</button></div></div></div>{SCRIPTS_JS}"), msg, is_err)
 }
-
 pub fn passwords(entries: &[VaultEntry], vault_locked: bool, msg: &str, is_err: bool) -> String {
     let rows: String = if vault_locked {
         "<div class=\"mut\">密码库已加密但当前 Windows 用户无法解密（DPAPI 绑定本机账户）。可用加密备份导入恢复。</div>".into()

@@ -2229,3 +2229,353 @@ fn save_as_normal_download(url: &str, body: &str) {
         }
     }
 }
+
+// ---------- 9. userscript online update (check / check all) ----------
+// Per-card "检查更新" and the page-top "全部检查更新" share one
+// sequential job: fetch @updateURL (or @downloadURL when there is no
+// update address), compare @version, and only after the user
+// confirms overwrite with a validated, same-name full script.
+// Enabled state and GM values are never touched. Scripts without
+// @updateURL/@downloadURL are reported as not supporting online
+// update; check-all walks the list one by one and ends with a
+// summary banner on the scripts page.
+#[derive(Clone)]
+struct ScriptUpdateCurrent {
+    identity: String,
+    display: String,
+    version: String,
+    update_url: String,
+    download_url: String,
+}
+
+struct ScriptUpdateJob {
+    all: bool,
+    tab_id: u64,
+    total: usize,
+    queue: std::collections::VecDeque<String>,
+    lines: Vec<String>,
+    latest: usize,
+    unsupported: usize,
+    failed: usize,
+    updated: usize,
+    skipped: usize,
+    current: Option<ScriptUpdateCurrent>,
+}
+
+thread_local! {
+    static SCRIPT_UPDATE_JOB: RefCell<Option<ScriptUpdateJob>> = const { RefCell::new(None) };
+}
+
+fn script_identity(script: &data::UserScript) -> String {
+    match logic::parse_userscript_meta(&script.code) {
+        Ok(meta) if !meta.name.trim().is_empty() => meta.name,
+        _ => script.name.clone(),
+    }
+}
+
+fn script_update_busy() -> bool {
+    SCRIPT_UPDATE_JOB.with(|c| c.borrow().is_some())
+}
+
+fn spawn_script_update_fetch(tab_id: u64, phase: &str, url: &str) {
+    let url_owned = url.to_string();
+    spawn_net("script_update", tab_id, phase.to_string(), move || {
+        let headers = vec![("Accept".to_string(), "*/*".to_string())];
+        let r = net::http_request("GET", &url_owned, &headers, &[])?;
+        if r.status >= 400 {
+            return Err(format!("服务器返回 {}", r.status));
+        }
+        if r.body.len() > 5 * 1024 * 1024 {
+            return Err("脚本文件超过 5MB，不像正常用户脚本".into());
+        }
+        Ok(String::from_utf8_lossy(&r.body).to_string())
+    });
+}
+
+pub fn script_check_update(idx: usize, tab_id: u64) {
+    if script_update_busy() {
+        set_msg("正在检查脚本更新，请稍候。", false);
+        refresh_active_panel();
+        return;
+    }
+    let found = with_state(|s| {
+        s.store.scripts.get(idx)
+            .map(|sc| (script_identity(sc), sc.name.clone()))
+    }).flatten();
+    let Some((identity, display)) = found else {
+        set_msg("这个脚本不存在了（可能已删除），刷新页面再试。", true);
+        refresh_active_panel();
+        return;
+    };
+    set_msg(&format!("正在检查「{display}」的更新…"), false);
+    refresh_active_panel();
+    advance_script_update(ScriptUpdateJob {
+        all: false,
+        tab_id,
+        total: 1,
+        queue: [identity].into_iter().collect(),
+        lines: Vec::new(),
+        latest: 0,
+        unsupported: 0,
+        failed: 0,
+        updated: 0,
+        skipped: 0,
+        current: None,
+    });
+}
+
+pub fn script_check_all_updates(tab_id: u64) {
+    if script_update_busy() {
+        set_msg("正在检查脚本更新，请稍候。", false);
+        refresh_active_panel();
+        return;
+    }
+    let identities: Vec<String> = with_state(|s| {
+        s.store.scripts.iter().map(script_identity).collect()
+    }).unwrap_or_default();
+    if identities.is_empty() {
+        set_msg("还没有用户脚本，没有可检查更新的脚本。", false);
+        refresh_active_panel();
+        return;
+    }
+    let total = identities.len();
+    set_msg(&format!("正在逐个检查全部 {total} 个脚本的更新…"), false);
+    refresh_active_panel();
+    advance_script_update(ScriptUpdateJob {
+        all: true,
+        tab_id,
+        total,
+        queue: identities.into_iter().collect(),
+        lines: Vec::new(),
+        latest: 0,
+        unsupported: 0,
+        failed: 0,
+        updated: 0,
+        skipped: 0,
+        current: None,
+    });
+}
+
+/// Move the job to its next script: unsupported / vanished scripts
+/// are recorded immediately, the first script with an update
+/// address starts an async fetch. An empty queue ends the job.
+fn advance_script_update(mut job: ScriptUpdateJob) {
+    loop {
+        let Some(identity) = job.queue.pop_front() else {
+            finish_script_update(job);
+            return;
+        };
+        let snapshot = with_state(|s| {
+            s.store.scripts.iter()
+                .find(|sc| script_identity(sc) == identity)
+                .map(|sc| (sc.name.clone(), sc.code.clone(), sc.version.clone()))
+        }).flatten();
+        let Some((display, code, stored_version)) = snapshot else {
+            job.failed += 1;
+            job.lines.push(format!("「{identity}」检查时已被删除或改名，已跳过。"));
+            continue;
+        };
+        let meta = match logic::parse_userscript_meta(&code) {
+            Ok(meta) => meta,
+            Err(reason) => {
+                job.unsupported += 1;
+                job.lines.push(format!(
+                    "「{display}」脚本头不完整（{reason}），读不到更新地址，不支持在线更新。"));
+                continue;
+            }
+        };
+        let update_url = meta.update_url.trim().to_string();
+        let download_url = meta.download_url.trim().to_string();
+        if update_url.is_empty() && download_url.is_empty() {
+            job.unsupported += 1;
+            job.lines.push(format!(
+                "「{display}」没有 @updateURL/@downloadURL，不支持在线更新。"));
+            continue;
+        }
+        let version = if meta.version.trim().is_empty() {
+            stored_version
+        } else {
+            meta.version.clone()
+        };
+        let check_url = if update_url.is_empty() {
+            download_url.clone()
+        } else {
+            update_url.clone()
+        };
+        if job.all {
+            set_msg(&format!(
+                "正在逐个检查更新（已完成 {}/{}）：「{}」…",
+                job.lines.len(), job.total, display), false);
+        }
+        job.current = Some(ScriptUpdateCurrent {
+            identity,
+            display,
+            version,
+            update_url,
+            download_url,
+        });
+        let tab_id = job.tab_id;
+        SCRIPT_UPDATE_JOB.with(|c| *c.borrow_mut() = Some(job));
+        spawn_script_update_fetch(tab_id, "check", &check_url);
+        return;
+    }
+}
+
+fn finish_script_update(job: ScriptUpdateJob) {
+    if job.all {
+        set_msg(&format!(
+            "全部检查更新完成（共 {} 个）：已更新 {} 个，有新版未更新 {} 个，已是最新 {} 个，不支持在线更新 {} 个，失败 {} 个。{}",
+            job.total, job.updated, job.skipped, job.latest,
+            job.unsupported, job.failed, job.lines.join(" ")),
+            job.failed > 0);
+    } else {
+        set_msg(job.lines.first().map(|s| s.as_str()).unwrap_or("检查更新完成。"),
+                job.failed > 0);
+    }
+    refresh_active_panel();
+}
+
+/// Fetch result for one script update check. Phase "check" fetched
+/// the update address; when a separate @downloadURL exists and a
+/// newer version was found, phase "download" fetches the full
+/// script before prompting, so what gets installed is validated.
+pub fn on_script_update_fetched(phase: &str, ok: bool, msg: &str, body: &str) {
+    let mut job = match SCRIPT_UPDATE_JOB.with(|c| c.borrow_mut().take()) {
+        Some(job) => job,
+        None => return,
+    };
+    let Some(cur) = job.current.take() else {
+        advance_script_update(job);
+        return;
+    };
+    if !ok {
+        job.failed += 1;
+        job.lines.push(format!("「{}」检查更新失败：{}。", cur.display, msg));
+        advance_script_update(job);
+        return;
+    }
+    let meta = match logic::parse_userscript_meta(body) {
+        Ok(meta) => meta,
+        Err(reason) => {
+            job.failed += 1;
+            job.lines.push(format!(
+                "「{}」检查更新失败：拉取到的内容不是合法用户脚本（{}），未覆盖。",
+                cur.display, reason));
+            advance_script_update(job);
+            return;
+        }
+    };
+    if meta.name != cur.identity {
+        job.failed += 1;
+        job.lines.push(format!(
+            "「{}」检查更新失败：拉取到的脚本名「{}」与当前脚本不一致，未覆盖。",
+            cur.display, meta.name));
+        advance_script_update(job);
+        return;
+    }
+    if logic::compare_script_versions(&meta.version, &cur.version)
+        != std::cmp::Ordering::Greater
+    {
+        job.latest += 1;
+        job.lines.push(format!(
+            "「{}」已是最新版（当前 {}，更新源 {}）。",
+            cur.display,
+            if cur.version.trim().is_empty() { "版本未标注".to_string() }
+            else { format!("v{}", cur.version.trim()) },
+            if meta.version.trim().is_empty() { "版本未标注".to_string() }
+            else { format!("v{}", meta.version.trim()) }));
+        advance_script_update(job);
+        return;
+    }
+    // A newer version exists. With a separate @downloadURL, fetch
+    // the full script from there first (the update address may be
+    // a header-only .meta.js that must never overwrite the code).
+    let check_url = if cur.update_url.is_empty() {
+        cur.download_url.as_str()
+    } else {
+        cur.update_url.as_str()
+    };
+    if phase == "check" && !cur.download_url.is_empty() && cur.download_url != check_url {
+        let download_url = cur.download_url.clone();
+        set_msg(&format!(
+            "「{}」发现新版 v{}，正在下载…", cur.display, meta.version.trim()), false);
+        job.current = Some(cur);
+        let tab_id = job.tab_id;
+        SCRIPT_UPDATE_JOB.with(|c| *c.borrow_mut() = Some(job));
+        spawn_script_update_fetch(tab_id, "download", &download_url);
+        return;
+    }
+    if !logic::userscript_has_code(body) {
+        job.failed += 1;
+        job.lines.push(format!(
+            "「{}」发现新版 v{}，但更新地址只返回了版本信息、没有可覆盖的脚本代码（缺少 @downloadURL 或下载内容不完整），未覆盖。",
+            cur.display, meta.version.trim()));
+        advance_script_update(job);
+        return;
+    }
+    let source = if cur.download_url.is_empty() {
+        cur.update_url.as_str()
+    } else {
+        cur.download_url.as_str()
+    };
+    let match_line = if meta.matches.len() <= 2 {
+        format!("匹配站点：{}", meta.matches.join("、"))
+    } else {
+        format!("匹配站点：{}、{} 等 {} 条",
+                meta.matches[0], meta.matches[1], meta.matches.len())
+    };
+    let choice = show_prompt(
+        "用户脚本有新版",
+        3,
+        vec![
+            format!("脚本：{}", cur.display),
+            format!("当前版本：{}　新版本：v{}",
+                    if cur.version.trim().is_empty() { "未标注".to_string() }
+                    else { format!("v{}", cur.version.trim()) },
+                    meta.version.trim()),
+            format!("作者：{}",
+                    if meta.author.trim().is_empty() { "未标注" } else { meta.author.trim() }),
+            match_line,
+            format!("来源：{}", logic::host_of(source)),
+            "确认后覆盖安装，启用状态和 GM 数据保留，新开标签页生效。".to_string(),
+        ],
+        vec!["更新覆盖".into(), "暂不更新".into()],
+    );
+    if choice != 0 {
+        job.skipped += 1;
+        job.lines.push(format!(
+            "「{}」有新版 v{}，已跳过（未更新）。", cur.display, meta.version.trim()));
+        advance_script_update(job);
+        return;
+    }
+    let identity = cur.identity.clone();
+    let applied = with_state_mut(|s| {
+        match s.store.scripts.iter_mut()
+            .find(|sc| script_identity(sc) == identity)
+        {
+            Some(sc) => {
+                // Overwrite code/matches/version only: the enabled
+                // flag, display name and GM values stay untouched.
+                sc.code = body.to_string();
+                sc.matches = meta.matches.clone();
+                sc.version = meta.version.clone();
+                sc.updated = now_secs();
+                true
+            }
+            None => false,
+        }
+    }).unwrap_or(false);
+    if applied {
+        save_store();
+        job.updated += 1;
+        job.lines.push(format!(
+            "「{}」已更新到 v{}（启用状态和 GM 数据保留），新开标签页生效。",
+            cur.display, meta.version.trim()));
+        log(&format!("userscript: updated {} to {}", cur.identity, meta.version.trim()));
+    } else {
+        job.failed += 1;
+        job.lines.push(format!(
+            "「{}」更新失败：脚本已被删除或改名，未覆盖。", cur.display));
+    }
+    advance_script_update(job);
+}
