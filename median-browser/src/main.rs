@@ -6,8 +6,9 @@
 //! %TEMP%\MedianBrowser.log, Chinese dialog on every failure.
 //! All dialogs are the self-drawn centered rounded theme window
 //! (v13::show_prompt / show_message_dialog, item 10 baseline);
-//! the system MessageBox remains only as creation-failure fallback
-//! and in the panic/crash handlers where window creation is unsafe.
+//! the system MessageBox remains only as creation-failure fallback;
+//! panic/crash messages use the same rounded dialog in a clean
+//! child process (--median-crash-dialog).
 //! STATE is only ever accessed with try_borrow/try_borrow_mut and never
 //! held across Win32/WebView2 calls (they reenter wnd_proc/callbacks).
 #![windows_subsystem = "windows"]
@@ -91,7 +92,7 @@ const WM_APP_SPLIT_OPEN: u32 = WM_USER + 5;
 const BOOTSTRAPPER_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 const ASYNC_TIMEOUT: Duration = Duration::from_secs(30);
 const EM_SETSEL: u32 = 0x00B1;
-const VERSION: &str = "1.3.0";
+const VERSION: &str = "1.3.1";
 
 #[derive(Clone, PartialEq)]
 enum TabKind {
@@ -225,9 +226,9 @@ fn log(step: &str) {
     }
 }
 
-/// System MessageBox, ONLY as fallback: when the rounded dialog
-/// window cannot be created, and from the panic/crash handlers
-/// (creating windows there is unsafe). Everywhere else use msg_box.
+/// System MessageBox, ONLY as fallback when the rounded dialog
+/// window cannot be created (or the crash-dialog child cannot
+/// start). Everywhere else use msg_box / crash_dialog.
 fn msg_box_system(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     let t = wide(text);
     let c = wide("Median Browser");
@@ -258,6 +259,24 @@ fn fail(step: &str, code: i32) {
     );
 }
 
+/// Show a crash/panic message in the unified rounded dialog by
+/// re-launching this exe as a clean child process
+/// (--median-crash-dialog <text>): creating windows in the crashed
+/// process is unsafe, a fresh process is not. Falls back to the
+/// system MessageBox only if the child cannot start.
+fn crash_dialog(text: &str) {
+    let spawned = std::env::current_exe().ok().and_then(|exe| {
+        std::process::Command::new(exe)
+            .arg("--median-crash-dialog")
+            .arg(text)
+            .spawn()
+            .ok()
+    });
+    if spawned.is_none() {
+        msg_box_system(text, MB_OK | MB_ICONERROR);
+    }
+}
+
 unsafe extern "system" fn unhandled_filter(info: *const EXCEPTION_POINTERS) -> i32 {
     let (code, addr) = if info.is_null() || (*info).ExceptionRecord.is_null() {
         (0u32, 0usize)
@@ -266,11 +285,8 @@ unsafe extern "system" fn unhandled_filter(info: *const EXCEPTION_POINTERS) -> i
         (rec.ExceptionCode.0 as u32, rec.ExceptionAddress as usize)
     };
     log(&format!("CRASH unhandled exception code=0x{code:08X} addr=0x{addr:X}"));
-    // Crash context: heap/window state may be corrupt, so this one
-    // deliberately stays a system MessageBox (item 10 exception).
-    msg_box_system(
+    crash_dialog(
         &format!("程序崩溃了。\n异常代码：0x{code:08X}\n地址：0x{addr:X}\n\n记录已写入临时文件夹的 MedianBrowser.log。"),
-        MB_OK | MB_ICONERROR,
     );
     1
 }
@@ -279,10 +295,8 @@ fn install_diagnostics() {
     log("start: main entered");
     std::panic::set_hook(Box::new(|info| {
         log(&format!("PANIC {info}"));
-        // Panic context: same system-MessageBox exception as crash.
-        msg_box_system(
+        crash_dialog(
             &format!("程序内部出错（panic）。\n{info}\n\n记录已写入临时文件夹的 MedianBrowser.log。"),
-            MB_OK | MB_ICONERROR,
         );
     }));
     unsafe { SetUnhandledExceptionFilter(Some(unhandled_filter)) };
@@ -488,6 +502,29 @@ fn set_msg(msg: &str, err: bool) {
 // stripped Windows showed tiny/missing glyphs) or the theme service.
 fn rgb(r: u32, g: u32, b: u32) -> COLORREF {
     COLORREF(r | (g << 8) | (b << 16))
+}
+
+/// Draw the official Median icon from exe resources (id 1, app.rc)
+/// at native resolution. Used in the caption overlay and bookmark
+/// bar so both show the real official icon, never a drawn triangle
+/// or emoji-font glyph (v1.3.1 bug 1). Icons must not be changed
+/// casually: this is the official asset, unchanged.
+fn draw_official_icon(hdc: Gdi::HDC, x: i32, y: i32, size: i32) {
+    unsafe {
+        let hinstance = GetModuleHandleW(None).map(|h| HINSTANCE(h.0)).unwrap_or_default();
+        if let Ok(icon) = LoadImageW(
+            Some(hinstance),
+            PCWSTR(1 as *const u16),
+            IMAGE_ICON,
+            size,
+            size,
+            LR_SHARED,
+        ) {
+            let _ = DrawIconEx(
+                hdc, x, y, HICON(icon.0), size, size, 0, None, DI_NORMAL,
+            );
+        }
+    }
 }
 const COL_STRIP: (u32, u32, u32) = (0xE8, 0xEC, 0xF3);
 const COL_TAB_OFF: (u32, u32, u32) = (0xDB, 0xE1, 0xEC);
@@ -992,47 +1029,30 @@ fn draw_icon(hdc: Gdi::HDC, id: usize, cx: i32, cy: i32, c: (u32, u32, u32)) {
             v13::draw_sunglasses(hdc, cx, cy, c);
         }
         ID_SITEINFO => {
-            if SECURE_SITE.with(|b| b.get()) {
-                // padlock: shackle + body, green when https
-                let green = (0x1E, 0x8E, 0x3E);
-                unsafe {
-                    let pen = Gdi::CreatePen(Gdi::PS_SOLID, tpen(2), rgb(green.0, green.1, green.2));
-                    let old_p = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(pen.0));
-                    let old_b = Gdi::SelectObject(hdc, Gdi::GetStockObject(Gdi::NULL_BRUSH));
-                    let r = trect(&RECT { left: cx - 4, top: cy - 8, right: cx + 4, bottom: cy + 2 });
-                    let _ = Gdi::Arc(hdc, r.left, r.top, r.right, r.bottom,
-                                     tx(cx - 4), ty(cy - 2), tx(cx + 4), ty(cy - 2));
-                    let _ = Gdi::SelectObject(hdc, old_p);
-                    let _ = Gdi::SelectObject(hdc, old_b);
-                    let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(pen.0));
-                }
-                let body = RECT { left: cx - 6, top: cy - 2, right: cx + 6, bottom: cy + 8 };
-                unsafe {
-                    let brush = Gdi::CreateSolidBrush(rgb(green.0, green.1, green.2));
-                    let old_b = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(brush.0));
-                    let old_p = Gdi::SelectObject(hdc, Gdi::GetStockObject(Gdi::NULL_PEN));
-                    let r = trect(&body);
-                    let _ = Gdi::RoundRect(hdc, r.left, r.top, r.right, r.bottom, 4 * ss(), 4 * ss());
-                    let _ = Gdi::SelectObject(hdc, old_b);
-                    let _ = Gdi::SelectObject(hdc, old_p);
-                    let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(brush.0));
-                }
-                circle_fill(hdc, &RECT { left: cx - 1, top: cy + 1, right: cx + 2, bottom: cy + 4 },
-                            (0xFF, 0xFF, 0xFF));
-            } else {
-                // info circle
+            // Chrome-style tune sliders (v1.3.1 bug 4), self-drawn:
+            // two horizontal tracks with round knobs, same in
+            // normal and incognito, no lock/info glyph swap.
+            polyline(hdc, &[(cx - 8, cy - 4), (cx + 8, cy - 4)], c, 2);
+            polyline(hdc, &[(cx - 8, cy + 4), (cx + 8, cy + 4)], c, 2);
+            for (kx, ky) in [(cx + 3, cy - 4), (cx - 3, cy + 4)] {
+                circle_fill(hdc, &RECT { left: kx - 4, top: ky - 4, right: kx + 4, bottom: ky + 4 },
+                            if PRIVATE_MODE.with(|b| b.get()) {
+                                logic::incognito_palette(theme_primary()).2
+                            } else if EDIT_FOCUS.with(|b| b.get()) {
+                                (0xFF, 0xFF, 0xFF)
+                            } else {
+                                COL_CAPSULE
+                            });
                 unsafe {
                     let pen = Gdi::CreatePen(Gdi::PS_SOLID, tpen(2), rgb(c.0, c.1, c.2));
                     let old_p = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(pen.0));
                     let old_b = Gdi::SelectObject(hdc, Gdi::GetStockObject(Gdi::NULL_BRUSH));
-                    let r = trect(&RECT { left: cx - 8, top: cy - 8, right: cx + 8, bottom: cy + 8 });
+                    let r = trect(&RECT { left: kx - 4, top: ky - 4, right: kx + 4, bottom: ky + 4 });
                     let _ = Gdi::Ellipse(hdc, r.left, r.top, r.right, r.bottom);
                     let _ = Gdi::SelectObject(hdc, old_p);
                     let _ = Gdi::SelectObject(hdc, old_b);
                     let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(pen.0));
                 }
-                circle_fill(hdc, &RECT { left: cx - 1, top: cy - 5, right: cx + 2, bottom: cy - 2 }, c);
-                polyline(hdc, &[(cx, cy - 1), (cx, cy + 5)], c, 2);
             }
         }
         ID_COLLAPSE => {
@@ -1339,11 +1359,13 @@ fn paint_chrome(hwnd: HWND, hdc: Gdi::HDC) {
              if dark { strip_bg() } else { COL_STRIP });
         fill(hdc, &RECT { left: divider_x + 3, top: TOOLBAR_H, right: divider_x + 4, bottom: rc.bottom }, (0xC4, 0xCE, 0xDE));
     }
-    // address capsule behind the borderless edit
+    // address capsule behind the borderless edit; EDIT_RECT is the
+    // capsule rect itself (v1.3.1 bug 10: complete capsule, never
+    // clipped by the sidebar or toolbar buttons)
     let (ex, ey, ew, eh) = EDIT_RECT.with(|c| c.get());
     if ew > 0 {
         let focused = EDIT_FOCUS.with(|c| c.get());
-        let cap = RECT { left: ex - 12, top: ey - 1, right: ex + ew + 12, bottom: ey + eh + 1 };
+        let cap = RECT { left: ex, top: ey, right: ex + ew, bottom: ey + eh };
         with_supersample(hdc, &cap, |mem| unsafe {
             fill(mem, &cap, chrome_bg());
             let bg = if PRIVATE_MODE.with(|c| c.get()) {
@@ -1351,12 +1373,19 @@ fn paint_chrome(hwnd: HWND, hdc: Gdi::HDC) {
             } else if focused { (0xFF, 0xFF, 0xFF) } else { COL_CAPSULE };
             let brush = Gdi::CreateSolidBrush(rgb(bg.0, bg.1, bg.2));
             let old_b = Gdi::SelectObject(mem, Gdi::HGDIOBJ(brush.0));
-            // thin 1px border; accent blue only while focused
-            let pen_c = if focused { theme_primary() } else { (0xDB, 0xE1, 0xEC) };
+            // thin 1px border: light grey normally, muted theme
+            // color while focused (never bright/glaring green)
+            let pen_c = if PRIVATE_MODE.with(|c| c.get()) {
+                logic::darken(theme_primary(), 0.35)
+            } else if focused {
+                logic::darken(theme_primary(), 0.18)
+            } else {
+                (0xDB, 0xE1, 0xEC)
+            };
             let pen = Gdi::CreatePen(Gdi::PS_SOLID, tpen(1), rgb(pen_c.0, pen_c.1, pen_c.2));
             let old_p = Gdi::SelectObject(mem, Gdi::HGDIOBJ(pen.0));
             let r = trect(&cap);
-            let _ = Gdi::RoundRect(mem, r.left, r.top, r.right, r.bottom, (eh + 2) * ss(), (eh + 2) * ss());
+            let _ = Gdi::RoundRect(mem, r.left, r.top, r.right, r.bottom, eh * ss(), eh * ss());
             let _ = Gdi::SelectObject(mem, old_b);
             let _ = Gdi::SelectObject(mem, old_p);
             let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(brush.0));
@@ -1465,13 +1494,12 @@ fn layout() {
         // address capsule with the site-info icon inside its left end
         let cap_left = sw + 164;
         let cap_right = (w - 240).max(cap_left + 120);
-        let _ = MoveWindow(site_btn, cap_left + 3, y + 3, 28, 28, true);
+        let _ = MoveWindow(site_btn, cap_left + 3, y + 4, 28, 28, true);
         let edit_x = cap_left + 34;
         let edit_w = (cap_right - 10 - edit_x).max(40);
-        let _ = MoveWindow(edit, edit_x, y + 5, edit_w, 24, true);
-        // EDIT_RECT drives the capsule painted in paint_chrome:
-        // capsule = (ex-12, ey-1, ew+24, eh+2)
-        EDIT_RECT.with(|c| c.set((cap_left + 12, y + 1, cap_right - cap_left - 24, 32)));
+        let _ = MoveWindow(edit, edit_x, y + 6, edit_w, 24, true);
+        // EDIT_RECT is the capsule rect painted in paint_chrome
+        EDIT_RECT.with(|c| c.set((cap_left, y + 3, cap_right - cap_left, 30)));
         // bookmark bar row under the toolbar
         let _ = MoveWindow(bm_bar, sw, TOOLBAR_H, (w - sw).max(0), BOOKMARK_BAR_H, true);
         let _ = Gdi::InvalidateRect(Some(hwnd), None, true);
@@ -1516,7 +1544,7 @@ fn layout() {
 fn refresh_pane_headers() {
     let Some((pane_l, pane_r, left_text, right_text)) = with_state(|s| {
         let fmt = |t: Option<&Tab>| match t {
-            Some(t) if t.kind == TabKind::Web && !t.url.is_empty() => format!("🔒 {}", t.url),
+            Some(t) if t.kind == TabKind::Web && !t.url.is_empty() => t.url.clone(),
             Some(t) => t.title.clone(),
             None => String::new(),
         };
@@ -1541,7 +1569,7 @@ thread_local! {
 /// Window title (item 12): the window text stays the full
 /// "网页标题 - Median Browser v1.3.0（无痕）" so the taskbar keeps
 /// the app name + version, while the visual caption is self-drawn
-/// by v13's overlay (left "▷ 网页标题" / "▷ 🕶 无痕模式 | 网页
+/// by v13's overlay (official icon + page title / incognito
 /// 标题", right "Median Browser-v1.3.0" pill by the buttons).
 /// Called on tab switch (activate -> refresh_tab_buttons /
 /// sync_address_bar) and on DocumentTitleChanged
@@ -2302,6 +2330,7 @@ fn home_html() -> String {
     if let Some(c) = with_state(|s| s.store.settings.theme_color.clone()) {
         pages::set_theme(&c);
     }
+    pages::set_private(PRIVATE_MODE.with(|c| c.get()));
     with_state(|s| pages::home(&s.store, s.private, &s.last_msg)).unwrap_or_default()
 }
 
@@ -2321,6 +2350,7 @@ fn panel_html(kind: &str) -> String {
     if let Some(c) = with_state(|s| s.store.settings.theme_color.clone()) {
         pages::set_theme(&c);
     }
+    pages::set_private(PRIVATE_MODE.with(|c| c.get()));
     with_state(|s| match kind {
         "bookmarks" => pages::bookmarks(&s.store, &s.last_msg),
         "history" => pages::history(&s.store, &s.last_msg),
@@ -3434,7 +3464,7 @@ fn start_multithread_download(id: u64, tab_id: u64, uri: String, dest: PathBuf, 
         let mut last_at = Instant::now();
         let mut tick = 0u32;
         while handles.iter().any(|h| !h.is_finished()) {
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(350));
             tick += 1;
             let received: i64 = done.iter().map(|d| d.load(Ordering::Relaxed)).sum();
             let dt = last_at.elapsed().as_secs_f64();
@@ -6631,9 +6661,9 @@ fn translate_selection_text(text: &str) {
 // ---------- menu / commands ----------
 const MENU_ITEMS: &[&str] = &[
     "书签", "历史", "下载中心", "广告过滤", "用户脚本", "密码库", "OneTab",
-    "🕶 无痕窗口", "阅读模式", "离线保存", "页内查找", "网页翻译",
+    "无痕窗口", "阅读模式", "离线保存", "页内查找", "网页翻译",
     "保存当前页密码", "自动填充密码", "放大", "缩小", "缩放 100%",
-    "⌨ 快捷键与手势", "设置同步", "关于",
+    "快捷键与手势", "设置同步", "关于",
 ];
 
 // Self-drawn main menu (v1.1.0): big rounded corners + soft shadow +
@@ -6697,7 +6727,12 @@ extern "system" fn menu_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                     // border
                     let brush = Gdi::CreateSolidBrush(rgb(menu_bg.0, menu_bg.1, menu_bg.2));
                     let old_b = Gdi::SelectObject(mem, Gdi::HGDIOBJ(brush.0));
-                    let pen = Gdi::CreatePen(Gdi::PS_SOLID, tpen(1), rgb(0xE2, 0xE7, 0xF0));
+                    let border_c = if PRIVATE_MODE.with(|c| c.get()) {
+                        logic::darken(theme_primary(), 0.4)
+                    } else {
+                        (0xE2, 0xE7, 0xF0)
+                    };
+                    let pen = Gdi::CreatePen(Gdi::PS_SOLID, tpen(1), rgb(border_c.0, border_c.1, border_c.2));
                     let old_p = Gdi::SelectObject(mem, Gdi::HGDIOBJ(pen.0));
                     let r = trect(&rc);
                     let _ = Gdi::RoundRect(mem, r.left, r.top, r.right, r.bottom, 36 * ss(), 36 * ss());
@@ -6713,7 +6748,14 @@ extern "system" fn menu_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                                 left: MENU_PAD, top: y + 2,
                                 right: rc.right - MENU_PAD, bottom: y + MENU_ITEM_H - 2,
                             };
-                            let b = Gdi::CreateSolidBrush(rgb(theme_hover().0, theme_hover().1, theme_hover().2));
+                            // incognito hover must stay dark or the
+                            // light menu text vanishes (v1.3.1 bug 12)
+                            let hov = if PRIVATE_MODE.with(|c| c.get()) {
+                                logic::incognito_palette(theme_primary()).3
+                            } else {
+                                theme_hover()
+                            };
+                            let b = Gdi::CreateSolidBrush(rgb(hov.0, hov.1, hov.2));
                             let ob = Gdi::SelectObject(mem, Gdi::HGDIOBJ(b.0));
                             let op = Gdi::SelectObject(mem, Gdi::GetStockObject(Gdi::NULL_PEN));
                             let pr = trect(&pill);
@@ -6725,7 +6767,11 @@ extern "system" fn menu_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                         if MENU_SEPS.contains(&i) {
                             let sy = y + MENU_ITEM_H + MENU_SEP_H / 2;
                             fill(mem, &RECT { left: MENU_PAD + 6, top: sy, right: rc.right - MENU_PAD - 6, bottom: sy + 1 },
-                                 (0xE8, 0xED, 0xF5));
+                                 if PRIVATE_MODE.with(|c| c.get()) {
+                                     logic::darken(theme_primary(), 0.45)
+                                 } else {
+                                     (0xE8, 0xED, 0xF5)
+                                 });
                         }
                     }
                 });
@@ -6737,10 +6783,35 @@ extern "system" fn menu_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                 let _ = Gdi::SetTextColor(hdc, rgb(mc.0, mc.1, mc.2));
                 for (i, name) in MENU_ITEMS.iter().enumerate() {
                     let y = menu_item_y(i);
+                    if i == 7 {
+                        // self-drawn sunglasses + label + shortcut,
+                        // no emoji font (v1.3.1 bugs 2/12)
+                        with_supersample(hdc, &RECT { left: MENU_PAD + 8, top: y, right: MENU_PAD + 36, bottom: y + MENU_ITEM_H }, |mem| {
+                            v13::draw_sunglasses(mem, MENU_PAD + 22, y + MENU_ITEM_H / 2, mc);
+                        });
+                    }
                     let mut buf: Vec<u16> = name.encode_utf16().collect();
-                    let mut trc = RECT { left: MENU_PAD + 14, top: y, right: rc.right - MENU_PAD, bottom: y + MENU_ITEM_H };
+                    let left = if i == 7 { MENU_PAD + 40 } else { MENU_PAD + 14 };
+                    let mut trc = RECT { left, top: y, right: rc.right - MENU_PAD - 76, bottom: y + MENU_ITEM_H };
                     let _ = Gdi::DrawTextW(hdc, &mut buf, &mut trc,
                         Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                    if i == 7 {
+                        let mut buf: Vec<u16> = "Ctrl+Shift+N".encode_utf16().collect();
+                        let font2 = ui_font(11, false);
+                        let old_f2 = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font2.0));
+                        let sc = if PRIVATE_MODE.with(|c| c.get()) {
+                            logic::incognito_palette(theme_primary()).4
+                        } else {
+                            COL_TAB_TEXT
+                        };
+                        let _ = Gdi::SetTextColor(hdc, rgb(sc.0, sc.1, sc.2));
+                        let mut trc = RECT { left: rc.right - MENU_PAD - 76, top: y, right: rc.right - MENU_PAD - 8, bottom: y + MENU_ITEM_H };
+                        let _ = Gdi::DrawTextW(hdc, &mut buf, &mut trc,
+                            Gdi::DT_RIGHT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                        let _ = Gdi::SelectObject(hdc, old_f2);
+                        let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font2.0));
+                        let _ = Gdi::SetTextColor(hdc, rgb(mc.0, mc.1, mc.2));
+                    }
                 }
                 let _ = Gdi::SelectObject(hdc, old_f);
                 let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
@@ -7357,7 +7428,11 @@ fn tip_tick() {
         // only while our window is foreground and the cursor is on a button
         let fg = GetForegroundWindow();
         let mut pt = POINT::default();
-        if fg.0 as isize != main || GetCursorPos(&mut pt).is_err() {
+        // caption overlay / tip / menu are owned popups: hovering
+        // still counts while one of them is foreground (bug 5)
+        let fg_ok = fg.0 as isize == main
+            || GetWindow(fg, GW_OWNER).map(|o| o.0 as isize).unwrap_or(0) == main;
+        if !fg_ok || GetCursorPos(&mut pt).is_err() {
             if shown_for != 0 { tip_hide(); }
             TIP.with(|t| { if let Ok(mut t) = t.try_borrow_mut() { t.hover = 0; t.since = None; } });
             return;
@@ -7410,7 +7485,7 @@ fn tip_tick() {
             } });
             return;
         }
-        let rested = since.map(|s| s.elapsed() >= Duration::from_millis(500)).unwrap_or(false);
+        let rested = since.map(|s| s.elapsed() >= Duration::from_millis(350)).unwrap_or(false);
         if !rested {
             return;
         }
@@ -7440,7 +7515,7 @@ fn tip_tick() {
             // tab tip: right of the sidebar button, three lines
             let title_w = tip_text_width(win, &title, 13, true);
             let url_w = tip_text_width(win, &url, 12, false);
-            let w = (title_w.max(url_w) + 24).clamp(240, 380);
+            let w = (title_w.max(url_w) + 24).clamp(240, 300);
             let h = 70;
             let mut x = hit_rc.right + 10;
             if x + w > screen_w {
@@ -7807,6 +7882,20 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
 
 // ---------- main ----------
 fn main() {
+    // Crash-dialog child process: show the rounded dialog in a
+    // clean process and exit (see crash_dialog).
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--median-crash-dialog") {
+        let text = args.get(pos + 1).cloned().unwrap_or_default();
+        let store = Store::load(&data::system_data_dir());
+        if let Some(c) = logic::parse_hex_color(&store.settings.theme_color) {
+            THEME_PRIMARY.with(|t| t.set(c));
+        }
+        pages::set_theme(&store.settings.theme_color);
+        let lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+        v13::show_prompt("Median Browser", 6, lines, vec!["确定".to_string()]);
+        return;
+    }
     install_diagnostics();
     cleanup_update_leftovers();
     let private = std::env::args().any(|a| a == "--private");
@@ -7864,12 +7953,12 @@ fn main() {
     let reload = create_child(hwnd, "BUTTON", "↻", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_RELOAD);
     let home_btn = create_child(hwnd, "BUTTON", "⌂", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_HOME);
     let edit = create_child(hwnd, "EDIT", "", WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32), ID_EDIT);
-    let star = create_child(hwnd, "BUTTON", "☆", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_STAR);
+    let star = create_child(hwnd, "BUTTON", "", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_STAR);
     let dl_btn = create_child(hwnd, "BUTTON", "⬇", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_DL);
-    let incognito_btn = create_child(hwnd, "BUTTON", "🕶", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_INCOGNITO);
-    let site_btn = create_child(hwnd, "BUTTON", "ⓘ", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_SITEINFO);
+    let incognito_btn = create_child(hwnd, "BUTTON", "", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_INCOGNITO);
+    let site_btn = create_child(hwnd, "BUTTON", "", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_SITEINFO);
     let bm_bar = v13::create_bookmark_bar(hwnd);
-    let menu_btn = create_child(hwnd, "BUTTON", "☰", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_MENU);
+    let menu_btn = create_child(hwnd, "BUTTON", "", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_MENU);
     let plus_btn = create_child(hwnd, "BUTTON", "＋", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_PLUS);
     let split_btn = create_child(hwnd, "BUTTON", "▦", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_SPLIT);
     let onetab_btn = create_child(hwnd, "BUTTON", "OneTab", WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32), ID_ONETAB);
@@ -7903,6 +7992,7 @@ fn main() {
         THEME_PRIMARY.with(|t| t.set(c));
     }
     pages::set_theme(&store.settings.theme_color);
+    pages::set_private(private);
     log(&format!("data: dir={} bookmarks={} scripts={}", data_dir.display(), store.bookmarks.len(), store.scripts.len()));
     STATE.with(|s| {
         if let Ok(mut s) = s.try_borrow_mut() {

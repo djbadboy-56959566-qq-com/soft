@@ -164,6 +164,13 @@ fn rounded_rect_fill(hdc: Gdi::HDC, rc: &RECT, radius: i32, bg: (u32, u32, u32),
 
 fn draw_text(hdc: Gdi::HDC, text: &str, rc: &RECT, px: i32, bold: bool,
              col: (u32, u32, u32), flags: Gdi::DRAW_TEXT_FORMAT) {
+    // Never call DrawTextW with an empty buffer: dialog bodies keep
+    // blank lines, and on stripped Windows that empty call crashed
+    // the smart-grouping confirm dialog (0xC0000005, v1.3.1 bug 8)
+    // before the button labels were painted (bug 7).
+    if text.is_empty() {
+        return;
+    }
     let mut buf: Vec<u16> = text.encode_utf16().collect();
     let font = ui_font(px, bold);
     unsafe {
@@ -442,6 +449,13 @@ extern "system" fn prompt_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                               &RECT { left: rc.right - 44, top: 0, right: rc.right - 8, bottom: 52 },
                               18, false, (0xFF, 0xFF, 0xFF),
                               Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                    for (i, (label, brc)) in buttons.iter()
+                        .zip(prompt_btn_rects(rc.right, rc.bottom, &buttons)).enumerate()
+                    {
+                        draw_text(hdc, label, &brc, 13, i == spec.default_idx,
+                                  if i == spec.default_idx { (0xFF, 0xFF, 0xFF) } else { COL_TEXT },
+                                  Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                    }
                     // body text, clipped between title bar and buttons
                     let saved_dc = Gdi::SaveDC(hdc);
                     let _ = Gdi::IntersectClipRect(hdc, 0, 52, rc.right, rc.bottom - 58);
@@ -456,13 +470,6 @@ extern "system" fn prompt_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                   Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
                     }
                     let _ = Gdi::RestoreDC(hdc, saved_dc);
-                    for (i, (label, brc)) in buttons.iter()
-                        .zip(prompt_btn_rects(rc.right, rc.bottom, &buttons)).enumerate()
-                    {
-                        draw_text(hdc, label, &brc, 13, i == spec.default_idx,
-                                  if i == spec.default_idx { (0xFF, 0xFF, 0xFF) } else { COL_TEXT },
-                                  Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
-                    }
                 }
                 let _ = Gdi::EndPaint(hwnd, &ps);
                 LRESULT(0)
@@ -1439,7 +1446,7 @@ pub fn refresh_bookmark_bar() {
 }
 
 fn bm_logo_width() -> i32 {
-    if PRIVATE_MODE.with(|c| c.get()) { 168 } else { 146 }
+    if PRIVATE_MODE.with(|c| c.get()) { 222 } else { 146 }
 }
 
 /// Visible chips + overflow-hidden items for the current bar width.
@@ -1463,8 +1470,8 @@ fn bm_compute(width: i32) -> (Vec<BmItem>, Vec<BmItem>) {
     }).unwrap_or_default();
     let mut all: Vec<BmItem> = Vec::new();
     for (name, count) in folders {
-        let w = 52 + logic::text_width_est(&name, 13)
-            + logic::text_width_est(&count.to_string(), 11);
+        // chip shows only the folder name, no path, no count (bug 6)
+        let w = 40 + logic::text_width_est(logic::bookmark_folder_label(&name), 13);
         all.push(BmItem {
             rect: RECT { left: 0, top: 3, right: w.min(190), bottom: BOOKMARK_BAR_H - 3 },
             kind: BmKind::Folder(name.clone()),
@@ -1560,16 +1567,13 @@ extern "system" fn bm_bar_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     fill(mem, &rc, bg);
                     fill(mem, &RECT { left: 0, top: rc.bottom - 1, right: rc.right, bottom: rc.bottom },
                          if private { logic::darken(theme_primary(), 0.55) } else { (0xE2, 0xE7, 0xF0) });
-                    // Median Browser logo mark
-                    let logo = RECT { left: 10, top: 5, right: 30, bottom: 25 };
-                    rounded_rect_fill(mem, &logo, 6, (0x18, 0x1A, 0x1F), None);
-                    polyline(mem, &[(15, 10), (26, 13), (18, 21), (15, 10)], (0xE7, 0xE9, 0xED), 2);
                     if private {
-                        // incognito badge: dark theme pill + sunglasses
-                        let pill = RECT { left: 96, top: 4, right: 164, bottom: 26 };
+                        // incognito badge after the name, never over
+                        // it (v1.3.1 bug 3): dark pill + sunglasses
+                        let pill = RECT { left: 146, top: 4, right: 214, bottom: 26 };
                         rounded_rect_fill(mem, &pill, 11,
                                           logic::incognito_palette(theme_primary()).3, None);
-                        draw_sunglasses(mem, 112, 15, (0xFF, 0xFF, 0xFF));
+                        draw_sunglasses(mem, 162, 15, (0xFF, 0xFF, 0xFF));
                     }
                     for (i, item) in visible.iter().enumerate() {
                         let is_folder = matches!(item.kind, BmKind::Folder(_));
@@ -1616,6 +1620,8 @@ extern "system" fn bm_bar_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         }
                     }
                 });
+                // official icon at native resolution (bug 1)
+                draw_official_icon(hdc, 10, 5, 20);
                 // text at native resolution
                 let text_col = chrome_text();
                 draw_text(hdc, "Median Browser",
@@ -1624,23 +1630,18 @@ extern "system" fn bm_bar_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                           Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
                 if private {
                     draw_text(hdc, "无痕",
-                              &RECT { left: 126, top: 0, right: 162, bottom: BOOKMARK_BAR_H },
+                              &RECT { left: 178, top: 0, right: 212, bottom: BOOKMARK_BAR_H },
                               12, true, (0xFF, 0xFF, 0xFF),
                               Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
                 }
                 for item in &visible {
                     match &item.kind {
                         BmKind::Folder(name) => {
-                            draw_text(hdc, name,
+                            draw_text(hdc, logic::bookmark_folder_label(name),
                                       &RECT { left: item.rect.left + 24, top: item.rect.top,
-                                              right: item.rect.right - 22, bottom: item.rect.bottom },
+                                              right: item.rect.right - 8, bottom: item.rect.bottom },
                                       13, false, text_col,
                                       Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
-                            draw_text(hdc, &item.count.to_string(),
-                                      &RECT { left: item.rect.right - 22, top: item.rect.top,
-                                              right: item.rect.right - 6, bottom: item.rect.bottom },
-                                      11, false, COL_TAB_TEXT,
-                                      Gdi::DT_RIGHT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
                         }
                         BmKind::Single(_, title) => {
                             let first = title.chars().next().unwrap_or('站').to_string();
@@ -1662,7 +1663,7 @@ extern "system" fn bm_bar_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     }
                 }
                 if visible.is_empty() {
-                    draw_text(hdc, "点 ☆ 收藏网页，或把地址栏左侧图标拖到这里",
+                    draw_text(hdc, "点收藏星收藏网页，或把地址栏左侧图标拖到这里",
                               &RECT { left: bm_logo_width() + 8, top: 0, right: rc.right - 8, bottom: BOOKMARK_BAR_H },
                               12, false, COL_TAB_TEXT,
                               Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
@@ -1763,32 +1764,485 @@ enum MenuAction {
     DeleteGroup(String),
 }
 
-fn track_menu(actions: Vec<(String, MenuAction)>, pt: POINT) {
-    // actions with empty label = separator
+// ---------- self-drawn bookmark dropdown (v1.3.1 bug 6) ----------
+// Rounded themed panel replacing the native popup menu: height
+// limited with scrolling, search box, top/bottom triangle zones
+// that auto-scroll while hovered/pressed, wheel + keyboard.
+// Incognito follows the dark theme palette.
+struct BmMenuState {
+    labels: Vec<String>,
+    actions: Vec<Option<MenuAction>>,
+    filtered: Vec<usize>,
+    scroll: i32,
+    hover: i32,
+    search: bool,
+    win: isize,
+    edit: isize,
+    arrow_dir: i32,
+}
+thread_local! {
+    static BM_MENU: RefCell<Option<BmMenuState>> = const { RefCell::new(None) };
+    static BM_MENU_BRUSH: Cell<isize> = const { Cell::new(0) };
+}
+const BM_MENU_W: i32 = 360;
+const BM_MENU_ROW: i32 = 34;
+const BM_MENU_SEARCH_H: i32 = 46;
+const BM_MENU_ARROW_H: i32 = 22;
+const BM_MENU_MAX_LIST: i32 = 340;
+
+fn bm_menu_list_top(search: bool) -> i32 {
+    if search { BM_MENU_SEARCH_H } else { 8 }
+}
+fn bm_menu_height(rows: usize, search: bool) -> i32 {
+    let list = (rows as i32 * BM_MENU_ROW).min(BM_MENU_MAX_LIST);
+    bm_menu_list_top(search) + list + 8
+}
+fn bm_menu_max_scroll() -> i32 {
+    BM_MENU.with(|m| {
+        m.try_borrow().ok().and_then(|m| {
+            m.as_ref().map(|st| {
+                (st.filtered.len() as i32 * BM_MENU_ROW - BM_MENU_MAX_LIST).max(0)
+            })
+        })
+    }).unwrap_or(0)
+}
+fn bm_menu_close() {
+    let win = BM_MENU.with(|m| {
+        m.try_borrow_mut().ok().and_then(|mut m| m.take().map(|st| st.win))
+    }).unwrap_or(0);
+    if win != 0 {
+        unsafe {
+            let _ = KillTimer(Some(HWND(win as *mut _)), 1);
+            let _ = DestroyWindow(HWND(win as *mut _));
+        }
+    }
+}
+fn bm_menu_choose(filtered_idx: usize) {
+    let action = BM_MENU.with(|m| {
+        m.try_borrow_mut().ok().and_then(|mut m| {
+            m.as_mut().and_then(|st| {
+                let orig = *st.filtered.get(filtered_idx)?;
+                if st.labels.get(orig).map(|l| l.is_empty()).unwrap_or(true) {
+                    return None;
+                }
+                st.actions.get_mut(orig).and_then(|a| a.take())
+            })
+        })
+    });
+    if let Some(action) = action {
+        bm_menu_close();
+        run_menu_action(action);
+    }
+}
+fn bm_menu_refilter(query: &str) {
+    let q = query.trim().to_lowercase();
+    BM_MENU.with(|m| {
+        if let Ok(mut m) = m.try_borrow_mut() {
+            if let Some(st) = m.as_mut() {
+                st.filtered = st.labels.iter().enumerate()
+                    .filter(|(_, l)| !l.is_empty()
+                        && (q.is_empty() || l.to_lowercase().contains(&q)))
+                    .map(|(i, _)| i)
+                    .collect();
+                st.scroll = 0;
+                st.hover = -1;
+            }
+        }
+    });
+}
+fn bm_menu_scroll_by(hwnd: HWND, delta: i32) {
+    let max = bm_menu_max_scroll();
+    let changed = BM_MENU.with(|m| {
+        m.try_borrow_mut().ok().and_then(|mut m| {
+            m.as_mut().map(|st| {
+                let next = (st.scroll + delta).clamp(0, max);
+                let changed = next != st.scroll;
+                st.scroll = next;
+                changed
+            })
+        })
+    }).unwrap_or(false);
+    if changed {
+        unsafe { let _ = Gdi::InvalidateRect(Some(hwnd), None, false); }
+    }
+}
+
+extern "system" fn bm_menu_edit_proc(
+    hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM,
+) -> LRESULT {
     unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        for (i, (label, _)) in actions.iter().enumerate() {
-            if label.is_empty() {
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            } else {
-                let w = wide(label);
-                let _ = AppendMenuW(menu, MF_STRING, i + 1, PCWSTR(w.as_ptr()));
+        if msg == WM_KEYDOWN {
+            let parent = GetParent(hwnd).unwrap_or_default();
+            match wparam.0 {
+                0x1B => { bm_menu_close(); return LRESULT(0); }
+                0x0D => {
+                    let hover = BM_MENU.with(|m| {
+                        m.try_borrow().ok()
+                            .and_then(|m| m.as_ref().map(|st| st.hover))
+                    }).unwrap_or(-1);
+                    bm_menu_choose(if hover >= 0 { hover as usize } else { 0 });
+                    return LRESULT(0);
+                }
+                0x26 => { bm_menu_scroll_by(parent, -BM_MENU_ROW); return LRESULT(0); }
+                0x28 => { bm_menu_scroll_by(parent, BM_MENU_ROW); return LRESULT(0); }
+                _ => {}
             }
         }
+        match orig_proc(hwnd) {
+            Some(p) => CallWindowProcW(p, hwnd, msg, wparam, lparam),
+            None => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+extern "system" fn bm_menu_wnd_proc(
+    hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let mut ps = Gdi::PAINTSTRUCT::default();
+                let hdc = Gdi::BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let private = PRIVATE_MODE.with(|c| c.get());
+                let pal = logic::incognito_palette(theme_primary());
+                let bg = if private { pal.1 } else { (0xFF, 0xFF, 0xFF) };
+                let border = if private {
+                    logic::darken(theme_primary(), 0.35)
+                } else {
+                    (0xD5, 0xDC, 0xE8)
+                };
+                let text_col = if private { (0xFF, 0xFF, 0xFF) } else { COL_TEXT };
+                let snapshot = BM_MENU.with(|m| {
+                    m.try_borrow().ok().and_then(|m| {
+                        m.as_ref().map(|st| (
+                            st.labels.clone(), st.filtered.clone(),
+                            st.scroll, st.hover, st.search,
+                        ))
+                    })
+                });
+                if let Some((labels, filtered, scroll, hover, search)) = snapshot {
+                    let top = bm_menu_list_top(search);
+                    let list_bottom = rc.bottom - 8;
+                    let max_scroll = (filtered.len() as i32 * BM_MENU_ROW
+                        - BM_MENU_MAX_LIST).max(0);
+                    with_supersample(hdc, &rc, |mem| {
+                        fill(mem, &rc, bg);
+                        rounded_rect_fill(mem, &rc, 14, bg, Some(border));
+                        if search {
+                            let box_rc = RECT { left: 10, top: 8,
+                                right: rc.right - 10, bottom: 38 };
+                            rounded_rect_fill(mem, &box_rc, 10,
+                                if private { pal.0 } else { (0xF2, 0xF5, 0xFA) },
+                                Some(border));
+                        }
+                        for (fi, orig) in filtered.iter().enumerate() {
+                            let y = top + fi as i32 * BM_MENU_ROW - scroll;
+                            if y + BM_MENU_ROW < top || y > list_bottom {
+                                continue;
+                            }
+                            if hover == fi as i32 {
+                                let row = RECT { left: 8, top: y + 2,
+                                    right: rc.right - 8, bottom: y + BM_MENU_ROW - 2 };
+                                rounded_rect_fill(mem, &row, 9,
+                                    if private { pal.3 } else { theme_hover() }, None);
+                            }
+                            let _ = orig;
+                        }
+                        // top/bottom auto-scroll triangles
+                        if max_scroll > 0 {
+                            let cx = rc.right / 2;
+                            if scroll > 0 {
+                                polyline(mem, &[(cx - 7, top + 14), (cx, top + 6),
+                                                (cx + 7, top + 14)],
+                                         theme_primary(), 2);
+                            }
+                            if scroll < max_scroll {
+                                polyline(mem, &[(cx - 7, list_bottom - 14),
+                                                (cx, list_bottom - 6),
+                                                (cx + 7, list_bottom - 14)],
+                                         theme_primary(), 2);
+                            }
+                        }
+                    });
+                    // row text clipped to the list viewport
+                    let saved = Gdi::SaveDC(hdc);
+                    let _ = Gdi::IntersectClipRect(hdc, 0, top, rc.right, list_bottom);
+                    if filtered.is_empty() {
+                        draw_text(hdc, "没有匹配的书签",
+                                  &RECT { left: 18, top, right: rc.right - 18,
+                                          bottom: top + BM_MENU_ROW },
+                                  13, false, COL_TAB_TEXT,
+                                  Gdi::DT_LEFT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                    }
+                    for (fi, orig) in filtered.iter().enumerate() {
+                        let y = top + fi as i32 * BM_MENU_ROW - scroll;
+                        if y + BM_MENU_ROW < top || y > list_bottom {
+                            continue;
+                        }
+                        if let Some(label) = labels.get(*orig) {
+                            draw_text(hdc, label,
+                                      &RECT { left: 18, top: y, right: rc.right - 14,
+                                              bottom: y + BM_MENU_ROW },
+                                      13, false, text_col,
+                                      Gdi::DT_LEFT | Gdi::DT_VCENTER
+                                          | Gdi::DT_SINGLELINE | Gdi::DT_END_ELLIPSIS);
+                        }
+                    }
+                    let _ = Gdi::RestoreDC(hdc, saved);
+                }
+                let _ = Gdi::EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let (top, scroll, max_scroll) = BM_MENU.with(|m| {
+                    m.try_borrow().ok().and_then(|m| {
+                        m.as_ref().map(|st| (
+                            bm_menu_list_top(st.search), st.scroll,
+                            (st.filtered.len() as i32 * BM_MENU_ROW
+                                - BM_MENU_MAX_LIST).max(0),
+                        ))
+                    })
+                }).unwrap_or((8, 0, 0));
+                // arrow zones: hover starts auto-scroll, leave stops
+                let dir = if max_scroll > 0 && y >= top && y < top + BM_MENU_ARROW_H {
+                    -1
+                } else if max_scroll > 0 && y > rc.bottom - 8 - BM_MENU_ARROW_H
+                    && y <= rc.bottom - 8 {
+                    1
+                } else {
+                    0
+                };
+                BM_MENU.with(|m| {
+                    if let Ok(mut m) = m.try_borrow_mut() {
+                        if let Some(st) = m.as_mut() {
+                            st.arrow_dir = dir;
+                            let fi = (y - top + scroll) / BM_MENU_ROW;
+                            st.hover = if y >= top && y <= rc.bottom - 8
+                                && fi >= 0
+                                && (fi as usize) < st.filtered.len() {
+                                fi
+                            } else {
+                                -1
+                            };
+                        }
+                    }
+                });
+                let _ = x;
+                let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                // press in an arrow zone also auto-scrolls (timer)
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let top = BM_MENU.with(|m| {
+                    m.try_borrow().ok()
+                        .and_then(|m| m.as_ref().map(|st| bm_menu_list_top(st.search)))
+                }).unwrap_or(8);
+                if bm_menu_max_scroll() > 0
+                    && ((y >= top && y < top + BM_MENU_ARROW_H)
+                        || (y > rc.bottom - 8 - BM_MENU_ARROW_H && y <= rc.bottom - 8))
+                {
+                    return LRESULT(0);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let (top, scroll) = BM_MENU.with(|m| {
+                    m.try_borrow().ok().and_then(|m| {
+                        m.as_ref().map(|st| (bm_menu_list_top(st.search), st.scroll))
+                    })
+                }).unwrap_or((8, 0));
+                if y >= top && y <= rc.bottom - 8 {
+                    let fi = (y - top + scroll) / BM_MENU_ROW;
+                    if fi >= 0 {
+                        bm_menu_choose(fi as usize);
+                    }
+                }
+                LRESULT(0)
+            }
+            0x020A => { // WM_MOUSEWHEEL
+                let delta = (((wparam.0 >> 16) & 0xffff) as i16) as i32;
+                bm_menu_scroll_by(hwnd, -delta / 120 * BM_MENU_ROW * 2);
+                LRESULT(0)
+            }
+            WM_TIMER => {
+                let dir = BM_MENU.with(|m| {
+                    m.try_borrow().ok()
+                        .and_then(|m| m.as_ref().map(|st| st.arrow_dir))
+                }).unwrap_or(0);
+                if dir != 0 {
+                    bm_menu_scroll_by(hwnd, dir * 14);
+                }
+                LRESULT(0)
+            }
+            WM_COMMAND => {
+                // EN_CHANGE from the search edit
+                if (wparam.0 >> 16) == 0x0300 {
+                    let edit = HWND(lparam.0 as *mut _);
+                    let mut buf = [0u16; 256];
+                    let n = GetWindowTextW(edit, &mut buf).max(0) as usize;
+                    let query = String::from_utf16_lossy(&buf[..n.min(255)]);
+                    bm_menu_refilter(&query);
+                    let _ = Gdi::InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
+            WM_CTLCOLOREDIT => {
+                let private = PRIVATE_MODE.with(|c| c.get());
+                let bg = if private {
+                    logic::incognito_palette(theme_primary()).0
+                } else {
+                    (0xF2, 0xF5, 0xFA)
+                };
+                let hdc = Gdi::HDC(wparam.0 as *mut _);
+                let _ = Gdi::SetBkColor(hdc, rgb(bg.0, bg.1, bg.2));
+                let _ = Gdi::SetTextColor(hdc, rgb(
+                    if private { 0xFF } else { COL_TEXT.0 },
+                    if private { 0xFF } else { COL_TEXT.1 },
+                    if private { 0xFF } else { COL_TEXT.2 },
+                ));
+                let old = BM_MENU_BRUSH.with(|c| c.get());
+                if old != 0 {
+                    let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(old as *mut _));
+                }
+                let brush = Gdi::CreateSolidBrush(rgb(bg.0, bg.1, bg.2));
+                BM_MENU_BRUSH.with(|c| c.set(brush.0 as isize));
+                LRESULT(brush.0 as isize)
+            }
+            WM_ACTIVATE => {
+                if (wparam.0 & 0xffff) == 0 {
+                    bm_menu_close();
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                match wparam.0 {
+                    0x1B => bm_menu_close(),
+                    0x26 => bm_menu_scroll_by(hwnd, -BM_MENU_ROW),
+                    0x28 => bm_menu_scroll_by(hwnd, BM_MENU_ROW),
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                BM_MENU.with(|m| {
+                    if let Ok(mut m) = m.try_borrow_mut() {
+                        if m.as_ref().map(|st| st.win) == Some(hwnd.0 as isize) {
+                            *m = None;
+                        }
+                    }
+                });
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+fn track_menu(actions: Vec<(String, MenuAction)>, pt: POINT, search: bool) {
+    bm_menu_close();
+    let (labels, acts): (Vec<String>, Vec<Option<MenuAction>>) = actions
+        .into_iter().map(|(l, a)| (l, Some(a))).unzip();
+    let rows = labels.iter().filter(|l| !l.is_empty()).count();
+    let h = bm_menu_height(rows, search);
+    unsafe {
+        let class_name = wide("MedianBmMenuWnd");
+        let hinstance = GetModuleHandleW(None)
+            .map(|hh| HINSTANCE(hh.0)).unwrap_or_default();
+        let wc = WNDCLASSW {
+            style: WNDCLASS_STYLES(0x0002_0000), // CS_DROPSHADOW
+            lpfnWndProc: Some(bm_menu_wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: Gdi::CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF)),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
         let main = with_state(|s| s.hwnd).unwrap_or_default();
-        let _ = SetForegroundWindow(main);
-        let cmd = TrackPopupMenu(
-            menu,
-            TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            pt.x, pt.y, Some(0), main, None,
-        )
-        .0;
-        let _ = DestroyMenu(menu);
-        if cmd >= 1 {
-            if let Some((_, action)) = actions.into_iter().nth((cmd - 1) as usize) {
-                run_menu_action(action);
+        let screen_w = GetSystemMetrics(SM_CXSCREEN);
+        let screen_h = GetSystemMetrics(SM_CYSCREEN);
+        let x = pt.x.min(screen_w - BM_MENU_W - 8).max(8);
+        let mut y = pt.y + 6;
+        if y + h > screen_h - 8 {
+            y = (pt.y - h - 6).max(8);
+        }
+        let win = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR::null(),
+            WS_POPUP,
+            x, y, BM_MENU_W, h,
+            if main.0.is_null() { None } else { Some(main) },
+            None,
+            Some(hinstance),
+            None,
+        );
+        let Ok(win) = win else { return };
+        if win.0.is_null() {
+            return;
+        }
+        let rgn = Gdi::CreateRoundRectRgn(0, 0, BM_MENU_W + 1, h + 1, 28, 28);
+        let _ = Gdi::SetWindowRgn(win, Some(rgn), true);
+        let mut edit = HWND::default();
+        if search {
+            let cls = wide("EDIT");
+            let cue = wide("搜索书签");
+            if let Ok(e) = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(cls.as_ptr()),
+                PCWSTR(cue.as_ptr()),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x0080), // ES_AUTOHSCROLL
+                18, 13, BM_MENU_W - 36, 20,
+                Some(win),
+                None,
+                Some(hinstance),
+                None,
+            ) {
+                edit = e;
+                let font = ui_font(13, false);
+                let _ = SendMessageW(edit, WM_SETFONT,
+                                     Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+                subclass(edit, bm_menu_edit_proc);
             }
         }
+        BM_MENU.with(|m| {
+            if let Ok(mut m) = m.try_borrow_mut() {
+                *m = Some(BmMenuState {
+                    filtered: labels.iter().enumerate()
+                        .filter(|(_, l)| !l.is_empty()).map(|(i, _)| i).collect(),
+                    labels,
+                    actions: acts,
+                    scroll: 0,
+                    hover: -1,
+                    search,
+                    win: win.0 as isize,
+                    edit: edit.0 as isize,
+                    arrow_dir: 0,
+                });
+            }
+        });
+        let _ = ShowWindow(win, SW_SHOW);
+        let _ = SetForegroundWindow(win);
+        if search && !edit.0.is_null() {
+            let _ = SetFocus(Some(edit));
+            // select the cue text so typing replaces it
+            let _ = SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        } else {
+            let _ = SetFocus(Some(win));
+        }
+        let _ = SetTimer(Some(win), 1, 40, None);
     }
 }
 
@@ -1839,7 +2293,6 @@ fn folder_menu_actions(folder: &str) -> Vec<(String, MenuAction)> {
     if actions.is_empty() {
         actions.push(("（这个分组还是空的）".into(), MenuAction::Navigate(String::new())));
     }
-    actions.push((String::new(), MenuAction::Navigate(String::new())));
     actions.push(("打开全部（新标签）".into(), MenuAction::OpenAll(folder.to_string())));
     actions
 }
@@ -1847,7 +2300,7 @@ fn folder_menu_actions(folder: &str) -> Vec<(String, MenuAction)> {
 fn bm_item_clicked(item: &BmItem, pt: POINT) {
     match &item.kind {
         BmKind::Single(url, _) => navigate_active(url),
-        BmKind::Folder(name) => track_menu(folder_menu_actions(name), pt),
+        BmKind::Folder(name) => track_menu(folder_menu_actions(name), pt, true),
         BmKind::Overflow => {
             let hidden = BM_HIDDEN.with(|items| {
                 items.try_borrow().map(|items| items.clone()).unwrap_or_default()
@@ -1857,7 +2310,7 @@ fn bm_item_clicked(item: &BmItem, pt: POINT) {
             for it in &hidden {
                 match &it.kind {
                     BmKind::Folder(name) => {
-                        actions.push((format!("📁 {name}（{}）— 打开全部", it.count),
+                        actions.push((format!("{} — 打开全部", logic::bookmark_folder_label(name)),
                                       MenuAction::OpenAll(name.clone())));
                         for (label, act) in folder_menu_actions(name) {
                             if !label.is_empty() && !label.starts_with("打开全部") {
@@ -1872,7 +2325,7 @@ fn bm_item_clicked(item: &BmItem, pt: POINT) {
                     BmKind::Overflow => {}
                 }
             }
-            track_menu(actions, pt);
+            track_menu(actions, pt, true);
         }
     }
 }
@@ -1882,14 +2335,12 @@ fn bm_item_context(item: &BmItem, pt: POINT) {
         BmKind::Single(url, _) => track_menu(vec![
             ("打开".into(), MenuAction::Navigate(url.clone())),
             ("在新标签打开".into(), MenuAction::NavigateNew(url.clone())),
-            (String::new(), MenuAction::Navigate(String::new())),
             ("删除书签".into(), MenuAction::DeleteBookmark(url.clone())),
-        ], pt),
+        ], pt, false),
         BmKind::Folder(name) => track_menu(vec![
             ("打开全部（新标签）".into(), MenuAction::OpenAll(name.clone())),
-            (String::new(), MenuAction::Navigate(String::new())),
             ("删除此分组（书签移到未分组）".into(), MenuAction::DeleteGroup(name.clone())),
-        ], pt),
+        ], pt, false),
         BmKind::Overflow => bm_item_clicked(item, pt),
     }
 }
@@ -2027,7 +2478,7 @@ pub fn bm_drop_bookmark(url: &str, title: &str, screen_pt: POINT) -> bool {
 // ---------- 4. incognito window ----------
 pub fn open_new_window(private: bool) {
     if private && with_state(|s| s.private).unwrap_or(false) {
-        msg_box("已经在🕶 无痕窗口里了。无痕窗口不保存历史与 Cookie，关窗即清除。",
+        msg_box("已经在无痕窗口里了。无痕窗口不保存历史与 Cookie，关窗即清除。",
                 MB_OK | MB_ICONINFORMATION);
         return;
     }
@@ -2870,11 +3321,12 @@ pub fn on_script_update_fetched(phase: &str, ok: bool, msg: &str, body: &str) {
 }
 
 // ---------- 12. self-drawn caption overlay (title left, version right) ----------
-// Final item-12 format: left "▷ 网页标题" (incognito
-// "▷ 🕶 无痕模式 | 网页标题"), right "Median Browser-v1.3.0" in a
-// pill immediately left of the — □ × buttons (normal: light theme
-// tint; incognito: dark). The window text itself stays the full
-// "网页标题 - Median Browser v1.3.0（无痕）" so the taskbar keeps
+// Format: left official icon + page title (incognito: icon +
+// self-drawn sunglasses + "无痕模式 | 网页标题", whole caption
+// dark theme color), right plain text "Median Browser-v1.3.1"
+// immediately left of the — □ × buttons. The window text itself
+// stays the full "网页标题 - Median Browser v1.3.1（无痕）" so the
+// taskbar keeps
 // the app name + version; only the visual caption is self-drawn.
 //
 // Why an overlay instead of WM_NCPAINT / a fully custom caption:
@@ -3017,6 +3469,11 @@ fn reg_dword(path: &str, name: &str) -> Option<u32> {
 /// (ColorPrevalence), dark/light system theme, inactive dimming,
 /// and exact GetSysColor values on classic themes / no DWM.
 fn caption_colors(active: bool) -> ((u32, u32, u32), (u32, u32, u32)) {
+    if PRIVATE_MODE.with(|c| c.get()) {
+        // incognito title bar whole dark theme color (bug 11)
+        let pal = logic::incognito_palette(theme_primary());
+        return (pal.1, if active { (0xFF, 0xFF, 0xFF) } else { pal.4 });
+    }
     if let Some((bg, text, cached_active)) =
         CAPTION_COLORS.with(|c| c.try_borrow().ok().and_then(|c| *c))
     {
@@ -3094,7 +3551,7 @@ fn caption_pill_width(overlay: HWND) -> i32 {
         return cached;
     }
     let text = logic::caption_right_text(VERSION);
-    let mut w = logic::text_width_est(&text, 11) + 26;
+    let mut w = logic::text_width_est(&text, 11) + 10;
     unsafe {
         let hdc = Gdi::GetDC(Some(overlay));
         if !hdc.0.is_null() {
@@ -3105,7 +3562,7 @@ fn caption_pill_width(overlay: HWND) -> i32 {
             if Gdi::GetTextExtentPoint32W(hdc, &buf, &mut size).as_bool()
                 && size.cx > 0
             {
-                w = size.cx + 22;
+                w = size.cx + 8;
             }
             let _ = Gdi::SelectObject(hdc, old_f);
             let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
@@ -3298,35 +3755,19 @@ extern "system" fn caption_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                             rc.right - 8, (rc.bottom + pill_h) / 2);
                 }
                 let pill_rc = RECT { left: pill.0, top: pill.1, right: pill.2, bottom: pill.3 };
-                let (pill_bg, pill_border, pill_text) =
-                    logic::caption_pill_colors(theme_primary(), private);
-                // Inactive window: mute the pill toward the caption.
-                let dim = |c: (u32, u32, u32)| {
-                    if active { c } else { logic::blend(c, bg, 0.45) }
-                };
                 let cy = rc.bottom / 2;
-                let text_x = if private { 58 } else { 30 };
+                let text_x = if private { 60 } else { 32 };
                 with_supersample(hdc, &rc, |mem| {
                     fill(mem, &rc, bg);
-                    // ▷ mark (vector, no symbol font needed)
-                    let mark = dim(theme_primary());
-                    polyline(mem, &[(12, cy - 6), (12, cy + 6), (21, cy), (12, cy - 6)],
-                             mark, 2);
                     if private {
-                        // 🕶 mark next to the ▷
-                        draw_sunglasses(mem, 40, cy, mark);
+                        // self-drawn sunglasses after the official icon
+                        draw_sunglasses(mem, 42, cy, text_col);
                     }
-                    // Right-aligned version pill, 8px from the buttons
-                    rounded_rect_fill(mem, &pill_rc, (pill.3 - pill.1) / 2,
-                                      dim(pill_bg), Some(dim(pill_border)));
                 });
-                // Left title text at native resolution; the ▷/🕶
-                // prefix of caption_left_text is the vector marks above.
-                let left_full = logic::caption_left_text(&page, private);
-                let left_text = left_full
-                    .strip_prefix(if private { "▷ 🕶 " } else { "▷ " })
-                    .unwrap_or(&left_full)
-                    .to_string();
+                // official app icon at native resolution (bug 1),
+                // never a theme-colored triangle
+                draw_official_icon(hdc, 8, cy - 8, 16);
+                let left_text = logic::caption_left_text(&page, private);
                 let font = caption_font();
                 let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
                 let _ = Gdi::SetBkMode(hdc, Gdi::TRANSPARENT);
@@ -3341,16 +3782,16 @@ extern "system" fn caption_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                         | Gdi::DT_END_ELLIPSIS);
                 let _ = Gdi::SelectObject(hdc, old_f);
                 let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
-                // Version text centered in the pill
+                // Version as plain text (no pill, bug 9),
+                // right-aligned immediately left of the buttons
                 let right_text = logic::caption_right_text(VERSION);
-                let font = ui_font(11, true);
+                let font = ui_font(11, false);
                 let old_f = Gdi::SelectObject(hdc, Gdi::HGDIOBJ(font.0));
-                let pt = dim(pill_text);
-                let _ = Gdi::SetTextColor(hdc, rgb(pt.0, pt.1, pt.2));
+                let _ = Gdi::SetTextColor(hdc, rgb(text_col.0, text_col.1, text_col.2));
                 let mut buf: Vec<u16> = right_text.encode_utf16().collect();
                 let mut trc = pill_rc;
                 let _ = Gdi::DrawTextW(hdc, &mut buf, &mut trc,
-                    Gdi::DT_CENTER | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
+                    Gdi::DT_RIGHT | Gdi::DT_VCENTER | Gdi::DT_SINGLELINE);
                 let _ = Gdi::SelectObject(hdc, old_f);
                 let _ = Gdi::DeleteObject(Gdi::HGDIOBJ(font.0));
                 let _ = Gdi::EndPaint(hwnd, &ps);

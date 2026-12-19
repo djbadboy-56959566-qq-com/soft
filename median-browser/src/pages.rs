@@ -3,8 +3,8 @@
 //! the host performs the action and re-renders the page with fresh data.
 use crate::data::{now_secs, Store, VaultEntry};
 use crate::logic::{
-    hex_color, history_day_label, history_time_label, html_escape as esc, host_of,
-    onetab_group_label, parse_hex_color, theme_palette,
+    darken, hex_color, history_day_label, history_time_label, html_escape as esc, host_of,
+    incognito_palette, mix_white, onetab_group_label, parse_hex_color, theme_palette,
 };
 use std::cell::RefCell;
 
@@ -18,6 +18,36 @@ pub fn set_theme(color: &str) {
     if parse_hex_color(color).is_some() {
         THEME.with(|t| *t.borrow_mut() = color.to_string());
     }
+}
+
+thread_local! {
+    /// Incognito window: internal pages render whole-page dark
+    /// (theme-tinted), matching the dark chrome (v1.3.1 bug 11).
+    static PRIVATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn set_private(private: bool) {
+    PRIVATE.with(|c| c.set(private));
+}
+
+/// Dark override CSS for incognito internal pages: page background,
+/// cards, search, shortcut tiles, chips and inputs all dark
+/// theme-tinted, text light. Empty in normal windows.
+fn private_css() -> String {
+    if !PRIVATE.with(|c| c.get()) {
+        return String::new();
+    }
+    let cur = THEME.with(|t| t.borrow().clone());
+    let primary = parse_hex_color(&cur).unwrap_or((0x2f, 0x7d, 0xe1));
+    let (bg, strip, hover, press, accent) = incognito_palette(primary);
+    let card = darken(primary, 0.72);
+    let border = darken(primary, 0.45);
+    format!(
+        "body{{background:{bg};color:#edf1f7}}         .card,.site,.chip,.search,.nav{{background:{card};border-color:{border};color:#edf1f7}}         .site b,.site.add b{{color:#edf1f7}}         .search input{{color:#edf1f7}}.search select{{color:{accent};background:{card}}}         input,select,textarea{{background:{strip};border-color:{border};color:#edf1f7}}         button{{background:{hover};border-color:{border};color:#edf1f7}}         button:hover{{background:{press}}}         .mut{{color:{muted}}}.row,details.bm-group{{border-color:{border}}}         .hist-day{{color:#edf1f7}}.msg{{background:{hover};border-color:{border};color:#edf1f7}}         .sc-item{{background:{card};border-color:{border}}}         .sc-matches{{background:{strip};border-color:{border}}}         .sc-search{{background:{strip}}}",
+        bg = hex_color(bg), card = hex_color(card), border = hex_color(border),
+        strip = hex_color(strip), hover = hex_color(hover), press = hex_color(press),
+        accent = hex_color(accent), muted = hex_color(mix_white(primary, 0.55)),
+    )
 }
 
 fn theme_css_vars() -> String {
@@ -101,9 +131,9 @@ fn shell(title: &str, body: &str, msg: &str, is_err: bool) -> String {
         // v1.3.0: no text nav bar on internal pages any more; the
         // native bookmark bar sits above every page and all panel
         // entries live in the main menu (nothing was removed).
-        "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{}</title><style>{vars}{CSS}</style></head><body>\
+        "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{}</title><style>{vars}{CSS}{private}</style></head><body>\
          <div class=\"wrap\">{msg_html}{body}</div><script>{JS}</script></body></html>",
-        esc(title), vars = theme_css_vars()
+        esc(title), vars = theme_css_vars(), private = private_css()
     )
 }
 
@@ -133,8 +163,8 @@ pub fn home(store: &Store, private: bool, msg: &str) -> String {
          <div class=\"search\"><input id=\"q\" data-field=\"q\" placeholder=\"搜索或输入网址\" autofocus>\
          <select data-field=\"engine\">{}</select></div>\
          <div class=\"grid\">{sites}<div class=\"site add\" id=\"add-card\"><b>＋</b>添加</div></div>\
-         <div class=\"chips\"><span class=\"chip\">🛡 广告过滤 {}</span><span class=\"chip\">🧩 脚本 {} 个</span>\
-         <span class=\"chip\">⬇ 下载 {} 条</span><span class=\"chip\">☁ {}</span></div>\
+         <div class=\"chips\"><span class=\"chip\">广告过滤 {}</span><span class=\"chip\">脚本 {} 个</span>\
+         <span class=\"chip\">下载 {} 条</span><span class=\"chip\">{}</span></div>\
          <div class=\"card\"><b>添加常用网站</b><div class=\"flex\" style=\"margin-top:8px\">\
          <input data-field=\"sc_name\" placeholder=\"名称\" style=\"width:130px\">\
          <input data-field=\"sc_url\" placeholder=\"网址，如 example.com\" style=\"flex:1;min-width:180px\">\
@@ -142,9 +172,9 @@ pub fn home(store: &Store, private: bool, msg: &str) -> String {
          <script>document.getElementById('q').addEventListener('keydown',function(e){{if(e.key==='Enter')\
          post('home_search',{{q:this.value,engine:document.querySelector('[data-field=engine]').value}});}});\
          document.getElementById('add-card').addEventListener('click',function(){{var i=document.querySelector('[data-field=sc_name]');i.scrollIntoView({{behavior:'smooth',block:'center'}});i.focus();}});</script>",
-        if private { "（🕶 无痕窗口）" } else { "" },
+        if private { "（无痕窗口）" } else { "" },
         if private {
-            "🕶 无痕模式：不保存历史与 Cookie，关闭窗口即清除"
+            "无痕模式：不保存历史与 Cookie，关闭窗口即清除"
         } else {
             "无限进步 · 无限优化 · 无限极速"
         },
@@ -161,7 +191,7 @@ pub fn bookmarks(store: &Store, msg: &str) -> String {
     // Group by folder in first-appearance order; empty folder = 未分组.
     // First group expanded, the rest collapsed (details/summary).
     let body: String = if store.bookmarks.is_empty() {
-        "<div class=\"mut\">还没有书签。浏览网页时点工具栏 ☆ 收藏，或点上面「导入书签」。</div>".into()
+        "<div class=\"mut\">还没有书签。浏览网页时点工具栏收藏星收藏，或点上面「导入书签」。</div>".into()
     } else {
         let mut groups: Vec<(String, Vec<&crate::data::Bookmark>)> = Vec::new();
         for b in &store.bookmarks {
@@ -680,8 +710,8 @@ fn theme_card(store: &Store, is_default_browser: bool) -> String {
         ("#c9d4e0", "left:3px", "未设为默认，点开去设置")
     };
     format!(
-        "<div class=\"card\"><b>🎨 主题色 Theme Color</b>\
-         <div class=\"mut\">点哪个全软件主色跟着变（按钮、链接、选中、进度、工具栏和侧栏），强调色跟随，保存后重启保留。🕶 无痕窗口是深色版主题色，同样跟随这里的颜色。</div>\
+        "<div class=\"card\"><b>主题色 Theme Color</b>\
+         <div class=\"mut\">点哪个全软件主色跟着变（按钮、链接、选中、进度、工具栏和侧栏），强调色跟随，保存后重启保留。无痕窗口是深色版主题色，同样跟随这里的颜色。</div>\
          <div class=\"flex\" style=\"margin-top:12px;justify-content:space-between\">\
          <span class=\"flex\">{dots}</span>\
          <button type=\"button\" data-act=\"default_browser_open\" title=\"打开系统默认应用设置\" \
@@ -708,7 +738,7 @@ fn translate_card(store: &Store) -> String {
         .iter().map(|(v, n)| format!("<option value=\"{v}\"{}>{n}</option>",
             if tgt == v { " selected" } else { "" })).collect();
     format!(
-        "<div class=\"card\"><b>🌐 网页翻译</b>         <div class=\"mut\">右键「翻译此页 / 翻译选中文字」，或按 Alt+T 翻译整页；逐段翻译，原文可一键恢复。         国内实测 Bing、Edge 直连可用，Google 需开代理；当前引擎失败会自动切换备用，全部失败会明确提示。</div>         <label>翻译引擎</label><select data-field=\"translate_engine\">{eng_opts}</select>         <label>目标语言</label><select data-field=\"translate_target\">{tgt_opts}</select>         <label>快捷键</label><div>Alt+T 翻译整页</div>         <div class=\"mut\" style=\"margin-top:8px\">改完点上面「保存设置」生效。</div></div>")
+        "<div class=\"card\"><b>网页翻译</b>         <div class=\"mut\">右键「翻译此页 / 翻译选中文字」，或按 Alt+T 翻译整页；逐段翻译，原文可一键恢复。         国内实测 Bing、Edge 直连可用，Google 需开代理；当前引擎失败会自动切换备用，全部失败会明确提示。</div>         <label>翻译引擎</label><select data-field=\"translate_engine\">{eng_opts}</select>         <label>目标语言</label><select data-field=\"translate_target\">{tgt_opts}</select>         <label>快捷键</label><div>Alt+T 翻译整页</div>         <div class=\"mut\" style=\"margin-top:8px\">改完点上面「保存设置」生效。</div></div>")
 }
 
 fn perf_card(store: &Store, mem_text: &str) -> String {
@@ -718,7 +748,7 @@ fn perf_card(store: &Store, mem_text: &str) -> String {
     let (lazy_y, lazy_n) = yn(st.perf_lazy_images);
     let (clr_y, clr_n) = yn(st.perf_clear_cache_on_exit);
     format!(
-        "<div class=\"card\"><b>⚡ 性能优化</b>         <label>启动预热（窗口先出，WebView2 内核随即后台加载）</label>         <select data-field=\"perf_preheat\"><option value=\"yes\"{pre_y}>开</option><option value=\"no\"{pre_n}>关</option></select>         <label>图片懒加载（滚到才加载，新开标签生效）</label>         <select data-field=\"perf_lazy_images\"><option value=\"yes\"{lazy_y}>开</option><option value=\"no\"{lazy_n}>关</option></select>         <label>退出清理缓存（只清网页缓存，不动书签/密码等数据）</label>         <select data-field=\"perf_clear_cache\"><option value=\"yes\"{clr_y}>开</option><option value=\"no\"{clr_n}>关</option></select>         <div class=\"row\" style=\"margin-top:8px\"><span>当前占用</span><b>{}</b></div>         <div class=\"flex\" style=\"margin-top:8px\"><button data-act=\"clear_cache_now\">立即清理缓存</button></div>         <div class=\"mut\" style=\"margin-top:8px\">改完点上面「保存设置」生效。后台标签挂起在上面「内存优化」里。</div></div>",
+        "<div class=\"card\"><b>性能优化</b>         <label>启动预热（窗口先出，WebView2 内核随即后台加载）</label>         <select data-field=\"perf_preheat\"><option value=\"yes\"{pre_y}>开</option><option value=\"no\"{pre_n}>关</option></select>         <label>图片懒加载（滚到才加载，新开标签生效）</label>         <select data-field=\"perf_lazy_images\"><option value=\"yes\"{lazy_y}>开</option><option value=\"no\"{lazy_n}>关</option></select>         <label>退出清理缓存（只清网页缓存，不动书签/密码等数据）</label>         <select data-field=\"perf_clear_cache\"><option value=\"yes\"{clr_y}>开</option><option value=\"no\"{clr_n}>关</option></select>         <div class=\"row\" style=\"margin-top:8px\"><span>当前占用</span><b>{}</b></div>         <div class=\"flex\" style=\"margin-top:8px\"><button data-act=\"clear_cache_now\">立即清理缓存</button></div>         <div class=\"mut\" style=\"margin-top:8px\">改完点上面「保存设置」生效。后台标签挂起在上面「内存优化」里。</div></div>",
         esc(mem_text))
 }
 
@@ -941,7 +971,7 @@ pub fn about(
              <div style=\"text-align:center\" class=\"mut\">版本 v{} · Windows 版（非官方）</div>\
              <div class=\"card\"><b>在线更新</b><div style=\"margin-top:8px\">{update_area}</div></div>{theme_card}\
              <div class=\"card\"><b>关于本程序</b>\
-             <div class=\"mut\" style=\"margin-top:6px\">原生 Win32 + 系统 WebView2，单 exe 无伴随 DLL。功能：左侧竖排标签、分屏、多标签、主页常用站、书签/历史、下载中心、广告过滤（订阅+元素隐藏）、用户脚本（GM API）、本地密码库、🕶 无痕窗口（Ctrl+Shift+N）、阅读模式、离线保存、页内查找、网页翻译、书签栏（文件夹+单个书签混排、拖拽收藏）、鼠标手势、用户脚本一键安装、默认浏览器设置、Via 书签导入、坚果云 WebDAV 同步、后台标签挂起与 OneTab 内存优化。名字与功能对齐开源项目 bi-box/Median（GPL-3.0），本程序为本地构建，不是官方版；已嵌入官方图标。数据存在系统目录 %LOCALAPPDATA%\\MedianBrowser，exe 旁边不产生文件；旧版 exe 旁边的 MedianBrowser.data 首次运行会自动复制迁移过去，旧文件夹可手动删除。</div></div>\
+             <div class=\"mut\" style=\"margin-top:6px\">原生 Win32 + 系统 WebView2，单 exe 无伴随 DLL。功能：左侧竖排标签、分屏、多标签、主页常用站、书签/历史、下载中心、广告过滤（订阅+元素隐藏）、用户脚本（GM API）、本地密码库、无痕窗口（Ctrl+Shift+N）、阅读模式、离线保存、页内查找、网页翻译、书签栏（文件夹+单个书签混排、拖拽收藏）、鼠标手势、用户脚本一键安装、默认浏览器设置、Via 书签导入、坚果云 WebDAV 同步、后台标签挂起与 OneTab 内存优化。名字与功能对齐开源项目 bi-box/Median（GPL-3.0），本程序为本地构建，不是官方版；已嵌入官方图标。数据存在系统目录 %LOCALAPPDATA%\\MedianBrowser，exe 旁边不产生文件；旧版 exe 旁边的 MedianBrowser.data 首次运行会自动复制迁移过去，旧文件夹可手动删除。</div></div>\
              <div class=\"card\" style=\"padding:11px 13px\"><div style=\"border:1px solid #f2d5a0;background:#fff8ea;border-radius:10px;padding:10px 13px;color:#7a5a12;text-align:center\">声明：仅供个人学习使用，禁止商用。</div></div>{refresh}",
             esc(version),
             theme_card = theme_card(store, is_default_browser),
@@ -974,7 +1004,7 @@ pub fn shortcuts(store: &Store, msg: &str, is_err: bool) -> String {
         ("Ctrl + T", "新建标签页"),
         ("Ctrl + W", "关闭当前标签页"),
         ("Ctrl + N", "新建窗口"),
-        ("Ctrl + Shift + N", "🕶 无痕窗口"),
+        ("Ctrl + Shift + N", "无痕窗口"),
         ("Ctrl + L", "选中地址栏（输入网址或搜索）"),
         ("Ctrl + F", "页内查找"),
         ("Ctrl + D", "收藏此页（选分组）"),
@@ -1005,7 +1035,7 @@ pub fn shortcuts(store: &Store, msg: &str, is_err: bool) -> String {
         esc(g), esc(what)))
     .collect();
     shell("快捷键与手势", &format!(
-        "<h2>⌨ 快捷键与手势</h2>\
+        "<h2>快捷键与手势</h2>\
          <div class=\"card\"><b>键盘快捷键</b>{key_rows}</div>\
          <div class=\"card\"><div class=\"row\" style=\"border:none\">\
          <span><b>鼠标手势</b><div class=\"mut\">在网页区按住右键拖动，松开执行；拖动时显示轨迹线和动作名。\

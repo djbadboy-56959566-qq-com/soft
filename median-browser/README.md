@@ -1,4 +1,4 @@
-# Median Browser Windows V1.3.0
+# Median Browser Windows V1.3.1
 
 轻量浏览器，单个 exe 免安装（UPX 压缩后约 0.4MB），原生 Win32 界面（Rust）+ 系统
 WebView2 渲染，功能对齐安卓版 Median。这是非官方 Windows 版，名字与功能
@@ -12,9 +12,9 @@ WebView2 渲染，功能对齐安卓版 Median。这是非官方 Windows 版，�
 在线更新、所有弹窗统一圆角主题窗、离线保存存下载目录、
 自绘标题栏（左标题、右版本胶囊）。
 
-当前版本 V1.3.0，下载见
+当前版本 V1.3.1，下载见
 [Releases](https://github.com/djbadboy-56959566-qq-com/soft/releases)
-里的 `dj.MedianBrowser-v1.3.0.exe`，只保留最新一版。
+里的 `dj.MedianBrowser-v1.3.1.exe`，只保留最新一版。
 
 ## 功能
 
@@ -90,13 +90,13 @@ WebView2 渲染，功能对齐安卓版 Median。这是非官方 Windows 版，�
   offline 里的离线页也兼容列出、不删除
 - 自绘标题栏：左边「▷ 网页标题」（无痕窗口「▷ 🕶 无痕
   模式 | 网页标题」），右边紧挨最小化/最大化/关闭按钮显示
-  「Median Browser-v1.3.0」胶囊（普通浅底主题色、无痕深色
+  「Median Browser-v1.3.1」纯文字（无痕深色
   底）；切换标签/标题变化同步更新，任务栏标题保留完整
-  「网页标题 - Median Browser v1.3.0（无痕）」
+  「网页标题 - Median Browser v1.3.1（无痕）」
 
 ## 怎么用
 
-1. 下载 `dj.MedianBrowser-v1.3.0.exe`，双击运行，免安装。
+1. 下载 `dj.MedianBrowser-v1.3.1.exe`，双击运行，免安装。
 2. 数据存在系统目录 `%LOCALAPPDATA%\MedianBrowser`，exe 旁边
    不产生任何文件。旧版 exe 旁边的 `MedianBrowser.data` 首次
    运行会自动复制迁移到系统目录，旧文件夹确认无误后可手动删除。

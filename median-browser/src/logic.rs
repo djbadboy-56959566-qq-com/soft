@@ -1681,6 +1681,17 @@ pub fn bookmark_folders(groups: &[String], bookmark_folder_values: &[String]) ->
     out
 }
 
+/// Display label for a bookmark folder on the bar / in dropdowns:
+/// only the last path segment ("书签栏/常用/ai" -> "ai"), never the
+/// full imported path. The stored folder value is unchanged.
+pub fn bookmark_folder_label(folder: &str) -> &str {
+    let f = folder.trim().trim_end_matches(['/', '\\']);
+    match f.rsplit(['/', '\\']).next() {
+        Some(last) if !last.trim().is_empty() => last.trim(),
+        _ => f,
+    }
+}
+
 /// Rough text width estimate for bookmark-bar chip layout without a
 /// device context: CJK/fullwidth ~1em, ASCII ~0.55em at `px` font.
 pub fn text_width_est(s: &str, px: i32) -> i32 {
@@ -1809,11 +1820,11 @@ pub fn window_title(page_title: &str, version: &str, private: bool) -> String {
     }
 }
 
-/// Visual caption left text (item 12, final format): normal windows
-/// "▷ 网页标题", incognito "▷ 🕶 无痕模式 | 网页标题". The ▷/🕶
-/// marks are drawn as vectors by the caption overlay (no symbol-font
-/// dependency on stripped Windows); this string is the layout/test
-/// form. Empty page title falls back to the app name.
+/// Visual caption left text: normal windows show the page title,
+/// incognito "无痕模式 | 网页标题". The official app icon (and the
+/// self-drawn sunglasses in incognito) are drawn by the caption
+/// overlay beside this text; no emoji/symbol-font dependency.
+/// Empty page title falls back to the app name.
 pub fn caption_left_text(page_title: &str, private: bool) -> String {
     let mut title: String = page_title.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.chars().count() > 120 {
@@ -1823,13 +1834,13 @@ pub fn caption_left_text(page_title: &str, private: bool) -> String {
         title = "Median Browser".to_string();
     }
     if private {
-        format!("▷ 🕶 无痕模式 | {title}")
+        format!("无痕模式 | {title}")
     } else {
-        format!("▷ {title}")
+        title
     }
 }
 
-/// Visual caption right text (item 12): right-aligned in a pill
+/// Visual caption right text: plain text (no pill) right-aligned
 /// immediately left of the minimize/maximize/close buttons.
 pub fn caption_right_text(version: &str) -> String {
     format!("Median Browser-v{version}")
@@ -2564,6 +2575,9 @@ mod tests {
 
     #[test]
     fn bookmark_bar_folders_and_prog_id() {
+        assert_eq!(bookmark_folder_label("书签栏/常用/ai"), "ai");
+        assert_eq!(bookmark_folder_label("常用"), "常用");
+        assert_eq!(bookmark_folder_label("书签栏/常用/自建作品"), "自建作品");
         let groups = vec!["工作".to_string(), "AI".to_string(), " ".to_string()];
         let vals = vec!["AI".to_string(), "购物".to_string(), "".to_string(), "工作".to_string()];
         assert_eq!(bookmark_folders(&groups, &vals),
@@ -2628,13 +2642,13 @@ mod tests {
     #[test]
     fn caption_overlay_format_and_geometry() {
         // final item-12 format, both window kinds
-        assert_eq!(caption_left_text("示例网页", false), "▷ 示例网页");
+        assert_eq!(caption_left_text("示例网页", false), "示例网页");
         assert_eq!(caption_left_text("示例网页", true),
-                   "▷ 🕶 无痕模式 | 示例网页");
-        assert_eq!(caption_left_text("  ", false), "▷ Median Browser");
+                   "无痕模式 | 示例网页");
+        assert_eq!(caption_left_text("  ", false), "Median Browser");
         assert_eq!(caption_left_text("", true),
-                   "▷ 🕶 无痕模式 | Median Browser");
-        assert_eq!(caption_right_text("1.3.0"), "Median Browser-v1.3.0");
+                   "无痕模式 | Median Browser");
+        assert_eq!(caption_right_text("1.3.1"), "Median Browser-v1.3.1");
         // normal window: strip up to the buttons, pill 8px left of
         // them and vertically centered in the 32px caption
         let (strip, pill) = caption_overlay_geometry(
